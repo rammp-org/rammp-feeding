@@ -19,17 +19,22 @@ RUN pip3 install --no-cache-dir "mediapipe==0.10.14" "numpy<2" "opencv-contrib-p
     && mkdir -p /opt/models && curl -fsSL -o /opt/models/face_landmarker.task \
        https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 
-# The planner's interfaces, which the base does not carry, pinned to the planner rammp-deployments runs; and the
-# engine contract (capability_engine), pinned to a commit of rammp-kitchen-capability-engines. (OpenCV and MediaPipe
-# need libGL and GLib, below; the rest comes from rosdep.)
+# The planner's interfaces, which the base does not carry, pinned to the planner rammp-deployments runs; the
+# engine contract (capability_engine/capability_ui), pinned to a commit of rammp-kitchen-capability-engines; and a
+# newer rammp_ui_bridge_interfaces (SetEngineOverlayVisible/EngineOverlayImage, which the base's pinned v2.0.0 does
+# not carry yet -- capability_ui's RunUI needs them) built from source here, same as the other two. (OpenCV and
+# MediaPipe need libGL and GLib, below; the rest comes from rosdep.)
 ARG CUROBO_REF=v2.0.1
-ARG ENGINES_SHA=c3989c6854f34535013ea1b1e8adf9185f7149c8
+ARG ENGINES_SHA=6bf729f4f2db281a85d793208079aee9386b6c9b
+ARG UI_BRIDGE_INTERFACES_REF=v2.1.0
 ADD https://github.com/rammp-org/RAMMP-CuRobo/archive/refs/tags/${CUROBO_REF}.tar.gz /tmp/curobo.tar.gz
 ADD https://github.com/rammp-org/rammp-kitchen-capability-engines/archive/${ENGINES_SHA}.tar.gz /tmp/engines.tar.gz
+ADD https://github.com/rammp-org/rammp-interfaces-ros2/archive/refs/tags/${UI_BRIDGE_INTERFACES_REF}.tar.gz /tmp/interfaces.tar.gz
 RUN mkdir -p src \
     && tar -xzf /tmp/curobo.tar.gz -C src --strip-components=1 --wildcards '*/rammp_curobo_interfaces' \
-    && tar -xzf /tmp/engines.tar.gz -C src --strip-components=1 --wildcards '*/capability_engine' \
-    && rm /tmp/curobo.tar.gz /tmp/engines.tar.gz
+    && tar -xzf /tmp/engines.tar.gz -C src --strip-components=1 --wildcards '*/capability_engine' '*/capability_ui' \
+    && tar -xzf /tmp/interfaces.tar.gz -C src --strip-components=1 --wildcards '*/rammp_ui_bridge_interfaces' \
+    && rm /tmp/curobo.tar.gz /tmp/engines.tar.gz /tmp/interfaces.tar.gz
 
 COPY . /module_ws/src/rammp_feeding/
 RUN . /opt/ros/humble/setup.sh \
