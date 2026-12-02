@@ -21,7 +21,8 @@
       tier: experimental
       kind: docker
       container:
-        image: debajyotidasgupta/rammp-feeding:0.7.2     # Docker Hub, arm64
+        image: ghcr.io/rammp-org/rammp-feeding:latest     # GHCR, arm64: CI publishes it on every merge to main
+        pull_policy: prefer_latest
         network_mode: host
         ipc: host
         user: "1000:1000"
@@ -71,7 +72,8 @@
       tier: experimental
       kind: docker
       container:
-        image: debajyotidasgupta/rammp-feeding:0.7.2
+        image: ghcr.io/rammp-org/rammp-feeding:latest
+        pull_policy: prefer_latest
         network_mode: host
         ipc: host
         environment:
