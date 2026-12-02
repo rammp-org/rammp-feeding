@@ -94,16 +94,21 @@ class Feeding(CapabilityEngine):
             if ctx.cancelled():
                 raise Cancelled()
         stage = ["starting"]
+        label = self._label(action_id)
+        ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
 
         def step(name, pct, message):
             stage[0] = name
             ctx.checkpoint()                                 # pause and cancel between steps
             ctx.progress(name, pct, message, pausable=False)
+            ui.moving(message, pct, name)
             log.info("  [%s] %s", action_id, message)
         find_bowl = action_id == "start_meal" or (action_id == "feed" and not self._meal)
         roles = ("camera", "scene_camera") if find_bowl and in_use() else ("camera",)
         robot = None
-        try:
+
+        def do_work():
+            nonlocal robot
             robot = self._robot(roles, check)
             step("setup", 0.0, "Getting the arm ready")
             arm = Arm(robot)
@@ -120,7 +125,15 @@ class Feeding(CapabilityEngine):
             self._meal = False
             record.end_session()
             return {"home": True}
+
+        try:
+            result = ui.motion(f"{label}: the arm is moving.", do_work,
+                               stopped_note=lambda: "The food is still on the fork." if self._holding else None)
         except Cancelled:
+            raise
+        except EngineError as error:
+            if not ui.user_stopped:
+                ui.error(f"Couldn't {label.lower()}: {error}.")
             raise
         except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
             code, recoverable = {"locate": ("bowl_not_found", True), "detect": ("bowl_not_found", True),
@@ -132,7 +145,10 @@ class Feeding(CapabilityEngine):
                 code, recoverable = "not_set_up", False
             elif isinstance(e, RobotError):
                 code, recoverable = "robot_unavailable", True
-            raise EngineError(code, str(e), recoverable=recoverable)
+            error = EngineError(code, str(e), recoverable=recoverable)
+            if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
+                ui.error(f"Couldn't {label.lower()}: {error}.")
+            raise error
         finally:
             if robot is not None:
                 if getattr(robot, "world_pushed", False):     # the shared planner's own world back, for its other users
@@ -141,6 +157,8 @@ class Feeding(CapabilityEngine):
                     except Exception as e:  # noqa: BLE001
                         log.error("  the planner's own world was not restored (%s): it still holds ours", e)
                 robot.close()
+        ui.done(f"{label}: done.")
+        return result
 
     # ------------------------------------------------------------------ the actions
     def _fork(self, robot, arm, action_id, ctx, step) -> dict:
@@ -234,11 +252,14 @@ class Feeding(CapabilityEngine):
         raise EngineError("presentation_refused", "the arm could not present the food at the mouth; the food is "
                           "still on the fork", recoverable=True)
 
+    def _label(self, action_id: str) -> str:
+        return next(a.label for a in self.actions if a.action_id == action_id)
+
     def _mock(self, action_id, ctx) -> dict:
         """No hardware: a RunUI panel (progress + Stop) stands in for the arm actually moving, so the UI's
         behaviour (Stop, the final notice) can be exercised without it. Stop cancels like the orchestrator's own
         cancel would (RunUI.motion's `cancel` callback)."""
-        label = next(a.label for a in self.actions if a.action_id == action_id)
+        label = self._label(action_id)
         ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
 
         def do_work():
