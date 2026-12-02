@@ -29,6 +29,7 @@ import logging
 import time
 
 from capability_engine import Action, Cancelled, CapabilityEngine, EngineError, run
+from capability_ui import RunUI, cancel_own_run
 from rammp_orchestrator_interfaces.msg import ActionAvailability
 
 from rammp_feeding import config
@@ -61,10 +62,6 @@ class Feeding(CapabilityEngine):
         from tf2_ros import StaticTransformBroadcaster
         self._static = StaticTransformBroadcaster(self)      # (publishers for the node's life: what it publishes)
         self._reset = self.create_publisher(Empty, str(config.cfg.ros.planner_reset), 1)
-        from rammp_common_interfaces.srv import AcquireControl, ReleaseControl
-        self._token = [0] * 16                               # the orchestrator's execution token: on every arm goal
-        self.create_service(AcquireControl, "~/acquire_control", self._on_acquire_control, callback_group=self._group)
-        self.create_service(ReleaseControl, "~/release_control", self._on_release_control, callback_group=self._group)
         self._meal = False                                   # this meal's bowl found (start_meal, or its first feed)
         self._holding = False                                # a piece on the fork, not yet taken
         if not self.mock:
@@ -83,22 +80,6 @@ class Feeding(CapabilityEngine):
     def hibernate(self):
         self._meal = False
 
-    def _on_acquire_control(self, request, response):
-        """The orchestrator hands the execution token over before it starts an action: it goes on every arm goal of
-        that action, with this engine's id as the sender."""
-        self._token = [int(b) for b in request.token]
-        response.accepted, response.token, response.message = True, list(self._token), "ok"
-        return response
-
-    def _on_release_control(self, request, response):
-        """...and takes it back once the action has ended."""
-        if [int(b) for b in request.token] == self._token:
-            self._token = [0] * 16
-            response.released, response.message = True, "released"
-        else:
-            response.released, response.message = False, "not the token this engine holds"
-        return response
-
     def execute(self, action_id, params, ctx):
         if self.mock:                                        # (no hardware: the actions' results, nothing moves)
             return self._mock(action_id, ctx)
@@ -113,16 +94,21 @@ class Feeding(CapabilityEngine):
             if ctx.cancelled():
                 raise Cancelled()
         stage = ["starting"]
+        label = self._label(action_id)
+        ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
 
         def step(name, pct, message):
             stage[0] = name
             ctx.checkpoint()                                 # pause and cancel between steps
             ctx.progress(name, pct, message, pausable=False)
+            ui.moving(message, pct, name)
             log.info("  [%s] %s", action_id, message)
         find_bowl = action_id == "start_meal" or (action_id == "feed" and not self._meal)
         roles = ("camera", "scene_camera") if find_bowl and in_use() else ("camera",)
         robot = None
-        try:
+
+        def do_work():
+            nonlocal robot
             robot = self._robot(roles, check)
             step("setup", 0.0, "Getting the arm ready")
             arm = Arm(robot)
@@ -139,7 +125,15 @@ class Feeding(CapabilityEngine):
             self._meal = False
             record.end_session()
             return {"home": True}
+
+        try:
+            result = ui.motion(f"{label}: the arm is moving.", do_work,
+                               stopped_note=lambda: "The food is still on the fork." if self._holding else None)
         except Cancelled:
+            raise
+        except EngineError as error:
+            if not ui.user_stopped:
+                ui.error(f"Couldn't {label.lower()}: {error}.")
             raise
         except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
             code, recoverable = {"locate": ("bowl_not_found", True), "detect": ("bowl_not_found", True),
@@ -151,7 +145,10 @@ class Feeding(CapabilityEngine):
                 code, recoverable = "not_set_up", False
             elif isinstance(e, RobotError):
                 code, recoverable = "robot_unavailable", True
-            raise EngineError(code, str(e), recoverable=recoverable)
+            error = EngineError(code, str(e), recoverable=recoverable)
+            if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
+                ui.error(f"Couldn't {label.lower()}: {error}.")
+            raise error
         finally:
             if robot is not None:
                 if getattr(robot, "world_pushed", False):     # the shared planner's own world back, for its other users
@@ -160,13 +157,14 @@ class Feeding(CapabilityEngine):
                     except Exception as e:  # noqa: BLE001
                         log.error("  the planner's own world was not restored (%s): it still holds ours", e)
                 robot.close()
+        ui.done(f"{label}: done.")
+        return result
 
     # ------------------------------------------------------------------ the actions
     def _fork(self, robot, arm, action_id, ctx, step) -> dict:
         """pick_up_fork / put_down_fork (fork.pick_up, fork.put_down): the gripper through self.arm, its commands
         carrying the orchestrator's token."""
         from rammp_feeding import fork
-        self.arm.begin_action(ctx, bytes(self._token))
         if action_id == "pick_up_fork":
             return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"))
         return fork.put_down(robot, arm, self._gripper(), step)
@@ -254,19 +252,35 @@ class Feeding(CapabilityEngine):
         raise EngineError("presentation_refused", "the arm could not present the food at the mouth; the food is "
                           "still on the fork", recoverable=True)
 
+    def _label(self, action_id: str) -> str:
+        return next(a.label for a in self.actions if a.action_id == action_id)
+
     def _mock(self, action_id, ctx) -> dict:
-        ctx.checkpoint()
+        """No hardware: a RunUI panel (progress + Stop) stands in for the arm actually moving, so the UI's
+        behaviour (Stop, the final notice) can be exercised without it. Stop cancels like the orchestrator's own
+        cancel would (RunUI.motion's `cancel` callback)."""
+        label = self._label(action_id)
+        ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
+
+        def do_work():
+            for pct in (0.5, 1.0):
+                ctx.checkpoint()
+                ui.moving(f"{label} (mock)", pct, action_id)
+                time.sleep(0.5)
+            if action_id in ("pick_up_fork", "put_down_fork"):
+                return {"holding": True} if action_id == "pick_up_fork" else {"put_down": True}
+            if action_id == "start_meal":
+                self._meal = True
+                return {"bowl_xy_m": [0.45, 0.0]}
+            if action_id == "feed":
+                self._meal = True
+                return {"bite_taken": True}
+            self._meal = False
+            return {"home": True}
+        result = ui.motion(f"{label} (mock).", do_work)
         ctx.progress(action_id, 1.0, "Done (mock)", pausable=False)
-        if action_id in ("pick_up_fork", "put_down_fork"):
-            return {"holding": True} if action_id == "pick_up_fork" else {"put_down": True}
-        if action_id == "start_meal":
-            self._meal = True
-            return {"bowl_xy_m": [0.45, 0.0]}
-        if action_id == "feed":
-            self._meal = True
-            return {"bite_taken": True}
-        self._meal = False
-        return {"home": True}
+        ui.done(f"{label}: done.", mock=True)
+        return result
 
     def _recover(self, robot, arm, to_bowl: bool = True) -> None:
         """Clear of the user and the bowl before a planned move, after an action was cancelled mid-way (the planner
@@ -298,7 +312,7 @@ class Feeding(CapabilityEngine):
     def _robot(self, roles, check):
         from rammp_feeding.ros import Robot
         return Robot(node=self, group=self._group, roles=roles, check=check, static_tf=self._static.sendTransform,
-                     reset=self._reset, token=self._token)
+                     reset=self._reset, token=self._assigned_token)
 
     def _publish_scene_pose(self) -> None:
         """Our measured pose of the scene camera, latched on /tf_static for the node's life (not when the robot's own
