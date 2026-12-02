@@ -29,6 +29,7 @@ import logging
 import time
 
 from capability_engine import Action, Cancelled, CapabilityEngine, EngineError, run
+from capability_ui import RunUI, cancel_own_run
 from rammp_orchestrator_interfaces.msg import ActionAvailability
 
 from rammp_feeding import config
@@ -234,18 +235,31 @@ class Feeding(CapabilityEngine):
                           "still on the fork", recoverable=True)
 
     def _mock(self, action_id, ctx) -> dict:
-        ctx.checkpoint()
+        """No hardware: a RunUI panel (progress + Stop) stands in for the arm actually moving, so the UI's
+        behaviour (Stop, the final notice) can be exercised without it. Stop cancels like the orchestrator's own
+        cancel would (RunUI.motion's `cancel` callback)."""
+        label = next(a.label for a in self.actions if a.action_id == action_id)
+        ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
+
+        def do_work():
+            for pct in (0.5, 1.0):
+                ctx.checkpoint()
+                ui.moving(f"{label} (mock)", pct, action_id)
+                time.sleep(0.5)
+            if action_id in ("pick_up_fork", "put_down_fork"):
+                return {"holding": True} if action_id == "pick_up_fork" else {"put_down": True}
+            if action_id == "start_meal":
+                self._meal = True
+                return {"bowl_xy_m": [0.45, 0.0]}
+            if action_id == "feed":
+                self._meal = True
+                return {"bite_taken": True}
+            self._meal = False
+            return {"home": True}
+        result = ui.motion(f"{label} (mock).", do_work)
         ctx.progress(action_id, 1.0, "Done (mock)", pausable=False)
-        if action_id in ("pick_up_fork", "put_down_fork"):
-            return {"holding": True} if action_id == "pick_up_fork" else {"put_down": True}
-        if action_id == "start_meal":
-            self._meal = True
-            return {"bowl_xy_m": [0.45, 0.0]}
-        if action_id == "feed":
-            self._meal = True
-            return {"bite_taken": True}
-        self._meal = False
-        return {"home": True}
+        ui.done(f"{label}: done.", mock=True)
+        return result
 
     def _recover(self, robot, arm, to_bowl: bool = True) -> None:
         """Clear of the user and the bowl before a planned move, after an action was cancelled mid-way (the planner

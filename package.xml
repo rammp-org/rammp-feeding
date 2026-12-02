@@ -25,6 +25,7 @@
   <exec_depend>rammp_perception_interfaces</exec_depend>
   <exec_depend>rammp_orchestrator_interfaces</exec_depend>
   <exec_depend>capability_engine</exec_depend>
+  <exec_depend>capability_ui</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
