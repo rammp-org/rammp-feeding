@@ -53,6 +53,7 @@ launch/  tests/
 Tests run on an arm64 Docker host (a Jetson), not on a laptop:
 ```bash
 docker build -t rammp_feeding:dev .
+# another base image (the default is the arm64 Jetson one): docker build --build-arg BASE=<image> -t rammp_feeding:dev .
 docker run --rm -v "$PWD:/work" -w /work rammp_feeding:dev bash tests/offline.sh   # unit tests (unit_force, unit_motion: the switches) + the whole bite (fake robot)
 tests/test_ros.sh                                                                  # the ROS wiring against the simulated driver
 ROBOT=<rammp-deployments config/robots/<robot>> tests/test_e2e.sh                  # a bite, and the node's actions (cancels too),

@@ -3,7 +3,8 @@
 # only: SAM3 and cuRobo are their own nodes, MediaPipe runs on the CPU.
 # The base carries the arm's, the common, the perception and the orchestrator interfaces (rammp-interfaces-ros2
 # v2.0.0), the same as kinova-gen3-ros2 2.0.0's, the arm image rammp-deployments runs.
-FROM ghcr.io/rammp-org/rammp-base:2.0.0-jp6
+ARG BASE=ghcr.io/rammp-org/rammp-base:2.0.0-jp6
+FROM ${BASE}
 
 # numpy's BLAS on one thread: the depth medians and the path checks otherwise take every core of the Jetson
 ENV OPENBLAS_NUM_THREADS=1
