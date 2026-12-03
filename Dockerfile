@@ -14,8 +14,8 @@ WORKDIR /module_ws
 RUN pip3 install --no-cache-dir pybullet==3.2.7
 
 # MediaPipe's face landmarker (CPU), and its model; OpenCV (contrib: ArUco's CharucoDetector, >= 4.7) for the ChArUco
-# calibrations, pinned to what mediapipe 0.10.14 resolves with numpy < 2
-RUN pip3 install --no-cache-dir "mediapipe==0.10.14" "numpy<2" "opencv-contrib-python==4.11.0.86" \
+# calibrations, pinned to what mediapipe 0.10.15 resolves with numpy < 2
+RUN pip3 install --no-cache-dir "mediapipe==0.10.15" "numpy<2" "opencv-contrib-python==4.11.0.86" \
     && mkdir -p /opt/models && curl -fsSL -o /opt/models/face_landmarker.task \
        https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 
