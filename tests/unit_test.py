@@ -1488,6 +1488,167 @@ class ForkPick(unittest.TestCase):
             self.assertFalse(fork.holding())
             self.assertLess(g.max_step(self.arm.q(), scene.captured("home")), 0.1)
 
+    def _ik_counted(self) -> list:
+        """Every IK solve the arm makes from here on, counted (the straight lines' steps too)."""
+        n, real = [], self.arm.kin.ik
+        self.arm.kin.ik = lambda *a, **k: n.append(1) or real(*a, **k)
+        self.addCleanup(setattr, self.arm.kin, "ik", real)
+        return n
+
+    def test_the_quick_way_in_stops_at_the_first_fit_the_same_way_round(self):
+        """utensil.pick.quick_way_in: an arm shape that keeps quick_margin_deg all the way in and up, found in a few
+        seeds (the arm's own joints first), the same way round as the full search's -- the planner is sent to the same
+        pose over the opening -- in a fraction of its IK solves."""
+        from unittest import mock
+        from rammp_feeding import fork
+        self._at_look()
+        R_look, h = self.arm.tool()[1], fork.find(self.robot, self.arm)
+        n = self._ik_counted()
+        R_full, _ = fork.insertion(self.arm, R_look, h)
+        full = len(n)
+        n.clear()
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True}):
+            with self.assertLogs("rammp", "INFO") as logs:
+                R, over = fork.insertion(self.arm, R_look, h)
+        np.testing.assert_allclose(R, R_full, atol=1e-9)
+        self.assertLess(len(n), full / 4)
+        self.assertGreaterEqual(fork._way_in(self.arm, h, R, over), float(self.P.quick_margin_deg))
+        self.assertLessEqual(g.max_step(over, self.arm.q()), float(self.P.near_shape_deg))
+        self.assertTrue(any("the first fit, seed 1 " in m for m in logs.output), logs.output)
+
+    def test_the_quick_way_in_with_no_first_fit_is_the_full_search(self):
+        """No arm shape keeps quick_margin_deg: every seed tried, and the full search's own pick -- the same way round
+        and the same arm shape; none reaches the opening: the full search's own refusal."""
+        from unittest import mock
+        from rammp_feeding import fork
+        self._at_look()
+        R_look, h = self.arm.tool()[1], fork.find(self.robot, self.arm)
+        R_full, over_full = fork.insertion(self.arm, R_look, h)
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True, "quick_margin_deg": 1000.0}):
+            with self.assertLogs("rammp", "INFO") as logs:
+                R, over = fork.insertion(self.arm, R_look, h)
+            np.testing.assert_allclose(R, R_full, atol=1e-9)
+            np.testing.assert_allclose(over, over_full, atol=1e-9)
+            self.assertTrue(any("the full search's pick" in m for m in logs.output), logs.output)
+            far = fork.Hole(h.centre + [1.5, 0.0, 0.0], h.long_axis, h.size_m, h.depth_m)   # (out of reach)
+            with self.assertRaisesRegex(MoveError, "no arm shape reaches"):
+                fork.insertion(self.arm, R_look, far)
+        with self.assertRaisesRegex(MoveError, "no arm shape reaches"):
+            fork.insertion(self.arm, R_look, far)
+
+    def test_the_whole_round_with_the_quick_way_in(self):
+        """The pick and the put-back with quick_way_in on: picked up, a fork held, hung back."""
+        from unittest import mock
+        from rammp_feeding import fork
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True}):
+            fork.pick_up(self.robot, self.arm, self.g)
+            self.assertTrue(fork.holding())
+            fork.put_down(self.robot, self.arm, self.g)
+        self.assertFalse(fork.holding())
+        self.assertLess(g.max_step(self.arm.q(), scene.captured("home")), 0.1)
+
+    def _travels(self) -> list:
+        """The labels of the planned moves (Arm.travel) from here on."""
+        labels, real = [], self.arm.travel
+        self.arm.travel = lambda goal, label, **kw: labels.append(label) or real(goal, label, **kw)
+        return labels
+
+    def test_the_put_back_retraces_the_picks_way_home(self):
+        """utensil.pick.retrace_put_back: the pick keeps its planned path home in the utensil's state (a fresh Arm, as
+        the meal's, still has it); the put-back runs it reversed to fork_look, settled onto its joints -- not planned
+        -- then goes on as always and hangs the fork back (the user's boxes, new since the pick, far off its way). Off:
+        nothing kept, and planned."""
+        from unittest import mock
+        from rammp_feeding import fork
+        planned = self._travels()
+        fork.pick_up(self.robot, self.arm, self.g)
+        self.assertNotIn("way_home", fork.state())                    # (off: nothing kept)
+        fork.put_down(self.robot, self.arm, self.g)
+        self.assertIn("to fork_look", planned[planned.index("to feeding_start") + 1:])
+        with mock.patch.dict(cfg["utensil"]["pick"], {"retrace_put_back": True}):
+            fork.pick_up(self.robot, self.arm, self.g)
+            way = fork.state()["way_home"]
+            self.assertLess(g.max_step(way["points"][0], scene.captured("fork_look")), 1.0)   # (a side holder's)
+            self.assertLess(g.max_step(way["points"][-1], scene.captured("home")), 1.0)
+            self.assertEqual(len(way["points"]), len(way["durations"]) + 1)
+            self.arm = Arm(self.robot)                                 # (the meal's own Arm: the way is in the state)
+            planned = self._travels()
+            scene.measured_mouth([-0.2, 0.9, 0.6])                    # (a user measured in the meal, far off the way)
+            try:
+                with self.assertLogs("rammp", "INFO") as logs:
+                    fork.put_down(self.robot, self.arm, self.g)
+            finally:
+                scene.measured_mouth(None)
+            self.assertNotIn("to fork_look", planned)
+            self.assertTrue(any("the pick's own way home, reversed" in m for m in logs.output))
+            self.assertFalse(fork.holding())
+            self.assertNotIn("way_home", fork.state())                 # (back on its stand: forgotten)
+            self.assertLess(g.max_step(self.arm.q(), scene.captured("home")), 0.1)
+
+    def test_the_put_back_plans_where_the_way_home_does_not_hold(self):
+        """retrace_put_back on, the put-back planned as always (and why, logged) where: no way was kept; the arm is not
+        where it ended; it did not begin at this move's goal; a box new since the pick (the user, measured in the meal)
+        comes near the arm along it; the retrace's own check refuses it (a joint past its limit on the way)."""
+        from unittest import mock
+        from rammp_feeding import fork
+        home = scene.captured("home")
+
+        def put_back(why, edit=None, at=None, before=None):
+            fork.pick_up(self.robot, self.arm, self.g)
+            s = fork.state()
+            if edit is not None:
+                edit(s)
+                fork.save_state(s)
+            if at is not None:
+                self.robot.raw = np.radians(at)
+            if before is not None:
+                before()
+            planned = self._travels()
+            with self.assertLogs("rammp", "INFO") as logs:
+                fork.put_down(self.robot, self.arm, self.g)
+            self.assertIn("to fork_look", planned)
+            self.assertTrue(any("planned instead: " in m and why in m for m in logs.output),
+                            [m for m in logs.output if "fork_look" in m])
+            self.assertFalse(fork.holding())
+
+        with mock.patch.dict(cfg["utensil"]["pick"], {"retrace_put_back": True}):
+            put_back("no way home kept", edit=lambda s: s.pop("way_home"))
+            q = list(home)
+            q[0] += 8.0
+            put_back("from where the pick's way home ended", at=q)
+            put_back("began", edit=lambda s: s["way_home"]["points"][0].__setitem__(0, s["way_home"]["points"][0][0]
+                                                                                    + 8.0))
+
+            def user_on_the_way():                                   # (the user measured in the meal, on the way)
+                pts = fork.state()["way_home"]["points"]
+                scene.measured_mouth(self.arm.tool(pts[len(pts) // 2])[0] + [0.0, 0.0, -0.1])
+            try:
+                put_back("is new or moved since the pick", before=user_on_the_way)
+            finally:
+                scene.measured_mouth(None)
+
+            def past_a_limit(s):
+                pts = s["way_home"]["points"]
+                for p in pts[len(pts) // 3: 2 * len(pts) // 3]:
+                    p[1] = 170.0
+            put_back("the retrace's check refused it", edit=past_a_limit)
+
+    def test_a_top_holders_put_back_retraces_the_way_home_to_the_lift(self):
+        """A top holder: the pick's way home began where the lift ended; the put-back runs it reversed back over the
+        holder, then straight down onto the seat."""
+        from unittest import mock
+        from rammp_feeding import fork
+        with mock.patch.dict(cfg["utensil"]["pick"], {"holder": "top", "open_side": None, "retrace_put_back": True}):
+            fork.pick_up(self.robot, self.arm, self.g)
+            lifted = fork.state()["lifted_joints"]
+            self.assertLess(g.max_step(fork.state()["way_home"]["points"][0], lifted), 0.1)
+            planned = self._travels()
+            self.robot.grips.clear()
+            fork.put_down(self.robot, self.arm, self.g)
+            self.assertNotIn("back over the holder", planned)
+            self.assertLess(np.linalg.norm(self.robot.grips[-1][1] - self.in_hole), 0.004)
+            self.assertFalse(fork.holding())
+
     def test_a_push_on_the_stand_stops_the_move(self):
         """Our contact guard at guards.torque_step_nm.fork on the way in (a site raising the others leaves it): a 4 N.m
         step stops it, and the stop says to check the stand; the fingers stay where they stopped, in the opening's

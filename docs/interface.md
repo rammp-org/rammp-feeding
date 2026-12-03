@@ -70,6 +70,16 @@ side; the empty holder's taped strip is then found, and the seat kept against it
 block onto its seat and lets go. Both start and end at feeding_start. They are the only actions that command the gripper (`/setpoint/gripper`, through the engine
 library, with the action's token).
 
+Two switches make the fork's moves quicker; both are **off by default and not yet tried on the robot** (with both off
+the pick and the put-back are as before). `utensil.pick.quick_way_in: true`: the IK search for the way into the opening
+stops at the first arm shape that passes its own checks with every joint `quick_margin_deg` (6) from its limit, its
+own seeds in its own order (the arm's joints first), else every seed is tried and it picks as before.
+`utensil.pick.retrace_put_back: true`: the pick keeps its planned path home in `utensil_state.json` (`way_home`), and
+the put-back's first planned move (to fork_look; a top holder's, back over the holder) runs that path reversed
+(`Arm.retrace`, checked with the fork held), where its ends are within `retrace_within_deg` of the move's and no box in
+the planner's world new or moved since the pick is within `retrace_clear_m` of the arm along it; else it is planned as
+before. The route taken and why is logged and recorded (`fork_way_back`). Settings in `config/utensil/fork.yaml`.
+
 ## Parameters
 
 | Name | Default | Meaning |
@@ -96,7 +106,7 @@ goals.
 | --- | --- |
 | `/config/local.yaml` | The site's settings |
 | `/config/{home,overlook,deliver,fork_look}.json` | Captured poses |
-| `/config/utensil_state.json` | Whether the gripper holds the fork, and its seat on the stand |
+| `/config/utensil_state.json` | Whether the gripper holds the fork, its seat on the stand, and (`retrace_put_back`) the pick's path home |
 | `/config/wrist_mount.json`, `/config/scene_extrinsic.json` | The calibrations (the scene camera's only where the robot does not place it) |
 | `/config/scene_state.json` | This meal's bowl and table |
 | `/runs/` | The run record, with `record` on |
