@@ -30,6 +30,10 @@ def _root() -> Path:
     src = Path(__file__).resolve().parent.parent
     if (src / "config" / "rammp.yaml").exists():
         return src
+    import rammp_feeding                            # (development code without its config/: the installed package's)
+    for d in reversed(rammp_feeding.__path__):
+        if (Path(d).resolve().parent / "config" / "rammp.yaml").exists():
+            return Path(d).resolve().parent
     from ament_index_python.packages import get_package_share_directory
     return Path(get_package_share_directory("rammp_feeding"))
 

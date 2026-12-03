@@ -402,6 +402,7 @@ class Dev(unittest.TestCase):
     def test_overlay(self):
         dev = WORK / "devroot"
         shutil.copytree(ROOT / "rammp_feeding", dev / "rammp_feeding", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "config", dev / "config")          # (as rammp-dev and kit-push lay it out)
         g = dev / "rammp_feeding" / "geometry.py"
         g.write_text(g.read_text() + "\nDEV_MARKER = 'from the overlay'\n")
         (dev / "DEV_INFO.json").write_text(json.dumps(dict(commit="abc123 +local edits")))
@@ -413,6 +414,8 @@ class Dev(unittest.TestCase):
         self.assertIn("DEVELOPMENT CODE", out)                         # (stderr, at import)
         self.assertIn("abc123", out)
         self.assertIn(str(dev / "rammp_feeding" / "geometry.py"), out)
+        shutil.rmtree(dev / "config")                              # (code alone: the installed package's configs)
+        self.assertIn("from the overlay", self.run_py(code, RAMMP_DEV_DIR=str(dev)))
         out = self.run_py(code, RAMMP_DEV_DIR=str(WORK / "nothing_here"))
         self.assertIn("installed |  |", out)
         self.assertNotIn("DEVELOPMENT", out)
