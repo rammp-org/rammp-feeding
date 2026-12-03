@@ -65,6 +65,11 @@ jobs:
       - name: Integration smoke test against a simulated arm (tests/test_ros.sh)
         run: IMG=rammp_feeding:ci bash tests/test_ros.sh
 
+      - name: MediaPipe face landmarker smoke test (the shipped model, blank frame and face photos)
+        run: |
+          docker run --rm --network none -v "$PWD/sim/assets/cad:/faces:ro" -v "$PWD/tests:/tests:ro" \
+            rammp_feeding:ci python3 /tests/face_smoke.py
+
       - id: version
         name: Read the package version
         run: echo "version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' package.xml | head -1)" >> "$GITHUB_OUTPUT"
