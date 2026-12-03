@@ -1,12 +1,18 @@
 """rammp kit eval -- one run's record judged against numbers, in a couple of seconds, no AI in the loop.
 
-    rammp kit eval [TEST] [--run DIR|NAME] [--with KEY=VALUE ...] [--expect trip|clear] [--gauge N] [--compare]
+    rammp kit eval [TEST] [--run DIR|NAME] [--with KEY=VALUE ...] [--expect trip|clear|refuse] [--gauge N] [--compare]
+                   [--rest]
 
 TEST (default: from the run's command): find-fork, pick-fork, put-fork, force, hold, retime, swing, bite, overlook,
 drink, poses, general. Every test also prints the general part: each move's planned and actual seconds and outcome,
 the least joint margin on any move, refusals, re-timing fallbacks. A number only a person can read (a force gauge, did
 the piece stay on) is asked for, or given with --gauge / --with. Exit 0 PASS, 1 FAIL, 2 no run. The verdict and the
 numbers given are kept in the run folder as kit_eval.json.
+
+--expect says the outcome the test is meant to have, for a test whose right result is a stop: `force --expect trip`
+(a guard stopped the move on contact: rc 8 and a refused presentation are then the right result, not failures),
+`find-fork --expect refuse` (the finder refused: no fork block, or the opening turned past max_turn_deg). Without it a
+stop, a refusal or an rc other than 0 is a FAIL, as before.
 
 The criteria: config/kit/criteria.yaml, under kit.criteria in the site's files, then --with.
 """
@@ -28,18 +34,21 @@ import yaml
 from rammp_feeding import config as C
 
 RUN_RE = re.compile(r"^\d{8}_\d{6}_")
+# rammp-drink names its run folder "drink_" + its command (rammp_drinking/cli.py: record.session), dashes as underscores
+DRINK_RUNS = tuple("drink_" + c.replace("-", "_") for c in (
+    "drink", "pick", "sip", "put-down", "find-handle", "detect-drink", "pickup-drink", "face-user", "detect-mouth",
+    "approach-drink", "sip-wait", "retract-drink", "place-drink", "release-drink", "putdown-drink"))
 # the run folders each test reads first (rammp <command> names its folder after it; the node's: meal)
 WHAT = {"find-fork": ("find-fork", "pick-fork"), "pick-fork": ("pick-fork",), "put-fork": ("put-fork",),
-        "force": ("deliver", "feed", "meal", "acquire", "pick-fork", "put-fork", "bite", "put-down-drink",
-                  "give-sip", "test", "test_fork"),
+        "force": ("deliver", "feed", "meal", "acquire", "pick-fork", "put-fork", "bite", *DRINK_RUNS, "test", "test_fork"),
         "hold": ("deliver", "feed", "meal", "test"), "retime": ("feed", "meal", "deliver", "home", "pick-fork",
                                                                   "put-fork", "detect", "test", "test_fork"),
         "swing": ("deliver", "feed", "meal", "test"), "bite": ("feed", "meal", "deliver", "test"),
-        "overlook": ("detect", "perceive", "feed", "meal"), "drink": ("pick-up-drink", "give-sip", "put-down-drink",
-                                                                      "drink", "detect-drink", "face-user"),
+        "overlook": ("detect", "perceive", "feed", "meal"), "drink": DRINK_RUNS,
         "poses": ("home", "state", "capture", "detect", "find-fork", "deliver"), "general": ()}
 AUTO = {"find-fork": "find-fork", "pick-fork": "pick-fork", "put-fork": "put-fork", "deliver": "bite", "feed": "bite",
-        "meal": "bite", "detect": "overlook", "perceive": "overlook", "test": "bite", "test_fork": "pick-fork"}
+        "meal": "bite", "detect": "overlook", "perceive": "overlook", "test": "bite", "test_fork": "pick-fork",
+        **{r: "drink" for r in DRINK_RUNS}}
 
 
 @dataclass
@@ -199,17 +208,38 @@ def telemetry(p: Path | None) -> dict | None:
         return None
 
 
-def general(run: Run, c: dict) -> list[Check]:
+def general(run: Run, c: dict, o=None) -> list[Check]:
     out = []
     lim = {int(k): float(v) for k, v in c["joint_limits_deg"].items()}
+    # --expect trip: a guard stopping the move on contact is the right result. Its stop, the refused presentation and
+    # rc 8 that follow are then expected -- only where the run's own force_stop events say a guard did stop it
+    stops = run.kind("force_stop")
+    guarded = bool(stops) and getattr(o, "expect", None) == "trip"
+    stopped_labels = {s.get("label") for s in stops} if guarded else set()
+    refuses = getattr(o, "expect", None) == "refuse"      # (find-fork --expect refuse: the command's refusal is the pass)
     done = run.kind("done")
     if done:
         rc = done[-1].get("rc")
-        out.append(Check("command", rc in (0, None), "%s rc %s" % (done[-1].get("command", run.what), rc), "rc 0"))
+        what = "%s rc %s" % (done[-1].get("command", run.what), rc)
+        if refuses and rc not in (0, None):
+            out.append(Check("command", True, what + " (the refusal: expected)", "rc not 0 with --expect refuse"))
+        elif guarded and rc == 8:
+            out.append(Check("command", True, what + " (presentation refused after the guard's stop: expected)",
+                             "rc 8 with --expect trip"))
+        else:
+            out.append(Check("command", rc in (0, None), what, "rc 0"))
     for e in run.kind("stopped"):
-        out.append(Check("stopped", False, e.get("reason", "")[:200], "no stop or refusal"))
+        if refuses:
+            out.append(Check("stopped", True, e.get("reason", "")[:200], "refusal expected (--expect refuse)"))
+        elif guarded:
+            out.append(Check("stopped", True, e.get("reason", "")[:200], "stop expected (--expect trip, guard stopped)"))
+        else:
+            out.append(Check("stopped", False, e.get("reason", "")[:200], "no stop or refusal"))
     for e in run.kind("present_refused"):
-        out.append(Check("presentation refused", False, e.get("why", "")[:200]))
+        if guarded:
+            out.append(Check("presentation refused", True, e.get("why", "")[:200], "refusal expected (--expect trip)"))
+        else:
+            out.append(Check("presentation refused", False, e.get("why", "")[:200]))
     worst, where = None, ""
     rows = []
     for m in moves(run):
@@ -223,7 +253,10 @@ def general(run: Run, c: dict) -> list[Check]:
         rows.append("%-30s plan %6.2f s  ran %6.2f s  %s%s" % (m["label"][:30], m.get("planned_s", 0),
                                                                 m.get("seconds", 0), m.get("outcome", ""),
                                                                 "  margin %.1f" % mm if mm is not None else ""))
-        if m.get("outcome") != "done":
+        if m.get("outcome") != "done" and m["label"] in stopped_labels:
+            out.append(Check("move " + m["label"], True, "stopped by its guard: " + str(m.get("outcome"))[:140],
+                             "stop expected (--expect trip)"))
+        elif m.get("outcome") != "done":
             out.append(Check("move " + m["label"], False, str(m.get("outcome"))[:160], "done"))
         elif over > float(c["move_overrun_s"]):
             out.append(Check("move " + m["label"], False, "ran %.2f s over its plan" % over,
@@ -281,6 +314,18 @@ def ev_find_fork(run: Run, c: dict, o) -> list[Check]:
     op = run.json("opening.json")
     if op is None:
         return [Check("opening.json", False, "none in this run (record off, or the look never ran)")]
+    if getattr(o, "expect", None) == "refuse":
+        # the right result is a refusal: the finder found no opening (the fork block removed), or found it and the
+        # way in refused it (turned past utensil.pick.max_turn_deg)
+        stops = run.kind("stopped")
+        if op.get("centre") is None:
+            return [Check("finder refused", True, "%s: %s" % (op.get("finder", "sam3"), op.get("why")),
+                          "a refusal (--expect refuse)")]
+        if stops:
+            return [Check("refused", True, "opening found, then: %s" % stops[-1].get("reason", "")[:160],
+                          "a refusal (--expect refuse)")]
+        return [Check("refused", False, "not refused: the opening was found at z %.3f and the command went on" %
+                      op["centre"][2], "a refusal (--expect refuse)")]
     finder = op.get("finder", "sam3")
     if op.get("centre") is None:
         return [Check("opening found", False, "%s: %s" % (finder, op.get("why")))]
@@ -288,8 +333,10 @@ def ev_find_fork(run: Run, c: dict, o) -> list[Check]:
     out.append(Check("opening found", True, "%s at (%.3f %.3f %.3f), %s" % (
         finder, *cen, "%.1f x %.1f mm, %.0f mm deep" % (1000 * op["size_m"][0], 1000 * op["size_m"][1],
                                                          1000 * op.get("depth_m", float("nan"))))))
-    out.append(Check("rim height", abs(cen[2] - float(f["rim_z_m"])) <= float(f["rim_z_tol_m"]),
-                     "z %.3f m" % cen[2], "%.3f +- %.3f" % (float(f["rim_z_m"]), float(f["rim_z_tol_m"]))))
+    ok_z = abs(cen[2] - float(f["rim_z_m"])) <= float(f["rim_z_tol_m"])
+    out.append(Check("rim height", ok_z, "z %.3f m" % cen[2], "%.3f +- %.3f%s" % (
+        float(f["rim_z_m"]), float(f["rim_z_tol_m"]), "" if ok_z else "; holder on shims? --with find_fork.rim_z_m=%.3f"
+        % cen[2])))
     d = float(np.hypot(*(cen[:2] - np.asarray(f["mark_xy_m"], float))))
     out.append(Check("centre to mark", d <= float(f["mark_tol_m"]), "%.0f mm" % (1000 * d),
                      "<= %.0f mm of (%.3f, %.3f)" % (1000 * float(f["mark_tol_m"]), *f["mark_xy_m"])))
@@ -356,8 +403,12 @@ def ev_pick_fork(run: Run, c: dict, o) -> list[Check]:
         t = telemetry(m.get("npz"))
         if t is not None and len(t.get("q", [])):
             j6 = float(t["q"][-1][5])
-            out.append(Check("J6 at the lift's top", j6 >= float(p["j6_lift_max_deg"]), "%.1f deg (%s)" % (
-                j6, m["label"]), ">= %.0f deg" % float(p["j6_lift_max_deg"])))
+            lo = float(p["j6_lift_max_deg"] if "j6_lift_max_deg" in p else p["j6_lift_min_deg"])   # (the old name: a site's)
+            lim6 = float(c["joint_limits_deg"][6])
+            out.append(Check("J6 at the lift's top", j6 >= lo, "%.1f deg (%s), %.1f deg short of its limit (-%.2f)" % (
+                j6, m["label"], j6 + lim6, lim6),
+                "J6 -%.0f deg or higher (less negative); its limit is -%.2f, so at least %.2f deg of margin" % (
+                    -lo, lim6, lim6 + lo)))
     if not lift and "lift" in st:
         out.append(Check("J6 at the lift's top", None, "no lift telemetry in this run"))
     if run.kind("fork_picked_up"):
@@ -406,6 +457,23 @@ def force_traces(run: Run) -> list[tuple[str, dict]]:
     return out
 
 
+def rest_noise(label: str, F, t, f: dict, o) -> Check:
+    """Noise at rest: the standard deviation of each force axis over the trace (the arm still, holding the fork or cup),
+    the largest of the three, at most force.rest_std_n over force.rest_window_s. Judged only on a trace given as
+    recorded at rest (--rest) and that long: a trace of a move is not noise, and no run record keeps the readings of
+    the zero."""
+    name, want = "rest noise (std) " + label, float(f["rest_window_s"])
+    crit = "std <= %.2f N over %.0f s (force.rest_std_n)" % (float(f["rest_std_n"]), want)
+    if not o.rest:
+        return Check(name, None, "not judged: this trace is of a move; --rest for one recorded with the arm still", crit)
+    span = float(t[-1] - t[0]) if len(t) else 0.0
+    if span < want:
+        return Check(name, None, "not judged: %.1f s recorded at rest, need %.0f s" % (span, want), crit)
+    sd = np.asarray(F, float).std(axis=0)
+    return Check(name, float(sd.max()) <= float(f["rest_std_n"]), "std %.3f N (x %.3f, y %.3f, z %.3f) over %.1f s" % (
+        float(sd.max()), *sd, span), crit)
+
+
 def ev_force(run: Run, c: dict, o) -> list[Check]:
     f, out = c["force"], []
     stops = run.kind("force_stop")
@@ -423,10 +491,12 @@ def ev_force(run: Run, c: dict, o) -> list[Check]:
             along = -(F @ ax)
             across = np.linalg.norm(F - np.outer(F @ ax, ax), axis=1)
             txt += ", back along %.2f, across %.2f N" % (along.max(), across.max())
-        if "base" in t:
+        if "base" in t:                       # (the mean of the zero's readings: an offset, neither noise nor a peak)
             b = float(np.linalg.norm(np.asarray(t["base"])[:3]))
-            out.append(Check("zero " + label, b <= float(f["bias_max_n"]), "%.2f N at rest" % b,
-                             "<= %.1f N" % float(f["bias_max_n"])))
+            out.append(Check("zero offset " + label, b <= float(f["bias_max_n"]),
+                             "%.2f N: the mean of the readings before the move (offset, not noise)" % b,
+                             "<= %.1f N (force.bias_max_n)" % float(f["bias_max_n"])))
+        out.append(rest_noise(label, F, tr[:, 0], f, o))
         tripped = [s for s in stops if "".join(ch if ch.isalnum() else "_" for ch in s["label"])[:40] == label]
         lim = min([v for v in lims if np.isfinite(v)], default=None)
         txt += ", %d readings over %.1f s, limit %s" % (len(tr), tr[-1, 0] - tr[0, 0] if len(tr) else 0,
@@ -589,6 +659,35 @@ def ev_overlook(run: Run, c: dict, o) -> list[Check]:
     return out
 
 
+def cup_landing(run: Run, c: dict) -> Check:
+    """The cup set down within drink.landed_within_mm of where it stood. The run keeps it only through drinking's
+    set_down guard (drinking.set_down.use): its log line "the cup landed N mm above where it stood", or its stop
+    "N mm above where it stood" when higher than its own landed_within_m. Without the guard the cup is lowered to where
+    it stood without being felt, so nothing records where it landed."""
+    name, lim = "cup landing", float(c.get("drink", {}).get("landed_within_mm", 15.0))
+    crit = "<= %.0f mm above where it stood" % lim
+    lowered = [m for m in moves(run) if m["label"] == "set the cup down"]
+    if not lowered:
+        return Check(name, None, "not judged: no 'set the cup down' move in this run (no put-down, or it stopped before)")
+    if not run.cfg("drinking.set_down.use"):
+        return Check(name, None, "not judged: drinking.set_down.use is off, so where the cup landed is not measured "
+                     "(rammp kit apply drink-set-down)")
+    mm = None
+    text = "\n".join(run.log + [str(e.get("reason", "")) for e in run.kind("stopped")] +
+                     [str(m.get("outcome", "")) for m in lowered])
+    for pat in (r"the cup landed (\d+) mm above where it stood", r"(\d+) mm above where it stood"):
+        got = re.findall(pat, text)
+        if got:
+            mm = float(got[-1])
+            break
+    if mm is None:
+        if lowered[-1].get("outcome") == "done":
+            return Check(name, True, "set down at where it stood (the guard felt no table above it)", crit)
+        return Check(name, None, "not judged: the move ended '%s' with no landing height in the log" % (
+            str(lowered[-1].get("outcome"))[:80]))
+    return Check(name, mm <= lim, "%.0f mm above where it stood" % mm, crit)
+
+
 def ev_drink(run: Run, c: dict, o) -> list[Check]:
     out = []
     h = run.json("handle.json")
@@ -598,6 +697,7 @@ def ev_drink(run: Run, c: dict, o) -> list[Check]:
         for e in run.kind(k):
             out.append(Check(k, True, json.dumps({x: e[x] for x in e if x not in ("t", "kind", "handle")},
                                                  default=str)[:120]))
+    out.append(cup_landing(run, c))
     if force_traces(run) or run.kind("force_stop"):
         out += ev_force(run, c, o)
     for q, key in (("the cup stayed level, nothing spilled? y/n", "spill"), ("the straw reached the mouth? y/n", "straw")):
@@ -623,12 +723,13 @@ EVALS = {"find-fork": ev_find_fork, "pick-fork": ev_pick_fork, "put-fork": ev_pu
 
 
 def evaluate(run_dir: Path, test: str | None = None, withs=(), expect=None, gauge=None, compare=False, answers=None,
-             ask=False) -> tuple[str, list[Check], Run]:
+             ask=False, rest=False) -> tuple[str, list[Check], Run]:
     run = Run.load(run_dir)
     test = test or AUTO.get(run.what, "general")
     c = criteria(list(withs), run)
-    o = argparse.Namespace(expect=expect, gauge=gauge, compare=compare, answers=dict(answers or {}), ask=ask, given={})
-    checks = EVALS[test](run, c, o) + general(run, c) + timing(run, c)
+    o = argparse.Namespace(expect=expect, gauge=gauge, compare=compare, answers=dict(answers or {}), ask=ask, given={},
+                           rest=rest)
+    checks = EVALS[test](run, c, o) + general(run, c, o) + timing(run, c)
     run._given = o.given
     return test, checks, run
 
@@ -663,7 +764,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--run", default=None, help="a run folder, or its name under runs_dir (default: the latest)")
     ap.add_argument("--with", dest="withs", action="append", default=[], metavar="KEY=VALUE",
                     help="a criterion for this run (e.g. find_fork.rim_z_m=0.30)")
-    ap.add_argument("--expect", choices=("trip", "clear"), default=None, help="force: contact expected, or none")
+    ap.add_argument("--expect", choices=("trip", "clear", "refuse"), default=None,
+                    help="force: contact expected (trip: the guard's stop, rc 8 and refused presentation are a PASS), or "
+                         "none (clear); find-fork: the finder is meant to refuse (refuse: no fork block, opening turned)")
+    ap.add_argument("--rest", action="store_true", help="force: the trace was recorded with the arm still (holding the "
+                    "fork or cup): judge its noise (standard deviation, over force.rest_window_s)")
     ap.add_argument("--gauge", type=float, default=None, help="force, hold: the gauge's reading (N)")
     ap.add_argument("--answer", action="append", default=[], metavar="KEY=VALUE",
                     help="an answer by eye: clear=y, slip=n, rim=y, spill=n, straw=y")
@@ -676,7 +781,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     answers = dict(x.partition("=")[::2] for x in a.answer)
     t0 = time.time()
-    test, checks, run = evaluate(d, a.test, a.withs, a.expect, a.gauge, a.compare, answers, ask=not a.no_ask)
+    test, checks, run = evaluate(d, a.test, a.withs, a.expect, a.gauge, a.compare, answers, ask=not a.no_ask,
+                                   rest=a.rest)
     print(report(test, checks, run))
     print("(%.2f s)" % (time.time() - t0))
     try:

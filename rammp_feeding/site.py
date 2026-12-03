@@ -59,6 +59,34 @@ def _save_local(path: Path, data: dict[str, Any]) -> Path | None:
     return backup
 
 
+def kit_overrides(keys: list[str]) -> list[str]:
+    """Warnings for each key the session kit's layer (state_dir/kit.yaml) sets over local.yaml: a value written to
+    local.yaml has no effect while the kit sets it. Names the preset(s) that set it, else says it came from
+    `rammp kit apply --set` or a calculator."""
+    layer = feeding_config.kit_layer()
+    if not layer:
+        return []
+    from rammp_feeding import kit
+    out = []
+    for k in keys:
+        hit = {lk: v for lk, v in layer.items() if lk == k or lk.startswith(k + ".") or k.startswith(lk + ".")}
+        if not hit:
+            continue
+        names = []
+        for n in kit.presets():
+            try:
+                ps = kit.load_preset(n)["set"]
+            except Exception:  # noqa: BLE001
+                continue
+            if any(lk in ps for lk in hit):
+                names.append(n)
+        out.append("%s is also set by the kit layer (%s%s), which sits over local.yaml: the value written here has no "
+                   "effect until that is undone (rammp kit revert, or rammp kit clear)" % (
+                       k, "preset " + ", ".join(names) if names else "no shipped preset: rammp kit apply --set or a calc",
+                       "; layer value %s" % ", ".join("%s=%r" % kv for kv in sorted(hit.items()))))
+    return out
+
+
 def show() -> int:
     """Print the active effective site settings for both feeding and drinking."""
     feeding_config.reload()
@@ -277,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Updated {lp}" + (f" (backup -> {backup.name})" if backup else ""))
     for k, v in updates:
         print(f"  {k} = {v!r}")
+    for w in kit_overrides([k for k, _ in updates]):
+        print("  WARNING: " + w)
 
     if a.certify:
         return certify_now(a)

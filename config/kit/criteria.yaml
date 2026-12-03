@@ -18,7 +18,8 @@ find_fork:                    # sheet ORDER 2 (rammp find-fork from fork_look)
   compare_deg: 5.0            # under 1 mm; the walls leave about +-1 mm) and their long sides within this
 
 pick_fork:                    # sheet ORDER 3, feeding #4 A
-  j6_lift_max_deg: -110.0     # at the lift's top J6 no further than this (designed -103.8)
+  j6_lift_min_deg: -110.0     # at the lift's top J6 -110 or higher (less negative); its limit is -119.75, so at least
+                              # 9.75 deg of margin (designed -103.8). (Named j6_lift_max_deg until now: still read if set.)
   find_to_grasp_max_s: 3.0    # with quick_way_in: [find] to [grasp] under this (Nov: 10.8-12 s with the full search)
 
 put_fork:                     # feeding #4 B, sheet ORDER 4
@@ -35,7 +36,14 @@ swing:                        # feeding #6
 force:                        # feeding #5, drinking #4 (with --expect trip / clear, and the gauge's reading)
   clear_headroom: 0.7         # no contact expected: the peak stays under this fraction of the guard's limit
   gauge_over_limit_n: 2.0     # contact expected: the gauge's reading at the stop at most this over the limit
-  bias_max_n: 3.0             # the zero (what the observer reads at rest, the fork or cup in hand) at most this
+  rest_std_n: 0.3             # at rest, holding the fork: /ee_state's standard deviation (largest of fx, fy, fz) at most this ...
+  rest_window_s: 10.0         # ... over this long a trace recorded with the arm still (rammp kit eval force --rest)
+  bias_max_n: 3.0             # NOT noise: the zero, the mean of the 10 readings (0.2 s) a guarded move takes before it
+                              # starts -- the observer's offset with the fork or cup in hand (force.py: ~0.5 N, a cup
+                              # several N) -- its length at most this. A separate check, "zero offset", beside the std
+
+drink:                        # drinking #4 (the cup's put-down, drinking.set_down.use on)
+  landed_within_mm: 15.0      # the cup set down at most this far above where it stood (drinking.set_down.landed_within_m)
 
 hold:                         # feeding #5 (the computed range at the fork's tip: 0.04-0.64 N/mm, SOFT to MEDIUM)
   stiffness_n_per_mm: [0.03, 0.7]
