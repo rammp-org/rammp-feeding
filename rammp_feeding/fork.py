@@ -160,7 +160,13 @@ class AtStand(Held):
         return -math.inf
 
     def push_world(self, robot) -> None:
-        scene.write_world(robot, scene.world(stand=False, raise_table=False))
+        scene.write_world(robot, stand_world())
+
+
+def stand_world() -> dict:
+    """The planner's world while the routine runs (AtStand): the meal's without the stand's block, the table at its own
+    height."""
+    return scene.world(stand=False, raise_table=False)
 
 
 def _fork(arm: Arm, at) -> AtStand:
@@ -304,7 +310,8 @@ def insertion(arm: Arm, R_look: np.ndarray, h: Hole) -> tuple[np.ndarray, list]:
     the two, the one whose way in (over the opening -- by IK from the arm's joints, home's and a fixed spread -- then
     the straight lines in and up, as they run) keeps every joint furthest from its limit, of the arm shapes within
     near_shape_deg of the arm's own where there is one (the planner has no wrist to turn over on the way); the arm is planned to it over the opening (a stand beside the
-    table can be out of a straight line's reach from fork_look)."""
+    table can be out of a straight line's reach from fork_look). utensil.pick.quick_way_in: the first that will do
+    (_quick_way_in)."""
     k = {"x": 0, "y": 1}[str(P().fingers_open_along_tool)]
     a = np.array([R_look[0, k], R_look[1, k], 0.0])
     a /= max(np.linalg.norm(a), 1e-9)
@@ -313,29 +320,90 @@ def insertion(arm: Arm, R_look: np.ndarray, h: Hole) -> tuple[np.ndarray, list]:
         raise MoveError("the opening's long side is %.0f deg round from fork_look's fingers (at most %.0f): the stand "
                         "turned, or not the holder's opening -- capture fork_look again"
                         % (turn, float(P().max_turn_deg)))
-    best, why = None, "no arm shape reaches over, into and up out of the opening either way round"
+    if P().get("quick_way_in", False):                 # (off by default: the full search below, as it always was)
+        return _quick_way_in(arm, a, h, k)
+    best, why = None, NO_WAY_IN
     for long in (h.long_axis, -h.long_axis):
-        x, y = (long, np.cross(DOWN, long)) if k == 0 else (np.cross(long, DOWN), long)
-        R = np.stack([x, y, DOWN], 1)
-        seeds = []                                     # (seeds: the arm's joints and home's, the last joint turned half
-        for q0 in (arm.q(), scene.captured("home")):   # round, and a fixed spread: a stand at the edge of reach)
-            seeds += [list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)]
-        seeds += [list(v) for v in np.random.default_rng(0).uniform(-170.0, 170.0, (60, 7))]
+        R = _down(long, k)
+        seeds = _seeds(arm)
         for over in (v for v in (arm.ik(tool_at(h, R, float(P().above_m)), R, sd) for sd in seeds) if v is not None):
-            q, m = over, arm.margin(over)              # (each arm shape over it: in and up from there along the
-            for a_, b_ in ((P().above_m, -P().insert_m), (-P().insert_m, P().lift_m - P().insert_m)):   # straight
-                A_, B_ = tool_at(h, R, float(a_)), tool_at(h, R, float(b_))                           # lines run)
-                n = max(4, int(math.ceil(float(np.linalg.norm(B_ - A_)) / 0.005)))
-                path, _ = arm.homotopy(q, lambda s, A_=A_, B_=B_: (A_ + (B_ - A_) * s, R), n)
-                if path is None:
-                    break
-                q, m = path[-1], min(m, min(arm.margin(p) for p in path))
-            else:
+            m = _way_in(arm, h, R, over)               # (each arm shape over it: in and up from there along the
+            if m is not None:                          # straight lines run)
                 near = max_step(over, arm.q()) <= float(P().near_shape_deg)
                 if best is None or (near, m) > (best[3], best[0]):
                     best = (m, R, over, near)
     if best is None:
         raise MoveError(why)
+    return best[1], best[2]
+
+
+NO_WAY_IN = "no arm shape reaches over, into and up out of the opening either way round"
+
+
+def _seeds(arm: Arm) -> list[list[float]]:
+    """The IK seeds over the opening, in the order tried: the arm's joints and home's, each with the last joint turned
+    half round either way, then a fixed spread (a stand at the edge of reach)."""
+    seeds = []
+    for q0 in (arm.q(), scene.captured("home")):
+        seeds += [list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)]
+    return seeds + [list(v) for v in np.random.default_rng(0).uniform(-170.0, 170.0, (60, 7))]
+
+
+def _down(long: np.ndarray, k: int) -> np.ndarray:
+    """The fingers pointing straight down, their opening axis (tool x: k 0, y: 1) along long."""
+    x, y = (long, np.cross(DOWN, long)) if k == 0 else (np.cross(long, DOWN), long)
+    return np.stack([x, y, DOWN], 1)
+
+
+def _way_in(arm: Arm, h: Hole, R: np.ndarray, over) -> float | None:
+    """From an arm shape over the opening (over), the straight lines in and up as they run: the least margin any joint
+    keeps from its limit on the way (deg), or None where the lines cannot be run (IK fails, a joint jumps)."""
+    q, m = over, arm.margin(over)
+    for a_, b_ in ((P().above_m, -P().insert_m), (-P().insert_m, P().lift_m - P().insert_m)):
+        A_, B_ = tool_at(h, R, float(a_)), tool_at(h, R, float(b_))
+        n = max(4, int(math.ceil(float(np.linalg.norm(B_ - A_)) / 0.005)))
+        path, _ = arm.homotopy(q, lambda s, A_=A_, B_=B_: (A_ + (B_ - A_) * s, R), n)
+        if path is None:
+            return None
+        q, m = path[-1], min(m, min(arm.margin(p) for p in path))
+    return m
+
+
+def _quick_way_in(arm: Arm, a: np.ndarray, h: Hole, k: int) -> tuple[np.ndarray, list]:
+    """utensil.pick.quick_way_in: the full search's own seeds in its own order (the arm's joints first, then home's,
+    then the spread), each tried the fingers' own way round (a: fork_look's opening axis) and then turned half round,
+    and the first arm shape taken that passes the full search's checks -- IK reaches it, the straight lines in and up
+    run from it (_way_in), within near_shape_deg of the arm's joints -- keeping every joint quick_margin_deg from its
+    limit all the way in and up. None does: every seed tried, and the full search's own pick of them (the same arm
+    shape, the same MoveError). Logged either way, with how many it tried. (The arm is then planned to the pose over
+    the opening, in the planner's own shape: what is chosen here is the way round.)"""
+    p, q_now = P(), arm.q()
+    need_m = float(p.get("quick_margin_deg", 6.0))
+    near_deg = float(p.near_shape_deg)
+    own = 0 if float(h.long_axis @ a) >= 0 else 1      # (0: h.long_axis, the full search's first way round)
+    ways = [(o, _down(h.long_axis if o == 0 else -h.long_axis, k)) for o in (own, 1 - own)]
+    best, tried = None, 0
+    for i, sd in enumerate(_seeds(arm)):
+        for o, R in ways:
+            tried += 1
+            over = arm.ik(tool_at(h, R, float(p.above_m)), R, sd)
+            m = None if over is None else _way_in(arm, h, R, over)
+            if m is None:
+                continue
+            near = max_step(over, q_now) <= near_deg
+            if near and m >= need_m:
+                log.info("    the way in: the first fit, seed %d %s, every joint %.1f deg or more from its limit "
+                         "(quick_margin_deg %.1f; %d of %d tried)", i + 1,
+                         "the fingers' own way round" if o == own else "turned half round", m, need_m, tried,
+                         2 * len(_seeds(arm)))
+                return R, over
+            key = (near, m, -o, -i)                    # (the full search: the best (near, m); a tie, its first found)
+            if best is None or key > best[0]:
+                best = (key, R, over)
+    log.info("    the way in: no arm shape keeps %.1f deg (quick_margin_deg) -- the full search's pick (all %d tried)",
+             need_m, tried)
+    if best is None:
+        raise MoveError(NO_WAY_IN)
     return best[1], best[2]
 
 
@@ -694,7 +762,7 @@ def back_step(r: Run) -> None:
         r.load()
         r.arm.hold(_fork(r.arm, r.h.centre))
         r.step("place", 0.2, "Taking the fork back to its holder")
-        r.arm.travel(s["lifted_joints"], "back over the holder")
+        _back(r.arm, s["lifted_joints"], "back over the holder")
         _grip(r.g, float(p.gripper_open))
         return
     if not s.get("seat"):
@@ -703,7 +771,7 @@ def back_step(r: Run) -> None:
     r.arm.hold(_fork(r.arm, Hole.from_json(s["seat"]["hole"]).centre))
     r.step("place", 0.1, "Finding the fork's stand")
     from rammp_feeding.cli import home_tilt_cap
-    r.arm.travel(scene.captured("fork_look"), "to fork_look", tilt_cap=home_tilt_cap(r.arm.q()))
+    _back(r.arm, scene.captured("fork_look"), "to fork_look", tilt_cap=home_tilt_cap(r.arm.q()))
     E, a = sensing.now().strip(r.robot, r.arm, record_dir("put_fork"), like=s["seat"]["a"])
     then, now = s["seat"].get("fork_px"), sensing.now().fork_px(r.robot)
     if then is None or now is None:
@@ -812,6 +880,8 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
     record.event("fork_picked_up", hole=r.h.to_json())
     step("home", 0.8, "Going home with the fork")
     _home(robot, arm)                                  # (the arm holding AtStand's fork: a fresh Arm is the meal's)
+    if retrace_on():
+        keep_way_home(arm)
     return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre])
 
 
@@ -832,6 +902,107 @@ def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str
     step("home", 0.8, "Going home")
     _home(robot, arm)
     return dict(put_down=True)
+
+
+# ------------------------------------------------------------------ the put-back the way the pick came home
+def retrace_on() -> bool:
+    """utensil.pick.retrace_put_back (off by default): the pick's way home kept, and the put-back's first planned move
+    (to fork_look, or a top holder's back over it) run as that way reversed where it still holds."""
+    return bool(P().get("retrace_put_back", False))
+
+
+def keep_way_home(arm: Arm) -> None:
+    """The pick's planned path home (its last travel, as it ran) into the utensil's state (way_home: the joints and
+    durations, the tilt cap and the world it was planned in): it outlives this Arm and a restart of the engine."""
+    way = arm.last_travel
+    s = {k: v for k, v in state().items() if k != "way_home"}
+    if not way:
+        log.info("    the way home: none to keep (no planned path ran) -- the put-back will plan")
+        save_state(s)
+        return
+    pts, durs, tilt_cap, carrying = way
+    save_state(dict(s, way_home=dict(points=[[round(float(v), 4) for v in p] for p in pts],
+                                     durations=[round(float(d), 5) for d in durs], tilt_cap=tilt_cap,
+                                     carrying=bool(carrying), world=stand_world()["obstacles"])))
+    log.info("    the way home kept: %d points, %.1f s (utensil.pick.retrace_put_back)", len(pts), sum(durs))
+
+
+def _back(arm: Arm, goal, label: str, **kw) -> None:
+    """The put-back's first planned move, to goal: with retrace_put_back, the pick's way home reversed (retraced) where
+    it leads from here to goal, else (or with it off) the planner's path as always. Which, and why, logged and
+    recorded (fork_way_back)."""
+    if not retrace_on():
+        arm.travel(goal, label, **kw)
+        return
+    why = _retraced(arm, state().get("way_home"), goal, label)
+    record.event("fork_way_back", label=label, route="retraced" if why is None else "planned", why=why or "")
+    if why is None:
+        log.info("    %-28s the pick's own way home, reversed", label)
+        return
+    log.info("    %-28s planned instead: %s", label, why)
+    arm.travel(goal, label, **kw)
+
+
+def _retraced(arm: Arm, way: dict | None, goal, label: str) -> str | None:
+    """The kept way home run reversed (Arm.retrace, its check with the fork as it is held now), then settled onto goal:
+    None once run; else why not, nothing moved -- none kept; it did not start within retrace_within_deg of goal (a
+    pose captured again, another stand), or the arm is not within that of where it ended; a box in the planner's world
+    new or moved since the pick within retrace_clear_m of the arm along it (the planner checked the arm's links
+    against the world it was planned in, not against this one); or the retrace's own check refuses it."""
+    if not way:
+        return "no way home kept from the pick (picked with utensil.pick.retrace_put_back off, or the state reset)"
+    p = P()
+    tol = float(p.get("retrace_within_deg", 5.0))
+    pts = way["points"]
+    if max_step(pts[0], goal) > tol:
+        return "the pick's way home began %.1f deg from this move's goal (at most %.1f)" % (max_step(pts[0], goal), tol)
+    if max_step(arm.q(), pts[-1]) > tol:
+        return "the arm is %.1f deg from where the pick's way home ended (at most %.1f)" % (max_step(arm.q(), pts[-1]),
+                                                                                           tol)
+    near = _near_way(arm, pts, _new_boxes(way.get("world") or [], stand_world()["obstacles"]),
+                     float(p.get("retrace_clear_m", 0.15)))
+    if near:
+        return near
+    if not arm.retrace((pts, way["durations"], way.get("tilt_cap"), way.get("carrying", False)), label):
+        return "the retrace's check refused it (logged above)"
+    arm.settle(goal, label)
+    return None
+
+
+def _new_boxes(then: list[dict], now: list[dict]) -> list[dict]:
+    """The planner's boxes now that were not in its world then, or have moved or grown since (1 mm, 0.5 deg)."""
+    def same(a, b):
+        return (a["name"] == b["name"] and np.allclose(a["position"], b["position"], atol=1e-3)
+                and np.allclose(a["dims"], b["dims"], atol=1e-3)
+                and np.allclose(a.get("rpy_deg", [0, 0, 0]), b.get("rpy_deg", [0, 0, 0]), atol=0.5))
+    return [o for o in now if not any(same(o, t) for t in then)]
+
+
+def _near_way(arm: Arm, pts, boxes: list[dict], clear_m: float) -> str | None:
+    """Why not, where any of boxes comes within clear_m of the arm along the path pts (the arm as the line through its
+    joints' frames on to the tool and its tip, a tube of that radius round it: coarse, and on the safe side of the
+    links' own shape); None where none does."""
+    from rammp_feeding.geometry import densify, rpy_matrix, sphere_box_clearance
+    if not boxes:
+        return None
+    c = np.array([o["position"] for o in boxes], float)
+    Rb = np.array([rpy_matrix(*np.radians(o.get("rpy_deg", [0.0, 0.0, 0.0]))) for o in boxes])
+    hd = np.array([np.asarray(o["dims"], float) / 2 for o in boxes])
+    thin = [pts[0]]
+    for q in pts[1:]:
+        if max_step(q, thin[-1]) >= 2.0:
+            thin.append(q)
+    for q in densify(thin + [pts[-1]], 2.0):
+        poses = arm.kin.link_poses(q)
+        line = [poses[j.child][:3, 3] for j in arm.kin.chain if j.child in poses] + [arm.tool(q)[0], arm.tip(q)]
+        dots = np.concatenate([np.linspace(a, b, max(2, int(np.ceil(np.linalg.norm(b - a) / 0.03)) + 1))
+                               for a, b in zip(line, line[1:])])
+        gap = sphere_box_clearance(dots, np.full(len(dots), clear_m), c, Rb, hd)
+        if gap.min() < 0:
+            b = int(np.unravel_index(int(np.argmin(gap)), gap.shape)[1])
+            return ("%s is new or moved since the pick, and within %.0f mm of the arm along the way (utensil.pick."
+                    "retrace_clear_m)" % (boxes[b]["name"], 1000 * clear_m))
+    return None
 
 
 def recover(robot, arm: Arm) -> None:

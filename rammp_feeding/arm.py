@@ -193,6 +193,8 @@ class Arm:
         from rammp_feeding.scene import tip_in_tool       # (the tip model: the wrist camera's intrinsics and mount)
         self.robot, self.kin, self.held = robot, kin or chain(robot), held
         self.last_run = None                            # the last travel's timed path (points, durations): retrace
+        self.last_travel = None                         # the same, kept past the settle that ends it (fork.py: the
+                                                        # pick's way home, for utensil.pick.retrace_put_back)
         cal_tff = cfg.camera.mount.get("tool_from_flange_m", None)
         if cal_tff is not None and np.linalg.norm(np.asarray(cal_tff, float) - self.kin.tool_from_flange_m) > 1e-3:
             log.warning("wrist_mount.json was calibrated with tool_from_flange_m=%s, but this URDF has %s -- "
@@ -465,10 +467,11 @@ class Arm:
         joints may sit inside its joint-limit margin), and not settled onto goal's joints; level: the same, its tilt
         held all the way (the planner's HOLD_LEVEL: something that must stay upright, a cup). short_way: only a path
         taking the tool round the arm's base the short way (some go round the far side, winding the wrist's cable): the
-        others planned again. The path run is kept (last_run) for retrace."""
+        others planned again. The path run is kept (last_run) for retrace, and in last_travel past the settle onto
+        goal (a later travel replaces it)."""
         from rammp_feeding.scene import push_world
         FS = M.free_space
-        self.last_run = None
+        self.last_run = self.last_travel = None
         q = self.q()
         if level or pose:                             # at goal's pose already, in whatever shape: nothing to do
             (T, R), (Tg, Rg) = self.tool(q), self.tool(goal)
@@ -529,8 +532,8 @@ class Arm:
                                 or smooth_timing(path, vmax, amax, float(M.trajectory_sample_s)))
             self.run(timed, label, durations=durations,
                      torque_limit=kw.pop("torque_limit", float(cfg.guards.torque_step_nm.free_space)), **kw)
-            self.last_run = ([[float(v) for v in p] for p in timed], [float(d) for d in durations], kw.get("tilt_cap"),
-                             carrying)
+            self.last_run = self.last_travel = ([[float(v) for v in p] for p in timed], [float(d) for d in durations],
+                                                kw.get("tilt_cap"), carrying)
             if level or pose:                         # (a plan to the pose ends there, maybe in other joints: kept)
                 self.settle_pose(goal, label, kw.get("tilt_cap"))
             else:

@@ -42,6 +42,13 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   min_room_deg: 2.0             # the straight lines in and up, from the arm's own joints over the opening, keep every
                                 # joint this far from its limit (else not going in)
   near_shape_deg: 90.0          # over the opening: an arm shape within this (every joint) of fork_look's taken first
+  quick_way_in: false           # OFF by default; not yet tried on the robot. true: the IK search for the way in stops
+                                # at the first arm shape (its own seeds in its own order: the arm's joints, home's,
+                                # then the spread; each the fingers' own way round first) that passes its checks (IK
+                                # reaches it, the straight lines in and up run from it, within near_shape_deg) keeping
+                                # every joint quick_margin_deg from its limit; none does: every seed tried, and the full
+                                # search's own pick. false: every seed tried and the best kept (8-12 s on the Jetson)
+  quick_margin_deg: 6.0         # ... the first fit's least margin all the way in and up (the planner's own: 0.1 rad)
   glass_to_fingertips_m: null   # SITE (with use): a ruler from the wrist camera's front glass straight out to the closed
                                 # fingers' ends (glass_to_tip_m's ruler); they are on the tool's axis
   above_m: 0.10                 # over the opening: the finger ends this far above the rim, pointing straight down
@@ -90,3 +97,14 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   fork_prompts: [fork]          # SAM3's words for the fork in the fingers (fork_look, its box: utensil.image_region_px) ...
   grip_shift_tol_m: 0.002       # ... the put-back stopped when it hangs more than this (at its tines' depth) from where it
                                 # hung at the pick: it moved in the fingers, the block would land off its seat
+  retrace_put_back: false       # OFF by default; not yet tried on the robot. true: the pick's planned path home kept
+                                # (in utensil_state.json: it outlives the action and a restart), and the put-back's
+                                # first planned move (to fork_look; a top holder's, back over it) run as that path
+                                # reversed (Arm.retrace: checked with the fork as held now) where it began within
+                                # retrace_within_deg of that move's goal, the arm is within that of where it ended, and
+                                # no box in the planner's world new or moved since the pick comes within retrace_clear_m
+                                # of the arm along it; else planned as always. Which, and why, logged (fork_way_back)
+  retrace_within_deg: 5.0       # ... every joint within this of the path's two ends
+  retrace_clear_m: 0.15         # ... the arm as a tube of this radius round the line through its joints to the fork's
+                                # tip: a box new or moved since the pick within it, planned instead (the planner checked
+                                # the arm's links against the world of the pick, not this one)
