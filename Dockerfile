@@ -15,7 +15,13 @@ RUN pip3 install --no-cache-dir pybullet==3.2.7
 
 # MediaPipe's face landmarker (CPU), and its model; OpenCV (contrib: ArUco's CharucoDetector, >= 4.7) for the ChArUco
 # calibrations, pinned to what mediapipe 0.10.14 resolves with numpy < 2
-RUN pip3 install --no-cache-dir "mediapipe==0.10.14" "numpy<2" "opencv-contrib-python==4.11.0.86" \
+# PyPI deleted mediapipe 0.10.14 on 2026-12-03, so pip no longer lists it; its aarch64 wheel is still served by
+# files.pythonhosted.org. Fetch that very file and check its SHA-256 (the one PyPI listed) before installing it.
+RUN curl -fsSL -o /tmp/mediapipe-0.10.14-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl \
+       https://files.pythonhosted.org/packages/bf/20/9693cb1c5a3e17214196ef8de9d8457dbd6fc4331db468afcfd30adff685/mediapipe-0.10.14-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl \
+    && echo "255e46a9f29b9739b10997d2c48657bdb0823a5d7052c0246522bcfd73873477  /tmp/mediapipe-0.10.14-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" | sha256sum -c - \
+    && pip3 install --no-cache-dir /tmp/mediapipe-0.10.14-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl "numpy<2" "opencv-contrib-python==4.11.0.86" \
+    && rm /tmp/mediapipe-0.10.14-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl \
     && mkdir -p /opt/models && curl -fsSL -o /opt/models/face_landmarker.task \
        https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 
