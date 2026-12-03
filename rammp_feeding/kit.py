@@ -151,19 +151,33 @@ def defaults() -> dict:
     return c
 
 
-# keys this module cannot check against its own defaults (rammp-drinking's settings, in the same files), and keys a
-# site adds that the defaults leave out (dicts the module reads with .get)
-FOREIGN = ("drinking.", "kit.")
+# keys this module cannot check against its own defaults (the kit's own criteria), rammp-drinking's settings (in the
+# same files; checked only where drinking's defaults are loaded: see drinking_known), and keys a site adds that the
+# defaults leave out (dicts the module reads with .get)
+FOREIGN = ("kit.",)
 OPEN = ("utensil.pick.blue.", "bowl.rim_radius_m", "bowl.height_m", "utensil.opening_m", "utensil.pick.back_look.",
         "arm.tool_from_flange_m", "fakes.")
 CHOICES = {"utensil.pick.finder": ("sam3", "blue", "blue_sam3"), "utensil.pick.holder": ("side", "top"),
            "delivery.bite_source": ("joint_torques", "ee_state"), "workspace.user_side": ("+y", "-y", None)}
 
 
+def drinking_known(base: dict) -> bool:
+    """Whether drinking's settings are among the defaults: only when RAMMP_DEFAULTS names its config/drinking.yaml
+    (rammp_drinking.config sets that itself). Feeding ships no list of them: drinking vendors feeding, not the other
+    way round."""
+    return isinstance(base.get("drinking"), dict)
+
+
 def check_value(key: str, value, base: dict) -> str | None:
     """Why key = value is refused (unknown key, wrong type, not one of its choices), or None."""
     if key.startswith(FOREIGN):
         return None
+    if key.startswith("drinking."):
+        if not drinking_known(base):
+            return None                                # (not validated: doctor says so)
+        if key.startswith("drinking.delivery.") and get(base, key) is UNSET and get(base, key[len("drinking."):]) \
+                is not UNSET:
+            key = key[len("drinking."):]               # (drinking.delivery goes over feeding's delivery: its keys too)
     if key in CHOICES and value not in CHOICES[key]:
         return "%s must be one of %s" % (key, ", ".join(map(str, CHOICES[key])))
     d = get(base, key)
@@ -333,6 +347,8 @@ def apply_change(ch: dict, label: str, yes: bool = True, quiet: bool = False) ->
     """Apply {set, unset, poses} to the kit layer and the pose files: checked, the diff shown, the old state kept."""
     base = defaults()
     bad = [w for w in (check_value(k, v, base) for k, v in ch["set"].items()) if w]
+    if not drinking_known(base) and any(k.startswith("drinking.") for k in ch["set"]):
+        print("  note: drinking.* keys are not validated here (drinking's settings are not loaded): check their spelling")
     for k in ch["poses"]:
         if len(ch["poses"][k]) != 7:
             bad.append("pose %s: 7 joints, not %d" % (k, len(ch["poses"][k])))
@@ -443,6 +459,13 @@ def status() -> int:
     return 0
 
 
+def _read_quiet(p: Path) -> dict:
+    try:
+        return read_yaml(p)
+    except (ValueError, yaml.YAMLError):
+        return {}
+
+
 def doctor() -> int:
     """local.yaml and kit.yaml checked against the module's defaults: unknown keys (a typo is silently ignored by the
     loader), wrong types, choices; unreadable files; poses missing; what RAMMP_SET overrides."""
@@ -459,6 +482,13 @@ def doctor() -> int:
             if why:                                    # (local.yaml: a key no code reads is ignored, so a warning;
                 strict = name == C.KIT_FILE or "must be one of" in why   # the kit's own layer is held to the rule)
                 (bad if strict else warn).append("%s: %s%s" % (name, why, "" if strict else " -- ignored by the module"))
+    if not drinking_known(base):
+        mine = [n + ": " + k for n in ("local.yaml", C.KIT_FILE) for k in C.flat(_read_quiet(state() / n))
+                if k.startswith("drinking.")]
+        if mine:
+            warn.append("drinking.* keys NOT validated (%d in this site's files): drinking's settings are not loaded "
+                        "here, so a typo in one passes silently. Check them against rammp_drinking's "
+                        "config/drinking.yaml, or run doctor with RAMMP_DEFAULTS=<path to that file>" % len(mine))
     from rammp_feeding.cli import poses as pose_names
     for n in pose_names():
         if not (state() / (n + ".json")).exists():

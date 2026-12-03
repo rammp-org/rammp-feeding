@@ -464,6 +464,292 @@ class Certify(unittest.TestCase):
             certify.certify_site = real
 
 
+def mkrun(name: str, events: list, opening=None, force=None, log="", cfg=None) -> Path:
+    """A run folder written by hand: the events of a command (kind, plus fields), and what it saved."""
+    d = Path(tempfile.mkdtemp(prefix="kit_run_", dir=WORK)) / ("20261203_120000_" + name)
+    d.mkdir(parents=True)
+    (d / "session.json").write_text(json.dumps(dict(what=name)))
+    (d / "events.jsonl").write_text("\n".join(json.dumps(dict(t=1.0, **e)) for e in events) + "\n")
+    (d / "log.txt").write_text(log)
+    if cfg:
+        import yaml
+        (d / "config.yaml").write_text(yaml.safe_dump(cfg))
+    if opening is not None:
+        (d / "find_fork").mkdir()
+        (d / "find_fork" / "opening.json").write_text(json.dumps(opening))
+    if force is not None:
+        np.savez(d / "100001.000_force_approach.npz", **force)
+    return d
+
+
+class Expected(unittest.TestCase):
+    """Tests whose right result is a refusal or a stop: --expect says so; without it, behaviour is as before."""
+    FOUND = dict(finder="blue", centre=[0.6, 0.04, 0.296], size_m=[0.02, 0.01], depth_m=0.03)
+
+    def ev(self, d, test, **kw):
+        t, checks, run = kit_eval.evaluate(Path(d), test, **kw)
+        return {x.name: x for x in checks}, kit_eval.verdict(checks)
+
+    def test_finder_refusal_is_the_pass(self):
+        gone = mkrun("find-fork", [dict(kind="stopped", command="find-fork", reason="the blue finder found no opening"),
+                                   dict(kind="done", command="find-fork", rc=1)],
+                     opening=dict(finder="blue", centre=None, why="no blue block in view"))
+        c, ok = self.ev(gone, "find-fork")
+        self.assertFalse(ok)                                           # (without --expect: as before)
+        c, ok = self.ev(gone, "find-fork", expect="refuse")
+        self.assertTrue(ok, [(x.name, x.value) for x in c.values()])
+        self.assertIn("no blue block in view", c["finder refused"].value)
+
+    def test_opening_turned_is_the_pass(self):
+        turned = mkrun("find-fork", [dict(kind="stopped", command="find-fork", reason="the opening's long side is 40 "
+                                          "deg round from fork_look's fingers (at most 15)"),
+                                     dict(kind="done", command="find-fork", rc=1)], opening=self.FOUND)
+        c, ok = self.ev(turned, "find-fork", expect="refuse")
+        self.assertTrue(ok, [(x.name, x.value) for x in c.values()])
+        self.assertIn("40 deg", c["refused"].value)
+        self.assertFalse(self.ev(turned, "find-fork")[1])
+
+    def test_no_refusal_fails_expect_refuse(self):
+        fine = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)], opening=self.FOUND)
+        c, ok = self.ev(fine, "find-fork", expect="refuse")
+        self.assertFalse(ok)
+        self.assertFalse(c["refused"].ok)
+        self.assertTrue(self.ev(fine, "find-fork")[1])                 # (and without it, a found opening passes)
+
+    def test_rim_height_hint_names_the_way_to_pass_a_shimmed_holder(self):
+        shimmed = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)],
+                        opening=dict(self.FOUND, centre=[0.6, 0.04, 0.316]))
+        c, ok = self.ev(shimmed, "find-fork")
+        self.assertFalse(c["rim height"].ok)
+        self.assertIn("--with find_fork.rim_z_m=0.316", c["rim height"].criterion)
+        c, ok = self.ev(shimmed, "find-fork", withs=["find_fork.rim_z_m=0.316"])
+        self.assertTrue(ok)
+
+    def guard_run(self, stopped=True):
+        tr = np.array([[0.0, 0, 0, 0.1], [0.5, 0, 0, 4.5]] if stopped else [[0.0, 0, 0, 0.1], [0.5, 0, 0, 0.2]])
+        ev = [dict(kind="move", label="approach", planned_s=2.0, seconds=0.6,
+                   outcome="4.5 N on the tool (at most 4.0) -- it met something" if stopped else "done")]
+        if stopped:
+            ev += [dict(kind="force_stop", label="approach", felt=dict(kind="contact")),
+                   dict(kind="present_refused", why="the approach stopped"),
+                   dict(kind="move", label="retract", planned_s=1.0, seconds=1.0, outcome="done"),
+                   dict(kind="done", command="deliver", rc=8)]
+        else:
+            ev += [dict(kind="done", command="deliver", rc=0)]
+        return mkrun("deliver", ev, force=dict(trace=tr, base=np.zeros(6), limits=np.array([4.0, np.nan, np.nan]),
+                                               axis=np.zeros(3)))
+
+    def test_guard_stop_on_contact_is_the_pass(self):
+        d = self.guard_run()
+        c, ok = self.ev(d, "force", expect="trip")
+        self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
+        self.assertTrue(c["command"].ok)
+        self.assertTrue(c["presentation refused"].ok)
+        self.assertTrue(c["move approach"].ok)
+        self.assertFalse(self.ev(d, "force")[1])                       # (without --expect: the stop is a FAIL)
+
+    def test_no_contact_expected_still_requires_no_stop(self):
+        d = self.guard_run()
+        c, ok = self.ev(d, "force", expect="clear")
+        self.assertFalse(ok)
+        self.assertFalse(c["presentation refused"].ok)
+        self.assertFalse(c["command"].ok)
+        c, ok = self.ev(self.guard_run(stopped=False), "force", expect="clear")
+        self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
+
+    def test_rc8_without_a_guard_stop_is_not_excused(self):
+        d = mkrun("deliver", [dict(kind="present_refused", why="no face"), dict(kind="done", command="deliver", rc=8)],
+                  force=dict(trace=np.array([[0.0, 0, 0, 0.1], [0.5, 0, 0, 0.2]]), base=np.zeros(6),
+                             limits=np.array([4.0, np.nan, np.nan]), axis=np.zeros(3)))
+        c, ok = self.ev(d, "force", expect="trip")
+        self.assertFalse(ok)
+        self.assertFalse(c["command"].ok)
+        self.assertFalse(c["presentation refused"].ok)
+
+
+class ForceNoise(unittest.TestCase):
+    def run_of(self, sd, seconds=12.0, base=(0.0, 0.0, 0.0, 0, 0, 0)):
+        t = np.arange(0.0, seconds, 0.02)
+        F = np.random.default_rng(1).normal(0.0, sd, (len(t), 3))
+        return mkrun("test", [dict(kind="done", command="test", rc=0)], force=dict(
+            trace=np.column_stack([t, F]), base=np.array(base, float), limits=np.array([np.nan] * 3), axis=np.zeros(3)))
+
+    def ev(self, d, **kw):
+        t, checks, run = kit_eval.evaluate(d, "force", **kw)
+        return {x.name: x for x in checks}
+
+    def test_the_default_is_a_standard_deviation_of_0_3_n(self):
+        self.assertEqual(kit_eval.criteria([], kit_eval.Run.load(self.run_of(0.1)))["force"]["rest_std_n"], 0.3)
+
+    def test_std_judged_at_rest(self):
+        c = self.ev(self.run_of(0.1), rest=True)
+        self.assertTrue(c["rest noise (std) approach"].ok, c["rest noise (std) approach"].value)
+        self.assertIn("std 0.1", c["rest noise (std) approach"].value)
+        c = self.ev(self.run_of(0.5), rest=True)
+        self.assertFalse(c["rest noise (std) approach"].ok)             # (0.5 N of noise: far past 0.3, well under 3)
+
+    def test_std_not_judged_without_rest_or_when_short(self):
+        c = self.ev(self.run_of(0.5))
+        self.assertIsNone(c["rest noise (std) approach"].ok)
+        self.assertIn("not judged", c["rest noise (std) approach"].value)
+        c = self.ev(self.run_of(0.1, seconds=4.0), rest=True)
+        self.assertIsNone(c["rest noise (std) approach"].ok)
+        self.assertIn("4.0 s recorded", c["rest noise (std) approach"].value)
+
+    def test_the_3_n_is_the_zero_offset_not_noise(self):
+        c = self.ev(self.run_of(0.1, base=(2.0, 2.0, 0, 0, 0, 0)))      # a 2.8 N offset passes the 3 N ...
+        self.assertTrue(c["zero offset approach"].ok)
+        self.assertIn("offset, not noise", c["zero offset approach"].value)
+        c = self.ev(self.run_of(0.1, base=(3.0, 2.0, 0, 0, 0, 0)))
+        self.assertFalse(c["zero offset approach"].ok)
+        self.assertNotIn("zero approach", c)                            # (the old, misleading name)
+
+
+class DrinkRuns(unittest.TestCase):
+    def test_run_folder_names_are_drinkings(self):
+        for what in ("drink_pick", "drink_sip", "drink_put_down", "drink_drink", "drink_putdown_drink"):
+            self.assertEqual(kit_eval.AUTO[what], "drink", what)
+            self.assertIn(what, kit_eval.WHAT["drink"])
+        for old in ("pick-up-drink", "give-sip", "put-down-drink"):
+            self.assertNotIn(old, kit_eval.WHAT["drink"])
+        root = Path(tempfile.mkdtemp(prefix="kit_runs_", dir=WORK))
+        for n in ("20261203_100000_drink_pick", "20261203_110000_pick-fork", "20261203_120000_drink_put_down",
+                  "20261203_130000_state"):
+            (root / n).mkdir()
+        os.environ["RAMMP_SET"] = "deployment.runs_dir=%s" % root
+        C.reload()
+        try:
+            self.assertEqual(kit_eval.pick_run("drink", None).name, "20261203_120000_drink_put_down")
+            self.assertEqual(kit_eval.pick_run("force", None).name, "20261203_120000_drink_put_down")
+        finally:
+            os.environ["RAMMP_SET"] = "deployment.runs_dir=%s" % RUNS
+            C.reload()
+
+    def put_down(self, log="", outcome="done", stopped="", set_down=True):
+        ev = [dict(kind="move", label="set the cup down", planned_s=1.0, seconds=1.0, outcome=outcome)]
+        if stopped:
+            ev.append(dict(kind="stopped", command="put-down", reason=stopped))
+        d = mkrun("drink_put_down", ev + [dict(kind="done", command="put-down", rc=1 if stopped else 0)], log=log,
+                  cfg=dict(drinking=dict(set_down=dict(use=set_down))))
+        t, checks, run = kit_eval.evaluate(d, "drink")
+        return {x.name: x for x in checks}["cup landing"]
+
+    def test_cup_landing(self):
+        c = self.put_down(log="12:00:00.100     the cup landed 9 mm above where it stood (2.6 N up)\n")
+        self.assertTrue(c.ok)
+        self.assertIn("9 mm", c.value)
+        c = self.put_down(stopped="set the cup down STOPPED: 2.6 N back up the way down, 22 mm above where it stood "
+                                  "-- something under or beside the cup?", outcome="stopped")
+        self.assertFalse(c.ok)
+        self.assertIn("22 mm", c.value)
+        self.assertTrue(self.put_down().ok)                              # (the guard felt no table above it)
+
+    def test_cup_landing_not_judged_says_why(self):
+        c = self.put_down(set_down=False)
+        self.assertIsNone(c.ok)
+        self.assertTrue(c.value.startswith("not judged: drinking.set_down.use is off"), c.value)
+        d = mkrun("drink_pick", [dict(kind="done", command="pick", rc=0)])
+        t, checks, run = kit_eval.evaluate(d, "drink")
+        c = {x.name: x for x in checks}["cup landing"]
+        self.assertIsNone(c.ok)
+        self.assertTrue(c.value.startswith("not judged: no 'set the cup down'"), c.value)
+
+
+class Pick(unittest.TestCase):
+    def lift(self, j6):
+        d = mkrun("pick-fork", [dict(kind="move", label="lift the fork", planned_s=1.0, seconds=1.0, outcome="done"),
+                                dict(kind="done", command="pick-fork", rc=0)])
+        q = np.zeros((5, 7))
+        q[:, 5] = j6
+        np.savez(d / "120000.000_arm_lift_the_fork.npz", q=q, t=np.arange(5) * 0.25)
+        t, checks, run = kit_eval.evaluate(d, "pick-fork")
+        return {x.name: x for x in checks}["J6 at the lift's top"]
+
+    def test_j6_message_cannot_be_read_backwards(self):
+        row = self.lift(-103.8)                                       # the designed value: 15.95 deg from the limit
+        self.assertTrue(row.ok)
+        self.assertIn("-110 deg or higher (less negative)", row.criterion)
+        self.assertIn("-119.75", row.criterion)
+        self.assertIn("9.75 deg of margin", row.criterion)
+        self.assertIn("16.0 deg short of its limit (-119.75)", row.value)
+        self.assertFalse(self.lift(-112.0).ok)                        # past -110, nearer the limit: FAIL
+        self.assertTrue(self.lift(-110.0).ok)
+
+    def test_old_criterion_name_still_read_when_a_site_sets_it(self):
+        d = mkrun("pick-fork", [dict(kind="move", label="lift the fork", planned_s=1.0, seconds=1.0, outcome="done"),
+                                dict(kind="done", command="pick-fork", rc=0)])
+        q = np.zeros((5, 7))
+        q[:, 5] = -112.0
+        np.savez(d / "120000.000_arm_lift_the_fork.npz", q=q, t=np.arange(5) * 0.25)
+        t, checks, run = kit_eval.evaluate(d, "pick-fork", withs=["pick_fork.j6_lift_max_deg=-115"])
+        self.assertTrue({x.name: x for x in checks}["J6 at the lift's top"].ok)
+
+
+class Drinking(unittest.TestCase):
+    def tearDown(self):
+        (STATE / C.KIT_FILE).unlink(missing_ok=True)
+        os.environ.pop("RAMMP_DEFAULTS", None)
+        C.reload()
+
+    def test_doctor_warns_when_drinking_keys_cannot_be_checked(self):
+        (STATE / C.KIT_FILE).write_text("drinking:\n  set_dwon:\n    use: true\n")
+        C.reload()
+        rc, out = quiet(kit.doctor)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("drinking.* keys NOT validated", out)
+
+    def test_doctor_checks_drinking_keys_where_its_defaults_are_loaded(self):
+        f = WORK / "drinking_defaults.yaml"
+        f.write_text("drinking:\n  set_down:\n    use: false\n    along_n: 2.5\n  delivery:\n    wait_open: true\n")
+        os.environ["RAMMP_DEFAULTS"] = str(f)
+        (STATE / C.KIT_FILE).write_text("drinking:\n  set_dwon:\n    use: true\n  delivery:\n    guard_approach: true\n")
+        C.reload()
+        rc, out = quiet(kit.doctor)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("drinking.set_dwon.use is not a setting", out)
+        self.assertNotIn("guard_approach", out)                         # (feeding's delivery keys go over drinking's)
+        self.assertNotIn("NOT validated", out)
+
+    def test_shipped_drink_presets_check_where_its_defaults_are_loaded(self):
+        f = WORK / "drinking_defaults.yaml"
+        f.write_text("drinking:\n  set_down:\n    use: false\n  delivery:\n    wait_open: true\n")
+        os.environ["RAMMP_DEFAULTS"] = str(f)
+        base = kit.defaults()
+        for n in ("drink-guard-approach", "drink-guard-back-off", "drink-hold", "drink-sensitive", "drink-set-down",
+                  "all-new-off"):
+            for k, v in kit.load_preset(n)["set"].items():
+                self.assertIsNone(kit.check_value(k, v, base), "%s: %s" % (n, k))
+
+
+class SiteSet(unittest.TestCase):
+    def tearDown(self):
+        quiet(kit.revert, True)
+        (STATE / "local.yaml").write_text(LOCAL)
+        for b in STATE.glob("local.yaml.bak_*"):
+            b.unlink()
+        C.reload()
+
+    def test_warns_when_the_kit_layer_overrides_the_key(self):
+        from rammp_feeding import site
+        quiet(kit.apply_change, kit.resolve(["site-t18"], ["E=0.53"], []), "site-t18")
+        rc, out = quiet(site.main, ["set", "--table-z", "0.25", "--feed-stop", "0.08"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARNING: workspace.table_height_m is also set by the kit layer (preset site-t18", out)
+        self.assertIn("rammp kit revert", out)
+        self.assertNotIn("delivery.stop_m is also set", out)          # (a key the layer leaves alone: no warning)
+
+    def test_no_warning_without_a_layer(self):
+        from rammp_feeding import site
+        rc, out = quiet(site.main, ["set", "--table-z", "0.25"])
+        self.assertNotIn("WARNING", out)
+
+    def test_layer_key_set_by_hand_names_no_preset(self):
+        from rammp_feeding import site
+        quiet(kit.apply_change, kit.resolve([], [], ["delivery.stop_m=0.07"]), "x")
+        rc, out = quiet(site.main, ["set", "--feed-stop", "0.08"])
+        self.assertIn("delivery.stop_m is also set by the kit layer (no shipped preset", out)
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=1)

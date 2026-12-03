@@ -26,11 +26,15 @@ rammp kit revert                    undo the last apply; --all undoes every one
 rammp kit apply all-new-off         every new switch back to its default (the known-good fallback)
 rammp kit status                    what the layer sets, which presets are in force, development code on or off
 rammp kit doctor                    typos, wrong types, missing poses, RAMMP_SET shadows
+                                    (drinking.* keys are checked only where drinking's defaults are loaded; else a WARN says so)
 rammp kit clear                     remove the layer: local.yaml alone again (revertible)
 ```
 
 The kit writes only `kit.yaml`, which sits over `local.yaml`. Your annotated `local.yaml` is never rewritten. A typo
-or a wrong type is refused before anything is written. The node reads the layer when it starts, so run
+or a wrong type is refused before anything is written. Because the layer sits over `local.yaml`, `rammp site set` of a
+key the layer sets has no effect until the layer is undone: `site set` prints a WARNING naming the preset (`rammp kit
+revert`, or `clear`). `drinking.*` keys are checked only where drinking's own defaults are loaded (`RAMMP_DEFAULTS`
+naming its `config/drinking.yaml`); elsewhere `apply` notes it and `doctor` warns, so spell them carefully. The node reads the layer when it starts, so run
 `sheppy restart feeding` after an apply. `rammp` commands read it at their next run. `rammp check` shows a WARN row
 whenever a layer is present.
 
@@ -41,7 +45,14 @@ rammp kit eval                      the latest run, the test picked from its com
 rammp kit eval pick-fork            the latest pick-fork run
 rammp kit eval force --expect trip --gauge 5.1   force tests take the gauge reading (it is asked if not given)
 rammp kit eval find-fork --with find_fork.rim_z_m=0.30   override one criterion for this run
+rammp kit eval find-fork --with find_fork.rim_z_m=0.316  holder raised on 20 mm shims (0.306 for 10 mm): the default 0.296 fails it
+rammp kit eval find-fork --expect refuse    the finder is meant to refuse (fork block removed, opening turned past max_turn_deg)
+rammp kit eval force --expect trip          guard test, contact expected: the stop, rc 8 and the refused presentation are the PASS
+rammp kit eval force --expect clear         guard test, no contact: still no stop, no refusal, peak under 0.7 of the limit
+rammp kit eval force --rest                 a force trace recorded with the arm still: noise judged as a standard deviation
 ```
+
+Without `--expect`, a stop, a refusal or an rc other than 0 is a FAIL, as before.
 
 Each prints PASS or FAIL with the deciding numbers, plus every move's planned time, actual time and joint margin.
 Results are kept in the run folder as `kit_eval.json`. The criteria are in `config/kit/criteria.yaml`.
@@ -49,14 +60,15 @@ Results are kept in the run folder as `kit_eval.json`. The criteria are in `conf
 | test | passes when |
 |---|---|
 | every test | command rc 0, no stop or refusal, each move done and at most 0.3 s over plan, least joint margin at least 10 deg, no re-timing fallback |
-| find-fork | opening found, rim at z 0.296 ± 0.010 m, within 50 mm of the tape mark; blue: depth and size heights agree within 8 mm; `--compare`: blue and SAM3 within 3 mm and 5 deg |
-| pick-fork | J6 at the lift's top at or below -110 deg; with quick-way-in, find to grasp at most 3 s |
+| find-fork | opening found (`--expect refuse`: refused instead), rim at z 0.296 ± 0.010 m, within 50 mm of the tape mark; blue: depth and size heights agree within 8 mm; `--compare`: blue and SAM3 within 3 mm and 5 deg |
+| pick-fork | J6 at the lift's top -110 deg or higher (less negative; its limit is -119.75, so at least 9.75 deg of margin; designed -103.8); with quick-way-in, find to grasp at most 3 s |
 | put-fork | the way back ends within 1 deg of fork_look; seated; back-look: the empty holder's lip above image row 340 |
 | retime | every re-timed path within 2 deg of the sent path at a lag of at most 0.25 s; asks whether the food stayed on |
 | swing | ends within 1 deg of deliver.json's joints |
-| force | zero at most 3 N; no contact expected: peak under 0.7 of the limit; contact expected: tripped, with the gauge at most 2 N over the limit |
+| force | zero offset at most 3 N (the mean of the readings before the move: an offset, not noise); at rest (`--rest`, 10 s or more): standard deviation of each axis at most 0.3 N; no contact expected: peak under 0.7 of the limit; contact expected: tripped, with the gauge at most 2 N over the limit (rc 8 and a refused presentation then expected) |
 | hold | stiffness 0.03 to 0.7 N/mm, offset at most 8 deg |
-| bite, overlook, drink, poses | the general checks plus that test's own events |
+| drink | the cup set down within 15 mm of where it stood (needs `drinking.set_down.use`; else the row says "not judged" and why); the run folders are drinking's `drink_pick`, `drink_sip`, `drink_put_down`, `drink_drink` |
+| bite, overlook, poses | the general checks plus that test's own events |
 
 ## Measurements into settings: calculators
 
