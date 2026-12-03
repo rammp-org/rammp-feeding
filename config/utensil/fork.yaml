@@ -108,3 +108,37 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   retrace_clear_m: 0.15         # ... the arm as a tube of this radius round the line through its joints to the fork's
                                 # tip: a box new or moved since the pick within it, planned instead (the planner checked
                                 # the arm's links against the world of the pick, not this one)
+  finder: sam3                  # OFF by default (sam3); blue and blue_sam3 not yet tried on the robot. How the opening is
+                                # found from fork_look: sam3 -- SAM3's mask (prompts) and the depth round it, as before;
+                                # blue -- the block's blue top fitted to its CAD outline (rammp_feeding/blue_rim.py: the
+                                # fjork CAD's mouth and lip, numpy and scipy only, tens of ms), the rim's height from the
+                                # depth (from the outline's size where the depth reads too little of it), refused by
+                                # shape, size at that height, or the mouth cut by the image's edge; blue_sam3 -- blue, and
+                                # SAM3's where blue refuses
+  blue:                         # the blue finder's settings (unset: blue_rim.DEFAULTS)
+    blue_min: 0.12              # blue: (B - max(R, G)) / B at least this after a grey-world balance (the OAK's colour
+                                # shift stays above it: 0.08-0.25 all found the same on the test sets)
+    max_rms_mm: 1.0             # the fitted outline at most this far (rms) from the blue's edges
+    scale_tol: 0.07             # the outline's size within this fraction of the CAD's at the depth's height ...
+    height_tol_mm: 8.0          # ... and the height its size says within this of the depth's (else: not the part)
+    min_support: 0.5            # the mouth's (the lip's) edges seen along at least this fraction of its sides
+    margin_px: 4                # the whole outline at least this far inside the image and off blank (black) parts
+    min_confidence: 0.0         # refused under this (0 .. 1: the edges' support, less for rms off the CAD)
+    look_offset_m: null         # [x, y, z] in place of look_offset_m for the blue finder (null: look_offset_m)
+  back_look:                    # a top holder's put-back (holder: top)
+    use: false                  # OFF by default; not yet tried on the robot. true: after the pick (the fork lifted out)
+                                # the arm looks at the empty holder from pose and keeps the opening in its blue lip's
+                                # frame; at the put-back it looks again from pose, finds the lip (blue_rim.find_rim) and
+                                # puts the fork where the opening is now -- refused (by hand) where the lip is not found
+                                # or moved or turned past max_move_m / max_turn_deg. Not seen after the pick: the
+                                # opening placed from the lip by the CAD and look_offset_m. false: straight back to where
+                                # the lift ended, as before
+    pose: fork_back_look        # SITE (with use): a captured pose (rammp capture fork_back_look) with the fork held in
+                                # the fingers, the wrist camera over the holder from about 250-340 mm, its axis within
+                                # about 30 deg of vertical: the whole lip (96 x 72 mm) in the image at least 4 px from
+                                # its edges and above the lowest occluded_rows (the held block hides them), its depth
+                                # on the lip (the depth's least range is about 200 mm)
+    occluded_rows: 0            # SITE: the colour image's lowest rows the held block hides from pose: left out (the
+                                # test renders: 61 of 400, about 15 %; set from a frame at pose with the fork held)
+    max_move_m: 0.03            # the holder moved at most this since the pick (more: refused, by hand) ...
+    max_turn_deg: 15.0          # ... and turned at most this

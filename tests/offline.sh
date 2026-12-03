@@ -3,7 +3,8 @@
 # finder on real frames, the whole bite against tests/fake_robot.py for several piece and user positions, on both
 # test sites (tests/fixture.py: level, and tilt30), and the fork picked up from its stand and hung back round a bite
 # (both sites; a top holder on tilt30); a bite and the fork's round with the module's own fakes in place of the sensing (rammp_feeding/fakes.py),
-# and with the force and motion switches on.
+# and with the force and motion switches on; the blue fjork finder (rammp_feeding/blue_rim.py) and the top holder's look before the
+# put-back (utensil.pick.back_look).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -12,6 +13,7 @@ fail=0
 echo "== unit tests"; $PY -W ignore tests/unit_test.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_test.py; fail=1; }
 echo "== the force switches (rammp_feeding/force.py)"; $PY -W ignore tests/unit_force.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_force.py; fail=1; }
 echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -W ignore tests/unit_motion.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_motion.py; fail=1; }
+echo "== the blue fjork finder (synthetic renders, three frames)"; $PY -W ignore tests/unit_blue_rim.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_blue_rim.py; fail=1; }
 echo "== the fork finder on real end-on frames"; $PY -W ignore tests/unit_fork_finder.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_finder.py; fail=1; }
 for a in "" "--piece 0.03,0" "--piece -0.03,0.02" "--piece 0,-0.035" "--user-offset 0.08,0,0" "--user-offset -0.06,0.04,0.04" \
          "--user-offset 0,-0.07,-0.05" "--user-offset -0.25,0.05,0.05" "--user-offset -0.6,0,0" "--user-offset -1.0,0,0 --expect 8"; do
@@ -36,6 +38,16 @@ printf "== tilt30: the fork picked up, a bite, the fork hung back "   # the stan
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30, a top holder (straight up, straight back down) "
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== tilt30, the blue finder (a side holder)             "
+RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --blue 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+for a in "--move 0.008,-0.006,5" "--move 0.005,0.004,-3 --cad" "--move 0.006,0.003,4 --fakes"; do   # the empty holder moved
+  printf "== tilt30, top, blue, the look before the put-back %-28s " "$a"
+  RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --blue $a 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+done 2>&1
+for a in "--move 0.04,0,0" "--move 0,0,20" "--gone"; do          # moved or turned too far, or not there: refused
+  printf "== tilt30, top, blue, refused %-28s " "$a"
+  RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --blue $a 2>&1 | tail -1 | tee /dev/stderr | grep -q "REFUSED AS EXPECTED" || fail=1
+done 2>&1
 for a in "" "--piece 0.012,0.01" "--user-offset 0,-0.04,0.03" "--motion"; do   # the arm leaning 30 deg, the user to its right
   printf "== tilt30 bite %-31s " "$a"
   RAMMP_TEST_SITE=tilt30 $PY tests/test_bite.py $a 2>&1 | tail -1 | tee /dev/stderr | grep -qE "GOES THROUGH|AS EXPECTED" || fail=1

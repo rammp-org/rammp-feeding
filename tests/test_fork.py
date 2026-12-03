@@ -3,7 +3,7 @@ against tests/fake_robot.py (the level test site: its stand beside the bowl): ra
 food_detect_start, perceive, acquire, the presentation, retract, home: tests/test_bite.py's), the stand nudged,
 rammp put-fork (the stand found again by its strip).
 
-    python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion]
+    python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion] [--blue [--move DX,DY,DEG] [--gone] [--cad]]
         --fakes: the stand, the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py), where the fake
         robot has them
         --top: a holder the fork leaves straight up (utensil.pick.holder top): put back where it was picked from, the
@@ -11,6 +11,12 @@ rammp put-fork (the stand found again by its strip).
         --force: every force switch on, /ee_state the observer's noise at rest (and the fork's weight once held): the
         guards stop nothing on the way
         --motion: both motion switches on (tests/test_bite.py's --motion)
+        --blue: the block and its holder as the fjork CAD's, blue (fake_robot.Scene.blue), found by the blue finder
+        (utensil.pick.finder blue); with --top the put-back looks at the empty holder first (utensil.pick.back_look,
+        from a captured fork_back_look: fork_look's joints) -- the holder moved by --move (m, m, deg) before the
+        put-back and the fork put where it is now; past back_look's limits, or the holder gone (--gone): refused,
+        "REFUSED AS EXPECTED"; --cad: the empty holder not seen after the pick, the put-back's opening placed from the lip
+        by the CAD's offset
 
 What it checks: the order of the gripper's commands and where the fingers are at each, the moves' refusals and
 geometry, the fork's state across the three. What it cannot: the opening's fit, contact (the block is rendered).
@@ -19,6 +25,7 @@ geometry, the fork's state across the three. What it cannot: the opening's fit, 
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 
@@ -28,7 +35,7 @@ import numpy as np  # noqa: E402
 from fake_robot import FakeFace, FakeRobot, Scene  # noqa: E402
 from rammp_feeding import fakes, fork, record, scene, scene_camera, sensing  # noqa: E402
 from rammp_feeding.acquire import acquire  # noqa: E402
-from rammp_feeding.arm import Arm  # noqa: E402
+from rammp_feeding.arm import Arm, MoveError  # noqa: E402
 from rammp_feeding.cli import _target, detect, home, perceive  # noqa: E402
 from rammp_feeding.config import cfg, state_dir  # noqa: E402
 from rammp_feeding.deliver import deliver  # noqa: E402
@@ -56,9 +63,25 @@ def main() -> int:
         FORCED[-1].__enter__()
         watch_timing(robot)
     fork.save_state(dict(holding=False))
-    faked, top = "--fakes" in sys.argv, "--top" in sys.argv
+    faked, top, blue = "--fakes" in sys.argv, "--top" in sys.argv, "--blue" in sys.argv
     if top:
         cfg["utensil"]["pick"].update(holder="top", open_side=None)
+    move = [float(v) for v in arg("--move", "0,0,0").split(",")]
+    gone = "--gone" in sys.argv
+    if blue:
+        sc.blue = True
+        cfg["utensil"]["pick"].update(finder="blue", back_look=dict(use=True, pose="fork_back_look", occluded_rows=0,
+                                                                     max_move_m=0.03, max_turn_deg=15.0))
+        (state_dir() / "fork_back_look.json").write_text((state_dir() / "fork_look.json").read_text())
+        if "--cad" in sys.argv:                      # (the look after the pick sees nothing: the CAD's offset instead)
+            looks = []
+
+            def rim(*a, **k):
+                looks.append(1)
+                if len(looks) == 1:
+                    raise MoveError("not seen (the test's)")
+                return fork.rim(*a, **k)
+            sensing.use(sensing.Sensing(**dict(vars(sensing.configured()), rim=rim)))
     if faked:                                        # the module's stand-ins where the fake robot has the things
         cfg["fakes"].update(holder={"centre_m": list(sc.hole_at), "long_deg": sc.hole_yaw_deg},
                             food={"pieces_m": [list(sc.piece_xy)]}, mouth={"at_m": list(sc.mouth)}, open_after_s=0.0)
@@ -97,22 +120,39 @@ def main() -> int:
 
     if not top:
         sc.move_stand(0.012, 0.009, -6.0)            # (bumped during the meal: the put-back finds it again)
+    elif blue:
+        sc.move_stand(*move)                         # (the empty holder moved: the look before the put-back finds it)
+        sc.blue_seen = not gone
     if faked:
         cfg["fakes"]["holder"] = {"centre_m": list(sc.hole_at), "long_deg": sc.hole_yaw_deg}
     in_hole = np.asarray(sc.hole_at) - [0.0, 0.0, float(P.insert_m)]
     robot.grips.clear()
-    fork.put_down(robot, arm, g)
+    expect_refusal = blue and top and (gone or math.hypot(*move[:2]) > 0.03 or abs(move[2]) > 15.0)
+    try:
+        fork.put_down(robot, arm, g)
+    except MoveError as e:
+        if not expect_refusal:
+            raise
+        assert fork.holding() and not robot.grips, "refused, yet the fingers moved"
+        print("REFUSED AS EXPECTED (%s)" % e)
+        return 0
+    assert not expect_refusal, "the put-back went through where it should have been refused"
     assert [p for p, _ in robot.grips] == [float(P.gripper_open), float(P.gripper_closed)], robot.grips
     off = float(np.linalg.norm(robot.grips[-1][1] - in_hole))
     assert off < 0.004, "the fingers let go %.1f mm from the hole's depth" % (1000 * off)
     assert not fork.holding() and "hole" not in fork.state()
     assert any(o["name"] == "fork_stand" for o in scene.world()["obstacles"]), "the stand not kept in the world"
     assert g_at(arm, scene.captured("home")), "the put-back did not end home"
-    print("THE FORK GOES THROUGH (picked up at %s, %d moves; a bite, %d moves; hung back, %d moves; %.1f s%s%s%s%s)"
+    print("THE FORK GOES THROUGH (picked up at %s, %d moves; a bite, %d moves; hung back, %d moves; %.1f s%s%s%s%s%s)"
           % (out["opening_m"], picked, fed, len(robot.moves) - picked - fed, time.time() - t0,
              "; fakes" if faked else "", "; a top holder" if top else "", "; every force switch on" if forced else "",
-             "; both motion switches on" if motion else ""))
+             "; both motion switches on" if motion else "",
+             ("; blue" + (", the holder moved %s" % move if top else "")) if blue else ""))
     return 0
+
+
+def arg(name: str, default: str) -> str:
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
 def g_at(arm, q) -> bool:

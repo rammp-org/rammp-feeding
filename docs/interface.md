@@ -110,6 +110,18 @@ the put-back's first planned move (to fork_look; a top holder's, back over the h
 the planner's world new or moved since the pick is within `retrace_clear_m` of the arm along it; else it is planned as
 before. The route taken and why is logged and recorded (`fork_way_back`). Settings in `config/utensil/fork.yaml`.
 
+Two switches change how the fork's block and its holder are found; both are **off by default and not yet tried on the
+robot** (off: as before). `utensil.pick.finder`: `sam3` (the default: SAM3's mask), `blue` (the block's blue top fitted
+to the fjork CAD's outline, `rammp_feeding/blue_rim.py`: numpy and scipy only, tens of ms, no GPU; the height from the
+depth, refused by shape, size at that height or a mouth cut by the image's edge) or `blue_sam3` (blue, and SAM3 where
+blue refuses). `utensil.pick.back_look.use: true` (a top holder): after the pick the arm looks at the empty holder from
+the captured pose `back_look.pose` and keeps the opening in the frame of the holder's blue lip; the put-back looks again
+from that pose, finds the lip and goes to where the opening is now, refused (put back by hand) where the lip is not
+found or moved or turned past `max_move_m` / `max_turn_deg`. The look pose must see the whole lip (96 x 72 mm) at
+least 4 px inside the image from about 250-340 mm, the camera's axis within about 30 deg of vertical, with the held
+block's rows at the image's bottom (`back_look.occluded_rows`) clear of it. Each look is recorded (`rim.json`,
+`rim_colour.jpg`, `rim_depth.npy`).
+
 ## Parameters
 
 | Name | Default | Meaning |
@@ -135,8 +147,8 @@ goals.
 | Path | Contents |
 | --- | --- |
 | `/config/local.yaml` | The site's settings |
-| `/config/{home,overlook,deliver,fork_look}.json` | Captured poses |
-| `/config/utensil_state.json` | Whether the gripper holds the fork, its seat on the stand, and (`retrace_put_back`) the pick's path home |
+| `/config/{home,overlook,deliver,fork_look}.json` | Captured poses (and `utensil.pick.back_look.pose`'s, where set) |
+| `/config/utensil_state.json` | Whether the gripper holds the fork, its seat on the stand, (`retrace_put_back`) the pick's path home, and (`back_look`) the opening in the empty holder's lip's frame |
 | `/config/wrist_mount.json`, `/config/scene_extrinsic.json` | The calibrations (the scene camera's only where the robot does not place it) |
 | `/config/scene_state.json` | This meal's bowl and table |
 | `/runs/` | The run record, with `record` on |

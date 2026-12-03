@@ -246,8 +246,101 @@ def opening(mask: np.ndarray, rim_z: float, cam, arm, q) -> Hole:
     return Hole(np.array([*centre, rim_z]), np.array([*long, 0.0]), (float(np.ptp(b)), float(np.ptp(a))))
 
 
+FINDERS = ("sam3", "blue", "blue_sam3")
+
+
 def find(robot, arm: Arm, out: Path | None = None) -> Hole:
-    """The opening on the fork's block, as the wrist camera sees it from here (the arm still)."""
+    """The opening on the fork's block, as the wrist camera sees it from here (the arm still), by utensil.pick.finder:
+    sam3 (the default: SAM3's mask, find_sam3), blue (the block's blue top fitted to its CAD outline, find_blue), or
+    blue_sam3 (blue, and SAM3's where blue refuses)."""
+    how = str(P().get("finder", "sam3"))
+    if how == "sam3":
+        return find_sam3(robot, arm, out)
+    if how not in FINDERS:
+        raise RuntimeError("utensil.pick.finder: %s is none of %s" % (how, ", ".join(FINDERS)))
+    try:
+        return find_blue(robot, arm, out)
+    except MoveError as e:
+        if how == "blue" or "deep" in str(e):
+            raise
+        log.info("    the blue finder refused (%s): SAM3's instead (utensil.pick.finder blue_sam3)", e)
+        return find_sam3(robot, arm, out)
+
+
+def _colour_depth(cam, D: np.ndarray) -> np.ndarray:
+    """The depth median (D, mm) on the colour image's pixels: metres along the colour camera's axis, nan where none (each
+    depth pixel to its colour pixel, the nearest kept)."""
+    c = cam.colour
+    out = np.full((c.height, c.width), np.inf)
+    p = cam.depth_points(np.asarray(D))
+    if len(p):
+        u, v = (np.round(np.asarray(a)).astype(int) for a in cam.pixel(p.T))
+        ok = (u >= 0) & (u < c.width) & (v >= 0) & (v < c.height) & (p[:, 2] > 0)
+        np.minimum.at(out, (v[ok], u[ok]), p[ok, 2])
+    out[~np.isfinite(out)] = np.nan
+    return out
+
+
+def _blue_frame(robot, arm: Arm, out: Path | None, prefix: str = ""):
+    """One colour frame and a depth median from frames after now (the arm still), saved; (rgb, colour-aligned depth m,
+    K, the camera's pose (o, Rc), joints)."""
+    p = P()
+    q = arm.q()
+    cam = robot.cameras["camera"]
+    since = time.time()
+    _, rgb = cam.frame(after=since)
+    D = cam.depth_median(int(p.depth_frames), since, wait_s=float(p.depth_wait_s))
+    record.save_image(out, prefix + "colour.jpg", rgb, quality=95)
+    record.save_npy(out, prefix + "depth.npy", D)
+    c = arm.cam.colour
+    K = np.array([[c.fx, 0.0, c.cx], [0.0, c.fy, c.cy], [0.0, 0.0, 1.0]])
+    return rgb, _colour_depth(arm.cam, D), K, scene.camera_pose(arm, q), q
+
+
+def blue_settings(**more) -> dict:
+    """utensil.pick.blue's finder settings (rammp_feeding/blue_rim.py DEFAULTS where not set), and more."""
+    from rammp_feeding.blue_rim import DEFAULTS
+    b = P().get("blue", None) or {}
+    return dict({k: b[k] for k in DEFAULTS if k in b and b[k] is not None}, **more)
+
+
+def find_blue(robot, arm: Arm, out: Path | None = None) -> Hole:
+    """The opening on the fork's block from its blue top (rammp_feeding/blue_rim.py find_opening): the mouth's CAD
+    outline fitted to the blue's edges, the rim's height from the depth (from the outline's size where the depth reads
+    too little of the block), refused by its shape, size and whether it is whole in the image. The centre shifted by
+    utensil.pick.blue.look_offset_m (null: look_offset_m) and the long side turned by look_turn_deg, as find_sam3's."""
+    from rammp_feeding import blue_rim
+    p = P()
+    rgb, Dc, K, (o, Rc), q = _blue_frame(robot, arm, out)
+    f = blue_rim.find_opening(rgb, Dc, K, Rc.T @ np.array([0.0, 0.0, 1.0]), **blue_settings())
+    b = p.get("blue", None) or {}
+    js = dict(f.to_json(), finder="blue", tried=f.tried[:6])
+    if not f.ok or f.confidence < float(b.get("min_confidence", 0.0) or 0.0):
+        why = f.why or "its confidence %.2f is under utensil.pick.blue.min_confidence" % f.confidence
+        record.save_json(out, "opening.json", dict(js, centre=None, why=why))
+        raise MoveError("the blue finder found no opening: %s" % why)
+    off = b.get("look_offset_m", None)
+    known = p.get("opening_m", None)
+    long = _level(Rc @ f.long_axis)
+    h = Hole(o + Rc @ f.centre + np.asarray(p.look_offset_m if off is None else off, float),
+             _turn(long, float(p.get("look_turn_deg", 0.0))), (blue_rim.MOUTH_TOP[1], blue_rim.MOUTH_TOP[0]),
+             float(known[2]) if known is not None else blue_rim.SOCKET_DEPTH)
+    side = _level(Rc @ f.y_axis) if f.direction_known else None
+    record.save_json(out, "opening.json", dict(js, **h.to_json(), notch_side=None if side is None else side.tolist()))
+    log.info("  the opening at (%.3f %.3f %.3f), its long side %.0f deg round from x (blue: confidence %.2f, %.2f mm rms "
+             "off the CAD's outline, the rim %.0f mm away by %s -- by depth %.0f, by size %.0f; %.0f ms)", *h.centre,
+             math.degrees(math.atan2(h.long_axis[1], h.long_axis[0])), f.confidence, f.rms_mm, 1000 * f.height_m,
+             f.height_from, 1000 * f.height_depth_m, 1000 * f.height_size_m, 1000 * f.time_s)
+    need = float(p.insert_m) + float(p.floor_clear_m)
+    if not h.depth_m >= need:
+        raise MoveError("the opening reads %.0f mm deep: the finger ends would reach %.0f mm under the rim, and need "
+                        "%.0f mm clear of its floor (utensil.pick.insert_m, floor_clear_m)"
+                        % (1000 * h.depth_m, 1000 * float(p.insert_m), 1000 * float(p.floor_clear_m)))
+    return h
+
+
+def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
+    """The opening on the fork's block, as the wrist camera sees it from here (the arm still): SAM3's mask (below)."""
     from scipy.ndimage import binary_dilation
     from rammp_feeding.perception import _in, world_points
     p = P()
@@ -569,6 +662,99 @@ def seat_now(rec: dict, E: np.ndarray, a: np.ndarray) -> tuple[Hole, np.ndarray,
     return Hole(c, long, h0.size_m, h0.depth_m), R, _turn(a, rec["open_deg"])
 
 
+# ------------------------------------------------------------------ a top holder: the look at the empty holder
+def back_look() -> dict:
+    """utensil.pick.back_look ({} where the site has none)."""
+    return dict(P().get("back_look", None) or {})
+
+
+def back_look_on() -> bool:
+    """utensil.pick.back_look.use (off by default), for a top holder: after the pick and before the put-back the arm
+    looks at the empty holder from back_look.pose, and the put-back goes where it is seen now."""
+    return top() and bool(back_look().get("use", False))
+
+
+def rim(robot, arm: Arm, out: Path | None = None, like=None) -> tuple[np.ndarray, np.ndarray, bool]:
+    """The empty holder's blue lip as the wrist camera sees it from here (the arm still; blue_rim.find_rim, the image's
+    lowest back_look.occluded_rows left out: the held block's): (its centre on its top, base frame; its long side,
+    level, the way round that puts the notch at its left seen from above -- where the notch is seen; else the way
+    nearer like; whether the notch was seen). MoveError where it is not found."""
+    from rammp_feeding import blue_rim
+    bl = back_look()
+    rgb, Dc, K, (o, Rc), q = _blue_frame(robot, arm, out, "rim_")
+    f = blue_rim.find_rim(rgb, Dc, K, Rc.T @ np.array([0.0, 0.0, 1.0]),
+                          **blue_settings(occluded_rows=int(bl.get("occluded_rows", 0) or 0)))
+    js = dict(f.to_json(), finder="blue_rim", tried=f.tried[:6], joints=[float(v) for v in q])
+    if not f.ok:
+        record.save_json(out, "rim.json", dict(js, centre=None))
+        raise MoveError("the empty holder's blue rim not found (%s) -- put the fork back by hand (rammp gripper close)"
+                        % f.why)
+    E = o + Rc @ f.centre
+    a = _level(Rc @ f.long_axis)                        # (+y, the notch, is up x a: its left seen from above)
+    if not f.direction_known and like is not None and float(a @ np.asarray(like, float)) < 0:
+        a = -a
+    record.save_json(out, "rim.json", dict(js, centre_base=E.tolist(), long_base=a.tolist()))
+    log.info("  the empty holder's rim at (%.3f %.3f %.3f), its long side %.0f deg round from x, the notch %s "
+             "(confidence %.2f, %.2f mm rms off the CAD's outline, %.0f mm away by %s; %.0f ms)", *E, _yaw(a),
+             "seen" if f.direction_known else "not seen", f.confidence, f.rms_mm, 1000 * f.height_m, f.height_from,
+             1000 * f.time_s)
+    return E, a, bool(f.direction_known)
+
+
+def rim_record(h: Hole, R: np.ndarray, E, a, known: bool) -> dict:
+    """The opening (where the fork came out) in the empty holder's lip's frame: along its long side, across it toward
+    the notch, up; and the opening's and the fingers' turn from its long side."""
+    n = _turn(a, 90.0)
+    d = h.centre - np.asarray(E, float)
+    return dict(E=[float(v) for v in E], a=[float(v) for v in a], notch=bool(known), along=float(d[:2] @ a[:2]),
+                across=float(d[:2] @ n[:2]), up=float(d[2]), long_deg=_yaw(h.long_axis) - _yaw(a),
+                fingers_deg=_yaw(R[:, 0]) - _yaw(a), hole=h.to_json())
+
+
+def seat_at_rim(rec: dict, E, a, R: np.ndarray) -> tuple[Hole, np.ndarray]:
+    """The opening placed from the lip as seen now (rec: rim_record at the pick): (where it is now, the fingers turned
+    with the holder); MoveError when the holder moved more than back_look.max_move_m or turned more than
+    max_turn_deg since the pick."""
+    bl = back_look()
+    moved = float(np.linalg.norm(np.asarray(E)[:2] - np.asarray(rec["E"])[:2]))
+    turned = (_yaw(a) - _yaw(rec["a"]) + 180.0) % 360.0 - 180.0
+    lim_m, lim_deg = float(bl.get("max_move_m", 0.03)), float(bl.get("max_turn_deg", 15.0))
+    log.info("  the holder moved %.1f mm and turned %.1f deg since the pick", 1000 * moved, turned)
+    if moved > lim_m or abs(turned) > lim_deg:
+        raise MoveError("the holder moved %.0f mm and turned %.0f deg since the pick (at most %.0f mm, %.0f deg: "
+                        "utensil.pick.back_look.max_move_m, max_turn_deg) -- put the fork back by hand"
+                        % (1000 * moved, turned, 1000 * lim_m, lim_deg))
+    n = _turn(a, 90.0)
+    c = np.asarray(E, float) + rec["along"] * a + rec["across"] * n + np.array([0.0, 0.0, rec["up"]])
+    h0 = Hole.from_json(rec["hole"])
+    t = math.radians(turned)
+    Rz = np.array([[math.cos(t), -math.sin(t), 0.0], [math.sin(t), math.cos(t), 0.0], [0.0, 0.0, 1.0]])
+    return Hole(c, _turn(a, rec["long_deg"]), h0.size_m, h0.depth_m), Rz @ np.asarray(R, float)
+
+
+def seat_from_cad(h_pick: Hole, R: np.ndarray, E, a) -> tuple[Hole, np.ndarray]:
+    """With no look at the empty holder from the pick (rim_record): the opening placed from the lip by the CAD (its
+    centre RIM_Y from the lip's toward the notch, the block's top RIM_Z over the lip's), the pick's look_offset_m added;
+    refused past back_look's limits from where the pick found it. The offset was set for fork_look: from another pose
+    the mount's error is not the same, so this is the weaker of the two."""
+    from rammp_feeding.blue_rim import RIM_Y, RIM_Z
+    off = (P().get("blue", None) or {}).get("look_offset_m", None)
+    c = (np.asarray(E, float) - RIM_Y * _turn(a, 90.0) - np.array([0.0, 0.0, RIM_Z]) +
+         np.asarray(P().look_offset_m if off is None else off, float))
+    long = _level(h_pick.long_axis)                    # (the opening's long side is the lip's: compared the way nearer)
+    rec = dict(E=list(h_pick.centre), a=list(long if float(long @ a) >= 0 else -long), along=0.0, across=0.0, up=0.0,
+               long_deg=0.0, hole=h_pick.to_json())
+    return seat_at_rim(rec, c, a, R)
+
+
+def _rim_reading(r: "Run", like=None):
+    """The empty holder from back_look.pose (the arm planned there first): (E, a, notch seen)."""
+    pose = str(back_look().get("pose", "fork_back_look"))
+    _back(r.arm, scene.captured(pose), "to %s" % pose)
+    see = sensing.now().rim or rim
+    return see(r.robot, r.arm, record_dir("put_fork") if r.out is None else r.out, like)
+
+
 def seat_in_strip(rec: dict) -> np.ndarray:
     """The seat from the strip's post end (along, across, up): the stand's own (utensil.pick.seat_in_strip_m, the site's
     when set: the stand is rigid), else the pick's reading of it; the pick's logged against the stand's."""
@@ -757,6 +943,17 @@ def out_step(r: Run) -> None:
                   "out of the holder's open side", "the fork caught on the holder: check the stand")
     _grip(r.g, float(p.gripper_open), float(p.hold_force))   # a firm hold: the meal's moves don't shift it
     if top():
+        if back_look_on():                             # (the empty holder seen from the put-back's look pose: the
+            r.step("seat", 0.7, "Looking at the empty holder")     # put-back compares with it, the pose's own error out)
+            try:
+                E, a, known = _rim_reading(r, like=r.h.long_axis)
+                rec = rim_record(r.h, r.R, E, a, known)
+                log.info("    the opening from the lip: along %.1f, across %.1f, up %.1f mm (the CAD: 0, -12.0, 1.5)",
+                         *(1000 * np.array([rec["along"], rec["across"], rec["up"]])))
+                save_state(dict(state(), rim=rec))
+            except MoveError as e:
+                log.warning("    the empty holder not seen after the pick (%s): the put-back will place the fork from "
+                            "the CAD's offset", e)
         return
     r.step("seat", 0.7, "Looking at the empty holder")
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
@@ -787,6 +984,9 @@ def back_step(r: Run) -> None:
             raise MoveError("where the fork was picked from is not known -- put it back by hand (rammp gripper close)")
         r.load()
         r.arm.hold(_fork(r.arm, r.h.centre))
+        if back_look_on():
+            _back_to_seen_holder(r, s)
+            return
         r.step("place", 0.2, "Taking the fork back to its holder")
         _back(r.arm, s["lifted_joints"], "back over the holder")
         _grip(r.g, float(p.gripper_open))
@@ -825,6 +1025,41 @@ def back_step(r: Run) -> None:
     _straight(r.arm, over, r.R, float(p.lift_mps), "in through the open side",
               "the fork met the holder: check the stand")
     log.info("    over the seat: the opening's centre (%.4f %.4f %.4f)", *r.h.centre)
+    r.save(lifted_joints=[float(v) for v in r.arm.q()])
+
+
+def _back_to_seen_holder(r: Run, s: dict) -> None:
+    """utensil.pick.back_look: a planned path to back_look.pose, the empty holder's lip found, the opening placed from
+    it (from the pick's look at it, else the CAD's offset) and refused when the holder moved or turned past back_look's
+    limits; then a planned path to over it at the lift's height, the fingers soft again."""
+    p = P()
+    r.step("place", 0.1, "Looking at the fork's holder")
+    E, a, known = _rim_reading(r, like=(s.get("rim") or {}).get("a", r.h.long_axis))
+    rec = s.get("rim")
+    if rec and not (known and rec.get("notch")) and float(np.asarray(a) @ np.asarray(rec["a"])) < 0:
+        a = -a                                         # (the notch not seen at one of the looks: the way round nearer)
+    if rec and not (known and rec.get("notch")):
+        log.info("    the notch not seen %s: the lip's long side taken the way round nearer the pick's",
+                 "now" if not known else "at the pick")
+    if rec:
+        r.h, r.R = seat_at_rim(rec, E, a, r.R)
+    elif known:
+        log.warning("    no look at the empty holder from the pick: the opening placed from the lip by the CAD's offset")
+        r.h, r.R = seat_from_cad(r.h, r.R, E, a)
+    else:
+        raise MoveError("the empty holder's notch is not seen and there is no look at it from the pick: which way round "
+                        "it stands is not known -- put the fork back by hand (rammp gripper close)")
+    r.arm.hold(_fork(r.arm, r.h.centre))
+    over = tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m))
+    q0 = r.arm.q()
+    seeds = [s["lifted_joints"], q0] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)]
+    q_over = max((v for v in (r.arm.ik(over, r.R, sd) for sd in seeds) if v is not None), key=r.arm.margin, default=None)
+    if q_over is None:
+        raise MoveError("over the holder where it is now is out of the arm's reach -- put the fork back by hand")
+    r.step("place", 0.3, "Taking the fork back to its holder")
+    r.arm.travel(q_over, "back over the holder")
+    _grip(r.g, float(p.gripper_open))
+    log.info("    over the holder: the opening's centre (%.4f %.4f %.4f)", *r.h.centre)
     r.save(lifted_joints=[float(v) for v in r.arm.q()])
 
 

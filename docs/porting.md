@@ -151,6 +151,13 @@ the opening's `[short, long, deep]` by ruler. Then:
 6. A side holder: the pick logs the seat from the strip's post end (`along, across, up`). Once a few picks agree, set
    `utensil.pick.seat_in_strip_m` to it: the stand is rigid, so the put-back then rests on its own geometry and that
    look's reading of the strip, not on the pick's.
+7. Optional, the blue fjork block and holder (both off by default, not yet tried on the robot): `utensil.pick.finder:
+   blue` (or `blue_sam3`) finds the opening from the block's blue top; `rammp find-fork` shows it (`opening.json`:
+   confidence, rms off the CAD, height by depth and by size). A top holder's look before the put-back: with the fork
+   held, pose the arm so the wrist camera sees the whole empty holder's blue lip from about 250-340 mm, its axis within
+   about 30 deg of vertical, the lip clear of the held block at the image's bottom: `rammp capture fork_back_look` (the
+   name is `utensil.pick.back_look.pose`); set `back_look.occluded_rows` to the rows the block hides there, then
+   `back_look.use: true`. Each pick logs the opening from the lip (`along, across, up`; the CAD: 0, -12.0, 1.5 mm).
 
 If the setup was calibrated elsewhere, write the two files instead of running the calibrations (see below).
 
