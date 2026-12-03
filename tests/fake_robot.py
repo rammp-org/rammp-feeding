@@ -120,6 +120,12 @@ class FakeRobot:
         self.fork_slip_px = (0, 0)                       # the fork in the fingers, moved this far in the wrist image
         self.fingers = 0.0                              # where they are: 0 open .. 1 closed (None: not served)
         self.grip_settings: list[tuple] = []            # gripper(): (speed, force)
+        self.wrench_fn = None                           # (robot) -> [fx fy fz tx ty tz]: /ee_state (None: zeros)
+        self.ee_stale = False                           # True: /ee_state stopped (its readings too old)
+        self.ee_reads = 0
+        self.contact_profiles: list[str] = []           # set_contact_profile(): the profiles asked for, in order
+        self.contact_refuse = False                     # True: the driver refuses them
+        self.goals: list[dict] = []                     # execute(): impedance gains, replace, per goal
         from rammp_feeding.arm import chain
         self.kin = chain(self)
 
@@ -145,7 +151,27 @@ class FakeRobot:
     def joints(self):
         return [float(v) for v in fold(np.degrees(self.raw))]
 
-    def execute(self, positions_rad, times_s, impedance=None, path_tolerance_rad=None, goal_tolerance_rad=None):
+    # --- the force on the tool (/ee_state) and the contact thresholds
+    def ee_wrench(self, max_age_s, wait_s=1.0):
+        from rammp_feeding.ros import RobotError
+        if self.ee_stale:
+            raise RobotError("no fresh force estimate on /ee_state (none in the last %.2f s)" % max_age_s)
+        self.ee_reads += 1
+        w = np.zeros(6) if self.wrench_fn is None else np.asarray(self.wrench_fn(self), float)
+        if not np.all(np.isfinite(w)):
+            raise RobotError("the arm's force estimate (/ee_state) is NaN: the arm reports a fault")
+        return time.time() + 1e-6 * self.ee_reads, w
+
+    def set_contact_profile(self, name, cancellable=True, wait_s=2.0):
+        from rammp_feeding.ros import RobotError
+        self.contact_profiles.append(name)
+        if self.contact_refuse:
+            raise RobotError("the arm refused its %s contact thresholds: refused" % name)
+        return {"default": 0, "sensitive": 1}[name], {"default": [16, 16, 12, 12, 4, 4, 4],
+                                                     "sensitive": [8, 8, 6, 6, 2, 2, 2]}[name]
+
+    def execute(self, positions_rad, times_s, impedance=None, path_tolerance_rad=None, goal_tolerance_rad=None,
+                replace=False):
         assert np.allclose(positions_rad[0], self.raw, atol=1e-6), "a trajectory not starting where the arm is"
         assert all(b > a for a, b in zip(times_s, times_s[1:])), "times not increasing"
         steps = np.abs(np.diff(np.asarray(positions_rad), axis=0)).max(1) / np.diff(times_s)
@@ -153,6 +179,8 @@ class FakeRobot:
         self.effort = np.zeros(7)
         self.inject["now"] = self.inject.pop(len(self.moves), None)
         self.moves.append("impedance" if impedance else "position")
+        self.goals.append(dict(impedance=impedance, replace=replace, path_tolerance_rad=path_tolerance_rad,
+                               positions=np.asarray(positions_rad, float)))
         self.traj = FakeTrajectory(self, positions_rad, times_s)
         return self.traj
 

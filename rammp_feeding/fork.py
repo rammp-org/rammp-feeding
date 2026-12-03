@@ -67,7 +67,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from rammp_feeding import record, scene, sensing
+from rammp_feeding import force, record, scene, sensing
 from rammp_feeding.arm import Arm, Held, MoveError
 from rammp_feeding.config import cfg, read_json, state_dir
 from rammp_feeding.geometry import max_step
@@ -193,7 +193,7 @@ def _grip(g: Gripper, position: float, force: float | None = None) -> Optional[f
 
 
 def _straight(arm: Arm, T, R, mps: float, label: str, check: str, away: bool = False,
-              impedance: str | None = None) -> None:
+              impedance: str | None = None, guard=None) -> None:
     """A straight move at the stand, slow, our contact guard at guards.torque_step_nm.fork (low: the stand is light);
     a stop says what to check. Its IK steps short enough that a turn about the vertical (the fingers' other way round)
     stays a continuous path. away: backing out after a stop, the guard off -- the press a stop leaves on the stand
@@ -205,7 +205,7 @@ def _straight(arm: Arm, T, R, mps: float, label: str, check: str, away: bool = F
     step = max(1e-4, min(0.005, L / max(1, math.ceil(turn / 6.0))))
     try:
         arm.straight(T, R, mps, label, step_m=step, inside=("stand",), torque_stop=not away,
-                     torque_limit=float(cfg.guards.torque_step_nm.fork), impedance=impedance)
+                     torque_limit=float(cfg.guards.torque_step_nm.fork), impedance=impedance, check=guard)
     except MoveError as e:
         if "torque" in str(e):
             raise MoveError("%s -- %s; nothing else moved" % (e, check))
@@ -687,12 +687,38 @@ def hover_step(r: Run) -> None:
     save_state(dict(holding=False, in_holder=False, hole=r.h.to_json(), R=r.R.round(6).tolist(), stand=r.h.to_json()))
 
 
+def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) -> None:
+    """Straight down to T at insert_mps (the moves into the opening and onto the seat), with force.stand: the force
+    back up the way in, within_m of T, is `done` (bottomed out, seated: it ends there); higher, or across the way in
+    (against a wall), a miss -- stopped there and reported, never pushed."""
+    p = P()
+    g = None
+    if force.on("force.stand.use"):
+        g = force.ForceGuard(arm.robot, label, axis=np.asarray(T, float) - arm.tool()[0],
+                             along_n=float(cfg.force.stand.along_n), across_n=float(cfg.force.stand.across_n)).start()
+    try:
+        _straight(arm, T, R, float(p.insert_mps), label, check, impedance=p.get("impedance", None), guard=g)
+    except MoveError as e:
+        if g is None or g.hit is None:
+            raise
+        short = float((arm.tool()[0] - np.asarray(T, float)) @ -g.axis)       # (still to go, along the way in)
+        if g.hit["kind"] == "along" and short <= within_m:
+            log.info("    %s %.0f mm above its depth (%.1f N back up the way in)", done, 1000 * short, g.hit["along_n"])
+            return
+        raise MoveError("%s STOPPED: %.1f N %s the way in, %.0f mm above its depth -- %s; stopped, nothing pushed" % (
+            label, g.hit["along_n"] if g.hit["kind"] == "along" else g.hit["across_n"],
+            "back up" if g.hit["kind"] == "along" else "across", 1000 * short, check)) from e
+    finally:
+        if g is not None:
+            g.save()
+
+
 def in_step(r: Run) -> None:
     """Straight down into the opening, insert_m under its rim (written first: a stop from here comes back out)."""
     r.save(in_holder=True)
-    _straight(r.arm, tool_at(r.h, r.R, -float(P().insert_m)), r.R, float(P().insert_mps), "into the opening",
-              "the fingers met the block: off its opening? check the stand and the opening's centre (find-fork)",
-              impedance=P().get("impedance", None))
+    _into(r.arm, tool_at(r.h, r.R, -float(P().insert_m)), r.R, "into the opening",
+          "the fingers met the block: off its opening? check the stand and the opening's centre (find-fork)",
+          float(cfg.force.stand.bottomed_within_m), "the fingers bottomed out")
 
 
 def hold_step(r: Run) -> None:
@@ -809,8 +835,8 @@ def lower_step(r: Run) -> None:
     r.save(in_holder=True)
     seat = tool_at(r.h, r.R, -float(p.insert_m))
     try:
-        _straight(r.arm, seat, r.R, float(p.insert_mps), "into the stand",
-                  "the block met the stand: off its place? check the stand", impedance=p.get("impedance", None))
+        _into(r.arm, seat, r.R, "into the stand", "the block met the stand: off its place? check the stand",
+              float(p.seat_tol_m), "seated")
     except MoveError as e:
         short = float(r.arm.tool()[0][2] - seat[2])
         if "torque" not in str(e) or short > float(p.seat_tol_m):

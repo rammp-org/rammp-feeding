@@ -30,7 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rammp_feeding import record, scene, sensing
+from rammp_feeding import force, record, scene, sensing
 from rammp_feeding.arm import Arm, MoveError, dps_for
 from rammp_feeding.config import cfg
 from rammp_feeding.geometry import axis, rot
@@ -86,9 +86,57 @@ def approach(arm: Arm, mouth: np.ndarray) -> None:
     if path is None:
         raise MoveError("the approach: %s -- the user out of reach from here" % err)
     arm.check_world(path, "approach", inside=("user",), carrying=True)
-    arm.run(path, "approach", dps=dps_for(path, L, float(DL.approach_mps)), torque_limit=float(G.approach),
-            impedance=DL.get("approach_impedance"))
+    with force.contact_profile(arm.robot, "approach"):
+        guard = (force.ForceGuard(arm.robot, "approach", limit_n=float(cfg.delivery.approach_n)).start()
+                 if force.on("delivery.guard_approach") else None)
+        try:
+            arm.run(path, "approach", dps=dps_for(path, L, float(DL.approach_mps)), torque_limit=float(G.approach),
+                    impedance=DL.get("approach_impedance"), check=guard)
+        except MoveError as e:
+            if guard is None or guard.hit is None:
+                raise
+            _back_from_contact(arm, T0, Tg, e)
+        finally:
+            if guard is not None:
+                guard.save()
     log.info("    presented: the tip %.0f mm from the mouth", 1000 * np.linalg.norm(mouth - arm.tip()))
+
+
+def _back_from_contact(arm: Arm, T0, Tg, e: MoveError) -> None:
+    """The approach stopped on the tool's force (delivery.guard_approach): straight back along its line by
+    approach_retreat_m (no further than it came), then MoveError saying so -- the presentation refused."""
+    T, R = arm.tool()
+    line = (np.asarray(Tg) - T0) / max(1e-9, float(np.linalg.norm(np.asarray(Tg) - T0)))
+    back = min(float(cfg.delivery.approach_retreat_m), max(0.0, float((T - T0) @ line)))
+    log.info("    the approach stopped on contact (%s): backing off %.0f mm along its line", e, 1000 * back)
+    arm.straight(T - back * line, R, float(DL.approach_mps), "back off the contact", inside=("user",), carrying=True,
+                 torque_stop=False)
+    raise MoveError("%s -- backed off %.0f mm along the approach" % (e, 1000 * back))
+
+
+def back_off(arm: Arm, Te, Re, mps: float, label: str) -> None:
+    """Straight back to (Te, Re) from at the user, never stopped on torque (moving away is the safe direction). With
+    delivery.guard_back_off: stopped when the tool is held (over back_off_n: the user biting on the fork), and on once
+    it is let go (back_off_wait_s at most, twice); still held, MoveError -- stopped there."""
+    if not force.on("delivery.guard_back_off"):
+        arm.straight(Te, Re, mps, label, inside=("user",), carrying=True, torque_stop=False)
+        return
+    limit = float(cfg.delivery.back_off_n)
+    for attempt in range(3):
+        guard = force.ForceGuard(arm.robot, label, limit_n=limit).start()
+        try:
+            arm.straight(Te, Re, mps, label, inside=("user",), carrying=True, torque_stop=False, check=guard)
+            return
+        except MoveError:
+            if guard.hit is None:
+                raise
+            log.info("    %-28s held (%.1f N): waiting up to %.0f s for it to be let go", label, guard.hit["magnitude_n"],
+                     float(cfg.delivery.back_off_wait_s))
+            if attempt == 2 or not force.wait_clear(guard, limit / 2, 0.3, float(cfg.delivery.back_off_wait_s)):
+                raise MoveError("%s STOPPED: the %s is held (%.1f N) and was not let go -- the arm stays here" % (
+                    label, arm.held_name.replace("the ", ""), guard.hit["magnitude_n"]))
+        finally:
+            guard.save()
 
 
 def _last_mouth_file() -> Path:
@@ -177,20 +225,36 @@ def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> in
                 return s
             time.sleep(0.003)
     t, last = time.time(), 0.0
-    base = []
-    while len(base) < int(DL.bite_baseline_samples):
-        last, _, tau = sample(last)
-        base.append(tau)
-    base = np.median(base, axis=0)
-    q = arm.q()
-    log.info("    waiting up to %.0f s for the bite (> %.1f N for %.2f s)", timeout_s, float(DL.bite_n), float(DL.bite_hold_s))
+    watch = getattr(arm, "hold_watch", None)        # (delivery.hold: the compliant hold's limit, every sample)
+    if str(cfg.get("delivery.bite_source", "joint_torques")) == "ee_state":    # the driver's estimate, from its zero here
+        from rammp_feeding.ros import RobotError
+        zero, limit = force.zero(robot, "the bite"), float(cfg.delivery.bite_ee_n)
+
+        def felt(tau):
+            try:
+                return float(np.linalg.norm(robot.ee_wrench(float(cfg.force.max_age_s), wait_s=0.0)[1][:3] - zero[:3]))
+            except RobotError as e:
+                raise MoveError("the bite: the force estimate is unusable (%s)" % e)
+    else:                                           # the tool force from the joint torques, against a baseline here
+        base = []
+        while len(base) < int(DL.bite_baseline_samples):
+            last, _, tau = sample(last)
+            base.append(tau)
+        base, q, limit = np.median(base, axis=0), arm.q(), float(DL.bite_n)
+
+        def felt(tau):
+            return float(np.linalg.norm(arm.tool_force(tau - base, q)))
+    log.info("    waiting up to %.0f s for the bite (> %.1f N for %.2f s)", timeout_s, limit, float(DL.bite_hold_s))
     above, peak, trace = None, 0.0, []
     while time.time() - t < timeout_s:
-        last, _, tau = sample(last)
-        f = float(np.linalg.norm(arm.tool_force(tau - base, q)))
+        last, raw, tau = sample(last)
+        why = watch and watch(np.degrees(raw))
+        if why:
+            raise MoveError("the bite STOPPED: %s" % why)
+        f = felt(tau)
         peak = max(peak, f)
         trace.append((last - t, f))
-        if f <= float(DL.bite_n):
+        if f <= limit:
             above = None
         elif above is None:
             above = last
@@ -198,9 +262,12 @@ def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> in
             log.info("    BITE (%.1f N)", peak)
             t_bite, n = time.time(), int(DL.bite_baseline_samples)
             while time.time() - t_bite < float(DL.bite_settle_s if settle_s is None else settle_s):   # the user lets go
-                last, _, tau = sample(last)
-                trace.append((last - t, float(np.linalg.norm(arm.tool_force(tau - base, q)))))
-                if len(trace) > n and max(f for _, f in trace[-n:]) < float(DL.bite_n):
+                last, raw, tau = sample(last)
+                why = watch and watch(np.degrees(raw))
+                if why:
+                    raise MoveError("the bite STOPPED: %s" % why)
+                trace.append((last - t, felt(tau)))
+                if len(trace) > n and max(f for _, f in trace[-n:]) < limit:
                     break
             log.info("    settled after %.1f s", time.time() - t_bite)
             record.save_arrays("bite", trace=np.array(trace))
@@ -210,14 +277,32 @@ def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> in
     return 4
 
 
+def take_bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> int:
+    """The bite (sensing.bite), with the driver's sensitive contact thresholds round it (delivery.sensitive_contact)
+    and, with delivery.hold, the arm compliant while the user takes it: past the hold's limit, the hold ends where the
+    arm is and MoveError (the caller retracts)."""
+    hold = force.Hold.start(arm) if force.on("delivery.hold.use") else None
+    arm.hold_watch = None if hold is None else hold.check
+    try:
+        with force.contact_profile(robot, "the bite"):
+            return sensing.now().bite(robot, arm, timeout_s, settle_s)
+    except MoveError:
+        if hold is not None:
+            hold.end()
+        raise
+    finally:
+        arm.hold_watch = None
+        if hold is not None:
+            hold.save()
+
+
 def retract(robot, arm: Arm) -> None:
     R_ = DL.retract
     T0, R0 = arm.tool()
     Te, Re = arm.tool(scene.captured("deliver"))
     ahead = float((T0 - Te) @ axis(Re))                  # how far in front of the delivery look, along its utensil
     if abs(axis(R0)[2]) <= float(DL.level_tol) and ahead > float(cfg.motion.arrived_m):   # at the user: back the way
-        arm.straight(Te, Re, float(R_.back_off_mps), "back to the delivery look", inside=("user",), carrying=True,
-                     torque_stop=False)                 # (back the way it came)
+        back_off(arm, Te, Re, float(R_.back_off_mps), "back to the delivery look")         # (back the way it came)
     goal = scene.overlook_joints(arm)
     reach = max(math.hypot(*arm.tip()[:2]), math.hypot(*arm.tip(goal)[:2])) + float(R_.reach_margin_m)
     arm.travel(goal, "back to food_detect_start", max_reach_m=reach, carrying=True, short_way=True)
@@ -282,8 +367,13 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
                 return 0
     if "bite" in run:
         step("bite")
-        rc = sensing.now().bite(robot, arm, float(DL.bite_timeout_s if bite_timeout_s is None else bite_timeout_s),
-                                settle_s)
+        try:
+            rc = take_bite(robot, arm, float(DL.bite_timeout_s if bite_timeout_s is None else bite_timeout_s), settle_s)
+        except MoveError as e:                          # (the hold's limit, the force estimate gone): away from the user
+            log.info("    the bite stopped (%s) -- retracting", e)
+            step("retract")
+            retract(robot, arm)
+            raise
         if norm_stop == "bite":
             return rc
         step("retract")

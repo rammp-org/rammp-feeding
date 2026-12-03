@@ -33,10 +33,10 @@ from pathlib import Path
 
 import numpy as np
 
-from rammp_feeding import fakes, record, scene, sensing
+from rammp_feeding import fakes, force, record, scene, sensing
 from rammp_feeding.arm import Arm, MoveError, TorqueGuard
 from rammp_feeding.config import cfg
-from rammp_feeding.geometry import max_step, rot
+from rammp_feeding.geometry import axis, max_step, rot
 
 log = logging.getLogger("rammp")
 A = cfg.acquisition
@@ -116,14 +116,38 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     # the contact guard, zoned by depth: strict above the food (the rim, a wrong reading), a firm piece's piercing
     # allowed once the tines are in it; the bowl is kept off by where the plunge ends, not by the guard
     guard, in_food = TorqueGuard(float(G.default)), u["gap_top"] - float(A.plunge.in_food_from_above_m)
+    FP = cfg.force.plunge                                # (force.plunge: the force back up the fork, by zone too)
+    fg = force.ForceGuard(arm.robot, "plunge", axis=axis(R0)) if force.on("force.plunge.use") else None
+    zone = [False]
 
     def contact(q, tau, t):
-        inside = T0[2] - arm.tool(q)[0][2] >= in_food
+        inside = zone[0] = T0[2] - arm.tool(q)[0][2] >= in_food
         guard.limit = float(G.plunge_in_food) if inside else float(G.default)
         hit = guard.update(tau)
-        return ("joint %d torque step %s" % (hit[0] + 1, "in the food" if inside else "above the food")) if hit else None
+        if hit or fg is None:
+            return ("joint %d torque step %s" % (hit[0] + 1, "in the food" if inside else "above the food")) if hit else None
+        fg.along_n = float(FP.in_food_n) if inside else float(FP.above_food_n)
+        why = fg(q, tau, t)
+        return why and "%s, %s" % (why, "in the food" if inside else "above the food")
     arm.check_world(path, "plunge", inside=("bowl",))
-    arm.run(path, "plunge", durations=durations, torque_stop=False, check=contact)
+    if fg is not None:
+        fg.start()
+    try:
+        arm.run(path, "plunge", durations=durations, torque_stop=False, check=contact)
+    except MoveError as e:
+        if fg is None or fg.hit is None:
+            raise
+        left = float(arm.tip()[2] - (T0 + R0 @ arm.tip_tool)[2] + down)
+        if not (zone[0] and fg.hit["kind"] == "along" and left <= float(FP.floor_within_m)):
+            raise
+        log.info("    the plunge met the bowl's floor %.0f mm above its planned end (%s): it ends here", 1000 * left, e)
+        record.event("plunge_floor", left_m=left, felt=fg.hit)
+        food = Food(food.height, food.floor_m + max(0.0, left))
+        if scoop is not None:                         # (planned from the planned end: again from here)
+            scoop = plan_scoop(arm, arm.q(), *arm.tool(), food)
+    finally:
+        if fg is not None:
+            fg.save()
     record.save_json(out, "food.json", dict(height=food.height, floor_m=food.floor_m, joints_deg=arm.q()))
     if out is not None:
         record.save_image(out, "plunge_end.jpg", arm.robot.cameras["camera"].frame(after=time.time())[1])

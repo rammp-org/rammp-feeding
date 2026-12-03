@@ -29,6 +29,9 @@ ros:                            # the RAMMP stack's interfaces this module uses 
   set_world_service: /rammp_curobo/set_world
   planner_reset: /reset                              # RAMMP-CuRobo: its own world back, after us
   detect_service: /perception/sam3/detect            # rammp-perception's SAM3: every detection (bowl, food)
+  ee_state: /ee_state                                # kinova-gen3-ros2: its estimate of the force on the tool (force.*;
+                                                     # subscribed only with one of those switches on)
+  contact_thresholds: /set_contact_thresholds        # kinova-gen3-ros2: its contact thresholds (delivery.sensitive_contact)
 
 planner:                         # the shared planner: the arm's paths; the utensil is ours to check (Arm.check_path)
   utensil_spheres:               # the utensil as our check of each planned path takes it: spheres from the gripper's
@@ -92,8 +95,11 @@ motion:
   path_tolerance_deg: 20.0      # the driver aborts a move the arm diverges from by this much on any joint
   goal_tolerance_deg: 1.0
   watch_extra_s: 15             # a move not finished this long after its planned time: stopped
-  impedance:                    # compliant moves (ExecuteJointTrajectory control_mode 1): the driver's default gains
-    approach: {kq: [80, 80, 80, 80, 30, 30, 30], zeta: 0.7, torque_limit: [39, 39, 39, 39, 9, 9, 9]}
+  impedance:                    # compliant moves (ExecuteJointTrajectory control_mode 1, the driver's CUSTOM gains: kq
+                                # 1..400 N.m/rad, zeta 0.05..2, torque_limit at most [39 x4, 9 x3] -- refused, not clamped)
+    approach: {kq: [80, 80, 80, 80, 30, 30, 30], zeta: 0.7, torque_limit: [39, 39, 39, 39, 9, 9, 9]}   # the driver's MEDIUM
+    soft_hold: {kq: [40, 40, 40, 40, 15, 15, 15], zeta: 1.0, torque_limit: [39, 39, 39, 39, 9, 9, 9]}  # its SOFT spring,
+                                # critically damped (SOFT's own 0.4 overshoots as the user lets go): delivery.hold
   free_space:                   # detect, home, the swing, the retract's return: cuRobo paths
     dps: 61.0                   # cruise, the furthest joint (every planned move)
     path_step_deg: 1            # cuRobo's dense path thinned to about this on the furthest joint (its curve kept)
@@ -133,6 +139,35 @@ guards:                         # the contact guard: a joint-torque step this bi
                                 # the stand is light and topples -- a site raising the others leaves this one
   scoop_food_off_path_m: 0.015  # the food point this far off its planned path stops the scoop ...
   scoop_food_drop_m: 0.010      # ... or this far below it
+
+force:                          # the arm driver's own estimate of the force on the tool (/ee_state; rammp_feeding/force.py):
+                                # its momentum observer, N in arm_mount's axes, what the world applies to the tool. The
+                                # driver models the gripper, not what it holds: the fork or the cup reads as force, so a
+                                # guarded move zeroes it at its start, the arm still. Every switch here and under
+                                # delivery (guard_approach, guard_back_off, bite_source, sensitive_contact, hold) is off
+                                # by default: with all of them off /ee_state is not even subscribed
+  max_age_s: 0.15               # a reading older than this is stale (it publishes at 50 Hz): a move that needs it is
+                                # refused before it starts, and stopped if it goes stale on the way
+  zero_samples: 10              # a guarded move's zero: the mean of this many readings (0.2 s) before it starts ...
+  zero_spread_n: 1.0            # ... refused when they spread more than this (the arm still moving, someone touching it;
+                                # the observer at rest: 0.1-0.2 N on a bench)
+  trip_samples: 2               # a guard trips on this many readings in a row over its limit (40 ms at 50 Hz; the
+                                # observer itself lags 25 ms)
+  stand:                        # the fingers into the fork's block (pick) and the fork onto its seat (put-back), straight
+    use: false                  # down at insert_mps (10 mm/s): along the way in = bottomed out / seated (within
+    along_n: 3.0                # utensil.pick.seat_tol_m of the depth; higher: on the block's top, a miss); across it
+    across_n: 3.0               # = against a wall, a miss: stopped and reported, never pushed. Half the recorded strike
+                                # of the fingers on the block (3.3 N.m, about 6 N); the stand is light and topples
+    bottomed_within_m: 0.008    # the fingers going in: stopped along the way in this close to their depth = on the
+                                # opening's floor (its depth read a little short: floor_clear_m is 4-8 mm); higher =
+                                # on the block's top, a miss
+  plunge:                       # the plunge into the bowl: the force back up the fork (along it)
+    use: false
+    above_food_n: 3.0           # above the food: the rim, or a wrong reading -- stopped, as the torque guard's stop there
+    in_food_n: 10.0             # in the food: piercing a firm piece takes a few N (the torque guard allows ~4 N.m);
+                                # past this the tines are on the bowl's floor or the piece will not pierce ...
+    floor_within_m: 0.010       # ... within this of the plunge's planned end: the floor -- the plunge ends there and the
+                                # scoop goes on from it; higher: stopped (too firm). The bite's 0.1 N is never sensed
 
 acquisition:
   over_speed_mps: 0.15
@@ -242,10 +277,12 @@ delivery:
   stop_m: 0.080                 # the utensil tip this far short of the mouth
   aim_dz_m: -0.010              # below the mouth
   approach_mps: 0.077
-  approach_impedance: null      # motion.impedance's entry the approach runs with (null: position control). Position:
-                                # the driver's compliant mode (kinova-gen3-driver v1.2.0) spins a continuous joint the
-                                # long way round when the target crosses +-180, and a mouth to the user's right takes
-                                # joint 1 across it from the delivery look
+  approach_impedance: null      # motion.impedance's entry the approach runs with (null: position control). Compliant,
+                                # the arm then holds where the approach ended in that impedance until the next move (the
+                                # driver keeps the goal's gains), sagging under the fork (~4 mm on the approach entry):
+                                # delivery.hold is the compensated hold. A path taking a continuous joint across +-180
+                                # is refused compliant (kinova-gen3-driver v1.2.0 spun it the long way round; fixed in
+                                # its 2.0.0, #75, but kept refused for older drivers)
   approach_step_m: 0.005
   max_turn_deg: 30.0            # the utensil turned toward the mouth by at most this
   level_tol: 0.1                # |utensil axis z| under this = level
@@ -258,6 +295,28 @@ delivery:
   bite_settle_s: 10.0           # after the bite: at most this long for the force to settle (the user lets go)
   bite_timeout_s: 60.0
   bite_baseline_samples: 20     # (/joint_states at 50 Hz)
+  bite_source: joint_torques    # what the bite is felt by: joint_torques (the tool force this module computes from
+                                # /joint_states: at rest on snorlax median 0.47 N, 99th percentile 4.9 N) or ee_state
+                                # (the driver's observer, force.*: 0.1-0.2 N at rest on a bench), with bite_ee_n
+  bite_ee_n: 2.0                # ee_state: the force change felt as the bite (the same 2 N, now ~10x the noise at rest)
+  guard_approach: false         # the approach stops when the tool meets anything (its force from its zero over
+  approach_n: 4.0               # approach_n: about twice the observer's in-motion error on a fast tour, 1.9 N median),
+  approach_retreat_m: 0.03      # backs off approach_retreat_m straight back along its line and is reported (the
+                                # presentation refused: retracted)
+  guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
+  back_off_n: 5.0               # the user biting down on the fork), waits up to back_off_wait_s for it to let go (under
+  back_off_wait_s: 5.0          # half of it for 0.3 s), then goes on; still held: stopped there and reported
+  sensitive_contact: false      # the driver's contact thresholds at its SENSITIVE profile ([8 8 6 6 2 2 2] N.m) for the
+                                # approach, the bite and the hold, back to its DEFAULT ([16 16 12 12 4 4 4]) after --
+                                # on an error or a cancel too. Only stops the arm where the driver enforces its contact
+                                # stop (contact_detection, a launch setting); under observe it counts would-be trips
+  hold:                         # while the user takes the bite: the arm weakly stiff (motion.impedance's soft_hold, joint
+    use: false                  # impedance), so it gives and follows when they push or pull on the fork, and springs
+    gains: soft_hold            # back to where it presented when they let go. The fork's weight (and the observer's
+    compensate: true            # bias) measured first and the spring's setpoint offset to carry it (the driver models
+    max_offset_deg: 8.0         # no payload: the fork would sag ~0.6 N x 15-20 mm/N; refused past max_offset_deg). The
+    max_displacement_m: 0.04    # tip pushed or pulled further than max_displacement_m from where it presented: the hold
+                                # ends (position control where it is) and the arm retracts
   face:
     eye_corners_m: 0.090        # the outer eye corners' spacing: the face's range without depth
     depth_beyond_eyes_factor: 1.6   # lips' depth past this x the eye-spacing range (and 0.3 m beyond) is not theirs
