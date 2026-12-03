@@ -30,6 +30,17 @@ rammp kit doctor                    typos, wrong types, missing poses, RAMMP_SET
 rammp kit clear                     remove the layer: local.yaml alone again (revertible)
 ```
 
+`site-t18` also carries two values for the demo's cup and food, measured offline (synthetic wrist views of the CAD
+cup and of 20 mm cubes on the 640 x 400 wrist camera), not on the robot:
+- `drinking.handle.inlier_m: 0.12` (default 0.03). The demo cup's handle is a C about 203 mm tall with a 66 x 108 mm
+  window: the median of its points lands in the window, and at 0.03 only 16 of about 5300 points survive (the find
+  needs 80). At 0.12 it was found in 15 of 15 views, its face's normal 0.4-3 deg off; the table enters from about 0.15.
+  Drinking reads the same `kit.yaml` (it loads its settings through this package, from the shared state folder):
+  `sheppy restart drinking` after the apply.
+- `perception.min_box_side_px: 15` (default 25, set for a camera with 3.26x the pixels per mm). At the look height
+  0.347 m (fx 398.44) a 20 mm cube is 22.6-25 px, so most were dropped; 15 px is about 13 mm. The aspect limit, the
+  in-bowl test and the 20-depth-point minimum still drop slivers.
+
 The kit writes only `kit.yaml`, which sits over `local.yaml`. Your annotated `local.yaml` is never rewritten. A typo
 or a wrong type is refused before anything is written. Because the layer sits over `local.yaml`, `rammp site set` of a
 key the layer sets has no effect until the layer is undone: `site set` prints a WARNING naming the preset (`rammp kit
@@ -50,6 +61,8 @@ rammp kit eval find-fork --expect refuse    the finder is meant to refuse (fork 
 rammp kit eval force --expect trip          guard test, contact expected: the stop, rc 8 and the refused presentation are the PASS
 rammp kit eval force --expect clear         guard test, no contact: still no stop, no refusal, peak under 0.7 of the limit
 rammp kit eval force --rest                 a force trace recorded with the arm still: noise judged as a standard deviation
+rammp kit eval overlook --answer pieces=6   the pieces placed in the bowl (asked if not given): the first look keeps them all
+rammp kit eval drink                        after rammp-drink find-handle (or pick): the handle's points, tilt, height, opening
 ```
 
 Without `--expect`, a stop, a refusal or an rc other than 0 is a FAIL, as before.
@@ -67,8 +80,9 @@ Results are kept in the run folder as `kit_eval.json`. The criteria are in `conf
 | swing | ends within 1 deg of deliver.json's joints |
 | force | zero offset at most 3 N (the mean of the readings before the move: an offset, not noise); at rest (`--rest`, 10 s or more): standard deviation of each axis at most 0.3 N; no contact expected: peak under 0.7 of the limit; contact expected: tripped, with the gauge at most 2 N over the limit (rc 8 and a refused presentation then expected) |
 | hold | stiffness 0.03 to 0.7 N/mm, offset at most 8 deg |
-| drink | the cup set down within 15 mm of where it stood (needs `drinking.set_down.use`; else the row says "not judged" and why); the run folders are drinking's `drink_pick`, `drink_sip`, `drink_put_down`, `drink_drink` |
-| bite, overlook, poses | the general checks plus that test's own events |
+| drink | the handle found with at least 1000 depth points (the engine takes 80; 95-124 came with a normal 71-78 deg wrong), its face at most 10 deg off vertical, its centre within 20 mm of the table (`drinking.table.height_m`, else `workspace.table_height_m`) + `drinking.mug.handle_centre_above_bottom_m` (signed error printed: the synthetic views found it 11-15 mm high), an opening found (its size printed); the cup set down within 15 mm of where it stood (needs `drinking.set_down.use`; else the row says "not judged" and why); the run folders are drinking's `drink_pick`, `drink_sip`, `drink_put_down`, `drink_drink`, `drink_find_handle` |
+| overlook | pieces kept on the first look equal to `--answer pieces=N` (within `overlook.pieces_off_max`, 0); no piece kept (perceive's "no food in the bowl" or "no piece is pickable") is a FAIL; INFO: how many food detections the size filter (`perception.min_box_side_px`) dropped, and the kept boxes' short side in px |
+| bite, poses | the general checks plus that test's own events |
 
 ## Measurements into settings: calculators
 

@@ -17,3 +17,7 @@ set:
   utensil.pick.insert_m: 0.034
   workspace.overlook_camera_height_m: 0.347
   workspace.bowl_centre_m: [0.60, -0.15]
+  # demo cup's handle: a C ~203 mm tall, its median in the hole: 0.03 keeps 16 of ~5300 points; 0.12 found it in 15/15 views
+  drinking.handle.inlier_m: 0.12
+  # 25 px was set for a camera with 3.26x the px/mm: here (fx 398.44, look 0.347 m) a 20 mm cube is 22.6-25 px; 15 = ~13 mm
+  perception.min_box_side_px: 15
