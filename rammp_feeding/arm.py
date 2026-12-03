@@ -40,6 +40,10 @@ class MoveError(RuntimeError):
     """A move was refused, ignored, or stopped. The arm is stationary."""
 
 
+class PlanError(MoveError):
+    """A planned move refused before anything moved: the planner gave no path, or none passed our checks."""
+
+
 def chain(robot) -> Chain:
     """The arm's kinematics from the model its description node serves (ros.robot_description), rooted at
     arm.base_frame."""
@@ -144,6 +148,117 @@ def planner_timing(pos, times, vmax: float, amax: float) -> tuple[list[np.ndarra
     A = np.diff(Vr, axis=0) / np.concatenate([dt[:1], (dt[:-1] + dt[1:]) / 2, dt[-1:]])[:, None]
     k = max(1.0, float(np.abs(V).max()) / vmax, math.sqrt(float(np.abs(A).max()) / amax))
     return list(P), [float(d * k) for d in dt]
+
+
+def timing_peaks(P, dt) -> tuple[np.ndarray, np.ndarray]:
+    """Per joint, the fastest speed (deg/s) and speed change (deg/s^2) of waypoints P (unwrapped, deg) run with segment
+    durations dt, from rest and back to rest, as the arm runs them: the speed held over each segment, changing at each
+    waypoint over half of each segment beside it -- from rest and to rest too, over half the first and last segment
+    (planner_timing's measure, which takes the whole of those two)."""
+    P, dt = np.asarray(P, float), np.asarray(dt, float)
+    V = np.diff(P, axis=0) / dt[:, None]
+    Vr = np.vstack([np.zeros(P.shape[1]), V, np.zeros(P.shape[1])])
+    A = np.diff(Vr, axis=0) / (np.concatenate([dt[:1], dt[:-1] + dt[1:], dt[-1:]]) / 2)[:, None]
+    return np.abs(V).max(0), np.abs(A).max(0)
+
+
+def optimal_timing(pos, vmax, amax: float) -> tuple[list[np.ndarray], list[float]] | None:
+    """The planner's path re-timed along its own waypoints as fast as every joint's speed (vmax, deg/s, one or per
+    joint) and speed change (amax, deg/s^2) allow at each point, from rest and back to rest (motion.free_space.retime):
+    (the same waypoints, repeats dropped; durations), or None where it fails numerically (the caller times it as
+    before). planner_timing stretches the planner's own timing evenly, so the whole move runs as slow as its single
+    worst point needs; here each stretch of the path runs as fast as it itself allows.
+
+    The phase plane of the path's parameter s (its waypoints' cumulative joint-space length, the curve's derivatives
+    from a cubic spline through them): x = sdot^2 at each waypoint, capped by the speeds and by the speed change the
+    path's bend needs at that x; a forward pass at the most acceleration, a backward pass at the most deceleration; each
+    segment's duration from the mean sdot at its ends. The arm runs the waypoints with the speed held over each segment
+    (the driver gets positions only), so the result is measured that way (timing_peaks): where a waypoint is over (a
+    sharp turn between close waypoints), x is capped lower round it and the passes run again; what is left over after
+    that, the whole timing stretched evenly by, at most retime.max_stretch (more: None). Each joint's acceleration
+    switches between its limits (as smooth_timing's trapezoid does): neither the engine nor the arm driver limits jerk."""
+    try:
+        if len(pos) < 3 or not np.all(np.isfinite(np.asarray(pos, float))):
+            return None
+        P = [np.asarray(pos[0], float)]
+        for q in pos[1:]:                                  # unwrapped, repeated waypoints dropped (a zero-length segment
+            d = joint_delta(P[-1], q)                      # has no duration)
+            if np.abs(d).max() > 1e-6:
+                P.append(P[-1] + d)
+        P = np.array(P)
+        n, nj = P.shape
+        if n < 3:
+            return None
+        vcap = np.broadcast_to(np.asarray(vmax, float), (nj,)).copy()
+        amax = float(amax)
+        if not (np.all(vcap > 0) and amax > 0):
+            return None
+        from scipy.interpolate import CubicSpline
+        D = np.diff(P, axis=0)
+        ds = np.linalg.norm(D, axis=1)
+        s = np.concatenate([[0.0], np.cumsum(ds)])
+        curve = CubicSpline(s, P, axis=0)                  # dq/ds, d2q/ds2 at each waypoint: from a smooth curve through
+        q1, q2 = curve(s, 1), curve(s, 2)                  # them (differences of unevenly spaced points: mostly noise)
+        eps = 1e-9
+        a1, still = np.abs(q1), np.abs(q1) < eps
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # joint j: qddot = q1 sddot + q2 x within +-amax  <=>  -c - d x <= sddot <= c - d x
+            c = np.where(still, np.inf, amax / np.where(still, 1.0, a1))
+            d = np.where(still, 0.0, np.sign(q1) * q2 / np.where(still, 1.0, a1))
+            x_speed = np.where(still, np.inf, (vcap / np.where(still, 1.0, a1)) ** 2).min(1)
+            x_still = np.where(still & (np.abs(q2) > eps), amax / np.abs(q2), np.inf).min(1)   # a joint not moving, bent
+            dd = d[:, :, None] - d[:, None, :]             # every pair's ranges overlapping: (d_j - d_k) x <= c_j + c_k
+            x_bend = np.where(dd > eps, (c[:, :, None] + c[:, None, :]) / np.where(dd > eps, dd, 1.0), np.inf).min((1, 2))
+        xcap = np.minimum(np.minimum(x_speed, x_still), np.minimum(x_bend, 1e12))
+        cl, dl = c.tolist(), d.tolist()
+        rest = 2.0 * np.sqrt(np.abs(D).max(1) / amax)       # (a segment stopped at both ends)
+
+        def passes(xcap):
+            x = [0.0] * n
+            for i in range(n - 1):                         # forward: the most acceleration
+                H = min(ci - di * x[i] for ci, di in zip(cl[i], dl[i]))
+                x[i + 1] = min(float(xcap[i + 1]), max(0.0, x[i] + 2.0 * ds[i] * H))
+            x[-1] = 0.0
+            for i in range(n - 1, 0, -1):                  # backward: the most deceleration
+                L = max(-ci - di * x[i] for ci, di in zip(cl[i], dl[i]))
+                x[i - 1] = min(x[i - 1], max(0.0, x[i] - 2.0 * ds[i - 1] * L))
+            return np.array(x)
+
+        for _ in range(40):
+            x = passes(xcap)
+            v = np.sqrt(x)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                dt = np.where(v[:-1] + v[1:] > eps, 2.0 * ds / (v[:-1] + v[1:]), rest)
+            if not (np.all(np.isfinite(dt)) and np.all(dt > 0)):
+                return None
+            V = D / dt[:, None]
+            Vr = np.vstack([np.zeros(nj), V, np.zeros(nj)])
+            mid = np.concatenate([dt[:1], dt[:-1] + dt[1:], dt[-1:]]) / 2
+            ra = (np.abs(np.diff(Vr, axis=0)) / mid[:, None]).max(1) / amax      # per waypoint (acceleration ~ x)
+            rv = (np.abs(V) / vcap).max(1)                                          # per segment (speed ~ sqrt(x))
+            if ra.max() <= 1.0 + 1e-3 and rv.max() <= 1.0 + 1e-3:
+                break
+            lower = xcap.copy()
+            for i in np.nonzero(ra > 1.0 + 1e-3)[0]:
+                for m in range(max(0, i - 1), min(n, i + 2)):
+                    lower[m] = min(lower[m], 0.98 * x[m] / ra[i])
+            for i in np.nonzero(rv > 1.0 + 1e-3)[0]:
+                for m in (i, i + 1):
+                    lower[m] = min(lower[m], 0.98 * x[m] / rv[i] ** 2)
+            xcap = lower
+        vp, ap = timing_peaks(P, dt)
+        k = max(1.0, float((vp / vcap).max()), math.sqrt(float(ap.max()) / amax))
+        if not math.isfinite(k) or k > float(M.free_space.retime.max_stretch):
+            log.info("    re-timing: the phase-plane timing x%.2f over the caps as the arm runs it", k)
+            return None
+        dt = dt * k * (1.0 + 1e-9)
+        vp, ap = timing_peaks(P, dt)
+        if np.any(vp > vcap * (1 + 1e-6)) or ap.max() > amax * (1 + 1e-6):
+            return None
+        return list(P), [float(t) for t in dt]
+    except Exception as e:  # noqa: BLE001  (any failure here: timed as before, never a move refused)
+        log.warning("    re-timing the planned path failed (%s: %s)", type(e).__name__, e)
+        return None
 
 
 class Held:
@@ -458,7 +573,7 @@ class Arm:
 
     def travel(self, goal: Sequence[float], label: str, dps: float | None = None, go: bool = True,
                max_reach_m: float | None = None, carrying: bool = False, level: bool = False, pose: bool = False,
-               short_way: bool = False, **kw) -> list[Joints]:
+               short_way: bool = False, pose_settle: bool = False, **kw) -> list[Joints]:
         """A collision-free path from the shared planner, from here to goal (go=False: plan only), with our world pushed
         to it first; thinned, checked as it will run against our tip floor, the utensil's tilt (tilt_limit) and, for
         the utensil (and, carrying, the piece), against our boxes -- re-planned when it fails any, or when the planner
@@ -467,8 +582,10 @@ class Arm:
         joints may sit inside its joint-limit margin), and not settled onto goal's joints; level: the same, its tilt
         held all the way (the planner's HOLD_LEVEL: something that must stay upright, a cup). short_way: only a path
         taking the tool round the arm's base the short way (some go round the far side, winding the wrist's cable): the
-        others planned again. The path run is kept (last_run) for retrace, and in last_travel past the settle onto
-        goal (a later travel replaces it)."""
+        others planned again. pose_settle: planned to goal's joints, but where the path ends off them (the planner's own
+        fall-back to goal's pose, another arm shape), settled onto goal's pose as pose does. PlanError: refused before
+        anything moved. The path is timed as motion.free_space.retime says (time_path). The path run is kept (last_run)
+        for retrace, and in last_travel past the settle onto goal (a later travel replaces it)."""
         from rammp_feeding.scene import push_world
         FS = M.free_space
         self.last_run = self.last_travel = None
@@ -491,7 +608,7 @@ class Arm:
                               if level or pose else self.robot.plan_joints(q, goal, float(FS.timeout_s)))
             except RuntimeError as e:
                 if "CONSTRAINT_VIOLATED" not in str(e):
-                    raise MoveError("%s: %s" % (label, e))
+                    raise PlanError("%s: %s" % (label, e))
                 why = str(e)
                 log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
                 continue
@@ -522,23 +639,48 @@ class Arm:
             best = (pos, times, path, lo, hi)
             break
         if best is None:
-            raise MoveError("%s: %s -- not moving" % (label, why))
+            raise PlanError("%s: %s -- not moving" % (label, why))
         pos, times, path, lo, hi = best
         log.info("    %-28s planned: %d waypoints, %s tip z %.3f .. %.3f%s", label, len(path),
                  self.held_name.replace("the ", ""), lo, hi, "" if go else "  (plan only)")
         if go:
-            vmax, amax = joint_cap(dps or float(FS.dps)), float(M.joint_accel_dps2)
-            timed, durations = (planner_timing(pos, times, vmax, amax)
-                                or smooth_timing(path, vmax, amax, float(M.trajectory_sample_s)))
+            timed, durations = self.time_path(pos, times, path, label, dps, carrying)
             self.run(timed, label, durations=durations,
                      torque_limit=kw.pop("torque_limit", float(cfg.guards.torque_step_nm.free_space)), **kw)
             self.last_run = self.last_travel = ([[float(v) for v in p] for p in timed], [float(d) for d in durations],
                                                 kw.get("tilt_cap"), carrying)
             if level or pose:                         # (a plan to the pose ends there, maybe in other joints: kept)
                 self.settle_pose(goal, label, kw.get("tilt_cap"))
+            elif pose_settle and max_step(self.q(), goal) > float(M.settle_max_deg):
+                log.info("    %-28s ended %.0f deg from its joints: onto its pose", label, max_step(self.q(), goal))
+                self.settle_pose(goal, label, kw.get("tilt_cap"))
             else:
                 self.settle(goal, label)
         return path
+
+    def time_path(self, pos, times, path, label: str, dps: float | None = None,
+                  carrying: bool = False) -> tuple[list, list[float]]:
+        """A planned path's timing: (points, durations). motion.free_space.retime.use off: the planner's own timing
+        stretched evenly under the caps (planner_timing), or without usable times smooth_timing through the thinned
+        path. On: its waypoints re-timed under the caps at each point (optimal_timing) -- carrying, under the retime's
+        carrying caps where lower -- and timed as off where that fails (logged, recorded: retime_fallback)."""
+        FS = M.free_space
+        vmax, amax = joint_cap(dps or float(FS.dps)), float(M.joint_accel_dps2)
+        RT = FS.get("retime", None) or {}
+        if RT.get("use", False):
+            cv, ca = vmax, amax
+            if carrying:
+                cv, ca = min(cv, float(RT.carrying_dps)), min(ca, float(RT.carrying_accel_dps2))
+            got = optimal_timing(pos, cv, ca)
+            if got is not None:
+                before = planner_timing(pos, times, vmax, amax)
+                log.info("    %-28s re-timed: %.1f s (the planner's timing stretched: %s)%s", label, sum(got[1]),
+                         "%.1f s" % sum(before[1]) if before else "none", " carrying" if carrying else "")
+                return got
+            log.warning("    %-28s re-timing failed: timed as before", label)
+            record.event("retime_fallback", label=label)
+        return (planner_timing(pos, times, vmax, amax)
+                or smooth_timing(path, vmax, amax, float(M.trajectory_sample_s)))
 
     def settle(self, goal: Sequence[float], label: str) -> None:
         """After a planned path to goal's joints: a short joint move onto them where it ended within settle_max_deg;

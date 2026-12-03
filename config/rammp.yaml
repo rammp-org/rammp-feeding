@@ -119,6 +119,19 @@ motion:
                                 # site's table edge and the camera's error (its padded box off the arm's own links)
     max_joint_travel_deg: 200.0 # a planned path turning any joint further than this in all (its turns summed): planned
                                 # again -- a sweep round the workspace for a goal nearby
+    retime:                     # every planned path's timing (arm.optimal_timing). Off (today): cuRobo's own timing (it
+      use: false                # plans at 25 rad/s^2) stretched evenly until its single worst point is under dps and
+                                # joint_accel_dps2 (planner_timing). On: the same waypoints re-timed so each stretch of the
+                                # path runs as fast as dps and joint_accel_dps2 allow there, from rest to rest (18 logged
+                                # Snorlax paths: 123.6 s as run, 74.1 s re-timed); a numerical failure times it as before,
+                                # logged (retime_fallback). Untried on the robot
+      carrying_dps: 45.0        # ... and a move carrying (the piece on the fork: the swing, the retract's return; the
+      carrying_accel_dps2: 30.0 # cup) under these instead where lower: a re-timed path holds its acceleration at the cap
+                                # through each speed-up and slow-down, where the stretched timing touches it once -- what
+                                # may throw the food off. At these the fork tip's peak acceleration stayed at or under
+                                # what each of the 18 logged paths reached as run (88.7 s in all). Off: unused
+      max_stretch: 1.5          # the phase-plane timing, measured as the arm runs it, stretched evenly by at most this
+                                # to bring it under the caps; more is a numerical failure (timed as before)
 
   jog:                          # rammp move / up / down / turn / point-down / joint: one small move by hand
     mps: 0.01                   # the tool's line (move, up, down)
@@ -270,6 +283,14 @@ perception:
 delivery:
   swing_max_tilt_deg: 105.0     # carrying the piece, the utensil's tines at most this far off straight down (90: level):
                                 # tipped up to 15 deg above level the pierced piece slides toward the gripper, not off
+  swing_to_joints:              # the swing planned to the delivery look's captured joints, not to its tool pose. Off
+    use: false                  # (today): to the pose, the arm's shape the planner's IK pick each bite, then a straight
+                                # settle onto the pose at motion.settle_mps (up to settle_max_m: ~3 s). On: to the
+                                # joints where every limited joint is margin_deg clear of its limit (cuRobo refuses a
+                                # joint goal within its joint_limit_margin_rad, 0.1 rad = 5.7 deg) -- the same camera
+                                # view, ending exactly there; the planner refusing it, or the joints too near a limit:
+                                # to the pose as before, logged (swing_goal). Untried on the robot
+    margin_deg: 8.0
   second_look_m: [0.0, -0.050, 0.0]   # no face or no usable mouth from the delivery look: this much further (base frame;
                                 # -Y: to the user's right), straight, and look again
   look_mps: 0.044

@@ -3,6 +3,7 @@ food_detect_start, perceive, acquire (OVER, plunge, then the scoop and the lift 
 record), deliver (swing, present, bite, retract), home.
 
     python3 tests/test_bite.py [--user-offset dx,dy,dz] [--piece dx,dy] [--expect 8] [--planner curobo] [--fakes] [--force]
+                               [--motion]
         (--planner curobo: CUROBO_CONFIG=<a robot's curobo/planner.yaml>)
         --fakes: the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py, as a robot run with
         fakes.* set), not the fake robot's rendered depth, SAM3 boxes and face
@@ -10,6 +11,8 @@ record), deliver (swing, present, bite, retract), home.
         pushed before each planned move
         --force: every force switch on (force.*, delivery.guard_*, bite_source ee_state, sensitive_contact, hold),
         /ee_state the fork's weight and the observer's noise at rest, and a 3 N bite felt through it
+        --motion: both motion switches on (motion.free_space.retime.use, delivery.swing_to_joints.use): every planned
+        move re-timed (asserted under the caps, the carrying caps when carrying), the swing to the look's joints
 
 What it checks: every stage's refusals and the geometry (reachability, joint limits, continuity, our tip floor, the
 plunge's stop above the bowl's own floor, where the tip ends at the mouth). What it cannot: contact, real food,
@@ -53,6 +56,12 @@ def main() -> int:
         FORCED.append(setting(ALL))                  # (for the run: kept, or it is undone as it is dropped)
         FORCED[0].__enter__()
         robot.wrench_fn = lambda r: FORK_N + observer_noise()
+    motion = "--motion" in sys.argv
+    if motion:
+        from unit_motion import MOTION, watch_timing, setting as motion_setting
+        FORCED.append(motion_setting(MOTION))
+        FORCED[-1].__enter__()
+        watch_timing(robot)
     if "--fakes" in sys.argv:                        # the module's stand-ins where the fake robot's piece and user are
         cfg["fakes"].update(food={"pieces_m": [list(sc.piece_xy)]}, mouth={"at_m": list(sc.mouth)}, open_after_s=0.0)
         fakes.refill()
@@ -126,9 +135,9 @@ def main() -> int:
     rc = deliver(robot, arm, face, record.stage("deliver"), start_at="retract")
     assert rc == 0
     home(robot, arm)
-    print("THE BITE GOES THROUGH (%d moves, %.1f s; OVER %.1f mm off the piece; the tip %.0f mm short of the mouth%s%s)"
+    print("THE BITE GOES THROUGH (%d moves, %.1f s; OVER %.1f mm off the piece; the tip %.0f mm short of the mouth%s%s%s)"
           % (len(robot.moves), time.time() - t0, 1000 * off, 1000 * gap, "; fakes" if "--fakes" in sys.argv else "",
-             "; every force switch on" if forced else ""))
+             "; every force switch on" if forced else "", "; both motion switches on" if motion else ""))
     return 0
 
 

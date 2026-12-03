@@ -61,6 +61,16 @@ None has been tried on a robot yet.
 | `force.stand.use` | `false` | Into the fork's block and onto its seat: force along the way in near the depth = bottomed out or seated; across it, or high = a miss, stopped and reported |
 | `force.plunge.use` | `false` | The plunge stops on force up the fork: `above_food_n` (3 N) above the food, `in_food_n` (10 N) in it; near the planned end that is the floor and the scoop goes on from there |
 
+## Motion switches
+
+Two speed-ups of the planned (cuRobo) moves, each behind its own setting in `config/rammp.yaml`. Both are off by
+default, and with both off every planned move is planned and timed as before. Neither has been tried on a robot yet.
+
+| Setting | Default | On |
+| --- | --- | --- |
+| `motion.free_space.retime.use` | `false` | Every planned path keeps its waypoints but is re-timed so each stretch runs as fast as `motion.free_space.dps` (61 deg/s) and `motion.joint_accel_dps2` (45 deg/s^2) allow there, from rest to rest (`arm.optimal_timing`), instead of cuRobo's timing stretched evenly until its single worst point fits. A move carrying the piece or the cup (the swing, the retract's return) runs under `carrying_dps` (45 deg/s) and `carrying_accel_dps2` (30 deg/s^2) instead. A numerical failure times the path as before, logged (`retime_fallback` in the run record) |
+| `delivery.swing_to_joints.use` | `false` | The swing is planned to the delivery look's captured joints, not its tool pose: no arm shape picked per bite by the planner's IK, and no straight settle onto the pose at `motion.settle_mps`. Only where every limited joint is `margin_deg` (8 deg) clear of its limit (cuRobo refuses a joint goal within 0.1 rad); too near, or no path to the joints that passes the engine's checks: to the pose as before, logged (`swing_goal`). The camera ends where the captured look has it (its pose is the tool's) |
+
 ## Orchestrator interface
 
 Served under `/feeding/`, types from `rammp_orchestrator_interfaces`: `activate`, `execute_action`, `control`,

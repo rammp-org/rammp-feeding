@@ -3,13 +3,14 @@ against tests/fake_robot.py (the level test site: its stand beside the bowl): ra
 food_detect_start, perceive, acquire, the presentation, retract, home: tests/test_bite.py's), the stand nudged,
 rammp put-fork (the stand found again by its strip).
 
-    python3 tests/test_fork.py [--fakes] [--top] [--force]
+    python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion]
         --fakes: the stand, the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py), where the fake
         robot has them
         --top: a holder the fork leaves straight up (utensil.pick.holder top): put back where it was picked from, the
         stand not nudged
         --force: every force switch on, /ee_state the observer's noise at rest (and the fork's weight once held): the
         guards stop nothing on the way
+        --motion: both motion switches on (tests/test_bite.py's --motion)
 
 What it checks: the order of the gripper's commands and where the fingers are at each, the moves' refusals and
 geometry, the fork's state across the three. What it cannot: the opening's fit, contact (the block is rendered).
@@ -48,6 +49,12 @@ def main() -> int:
         FORCED.append(setting(ALL))                  # (for the run: kept, or it is undone as it is dropped)
         FORCED[0].__enter__()
         robot.wrench_fn = lambda r: FORK_N * fork.holding() + observer_noise()
+    motion = "--motion" in sys.argv
+    if motion:
+        from unit_motion import MOTION, watch_timing, setting as motion_setting
+        FORCED.append(motion_setting(MOTION))
+        FORCED[-1].__enter__()
+        watch_timing(robot)
     fork.save_state(dict(holding=False))
     faked, top = "--fakes" in sys.argv, "--top" in sys.argv
     if top:
@@ -101,9 +108,10 @@ def main() -> int:
     assert not fork.holding() and "hole" not in fork.state()
     assert any(o["name"] == "fork_stand" for o in scene.world()["obstacles"]), "the stand not kept in the world"
     assert g_at(arm, scene.captured("home")), "the put-back did not end home"
-    print("THE FORK GOES THROUGH (picked up at %s, %d moves; a bite, %d moves; hung back, %d moves; %.1f s%s%s%s)"
+    print("THE FORK GOES THROUGH (picked up at %s, %d moves; a bite, %d moves; hung back, %d moves; %.1f s%s%s%s%s)"
           % (out["opening_m"], picked, fed, len(robot.moves) - picked - fed, time.time() - t0,
-             "; fakes" if faked else "", "; a top holder" if top else "", "; every force switch on" if forced else ""))
+             "; fakes" if faked else "", "; a top holder" if top else "", "; every force switch on" if forced else "",
+             "; both motion switches on" if motion else ""))
     return 0
 
 

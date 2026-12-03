@@ -180,7 +180,7 @@ class FakeRobot:
         self.inject["now"] = self.inject.pop(len(self.moves), None)
         self.moves.append("impedance" if impedance else "position")
         self.goals.append(dict(impedance=impedance, replace=replace, path_tolerance_rad=path_tolerance_rad,
-                               positions=np.asarray(positions_rad, float)))
+                               positions=np.asarray(positions_rad, float), times=np.asarray(times_s, float)))
         self.traj = FakeTrajectory(self, positions_rad, times_s)
         return self.traj
 
