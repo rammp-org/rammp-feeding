@@ -244,8 +244,11 @@ class Evals(unittest.TestCase):
         bite = sorted(tmp.glob("rammp_test_*/runs/*_test"))[-1]
         fork = sorted(tmp.glob("rammp_test_*/runs/*_test_fork"))[-1]
         w = ["margin_min_deg=3"]          # (the offline level site's hold reaches 4.9 deg: its geometry, not the kit's)
-        t, c, ok = self.ev(bite, "retime", withs=w)
+        # (the fake arm runs a path in a few hundredths of a second, sampled sparsely under load: its tracking is not
+        # judged here; test_tracking is the arithmetic)
+        t, c, ok = self.ev(bite, "retime", withs=w + ["retime.track_max_deg=90"])
         self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
+        self.assertTrue(any("re-timed from" in str(x.value) for x in c.values()))
         self.assertIn("carrying", c["swing to the user"].value)
         t, c, ok = self.ev(bite, "force", withs=w, expect="clear")
         self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
@@ -268,6 +271,23 @@ class Evals(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("FOUND", out)
         shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tracking(self):
+        """A sent path, and the arm following it 0.12 s late with a 0.8 deg wobble on J4 (J7 across +-180)."""
+        ct = np.linspace(0, 4, 81)
+        cq = np.zeros((81, 7))
+        cq[:, 3] = 40 * np.sin(ct)
+        cq[:, 6] = 170 + 30 * ct / 4
+        tt = np.arange(0, 4.2, 0.02)
+        q = np.stack([np.interp(tt - 0.12, ct, cq[:, j]) for j in range(7)], axis=1)
+        q[:, 3] += 0.8 * np.sin(9 * tt)
+        q[:, 6] = (q[:, 6] + 180) % 360 - 180
+        e, lag = kit_eval.tracking(dict(t=tt, q=q, cmd_t=ct, cmd_q=cq), 0.25)
+        self.assertAlmostEqual(lag, 0.12, delta=0.02)
+        self.assertLess(e, 1.0)
+        self.assertGreater(e, 0.6)
+        e, lag = kit_eval.tracking(dict(t=tt, q=q, cmd_t=ct, cmd_q=cq), 0.0)     # no shift allowed: the lag shows
+        self.assertGreater(e, 3.0)
 
     @staticmethod
     def _rim(run: Path) -> float:

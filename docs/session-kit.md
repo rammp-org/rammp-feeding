@@ -95,6 +95,10 @@ While development code is on, it announces itself on every start, in four places
 - a `dev` entry in each run's `session.json`;
 - `rammp kit status`.
 
+Drinking imports this package, so the overlay reaches it too once restarted: `RAMMP_NODES="feeding drinking"
+rammp-dev restart`. Drinking's own code overlays the same way, from `<state>/dev/rammp_drinking/` (copy a
+rammp-drinking checkout's `rammp_drinking/` there). `rammp-dev off` moves both aside.
+
 To bypass it for a single command, set `RAMMP_NO_DEV=1`. **Run `rammp-dev off` before the demo.**
 
 ## Run folders back to the Mac
