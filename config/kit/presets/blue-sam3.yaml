@@ -1,0 +1,7 @@
+title: "the blue finder first, SAM3 where it refuses (feeding #7)"
+why: |
+  rammp find-fork.
+test: find-fork
+set:
+  record.enabled: true
+  utensil.pick.finder: "blue_sam3"

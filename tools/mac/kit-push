@@ -1,0 +1,34 @@
+#!/bin/bash
+# kit-push -- this checkout's rammp_feeding/ and config/ onto the robot as development code, and the feeding node
+# restarted on it (docs/session-kit.md). Off again: `kit-push --off` (or `rammp-dev off` at the robot).
+# Config: ${RAMMP_KIT_CONF:-$HOME/.config/rammp-kit.conf} (ROBOT, ROBOT_PORT, ROBOT_CONFIG, SSH_OPTS; as kit-pull).
+# Runs under macOS /bin/bash 3.2. Needs `rammp-dev` installed on the robot (tools/host/rammp-dev).
+set -eu
+CONF=${RAMMP_KIT_CONF:-$HOME/.config/rammp-kit.conf}
+[ -f "$CONF" ] || { echo "kit-push: no config at $CONF (see tools/mac/rammp-kit.conf.example)" >&2; exit 2; }
+ROBOT=; ROBOT_PORT=22; ROBOT_CONFIG=/srv/rammp_feeding/config; SSH_OPTS=
+# shellcheck disable=SC1090
+. "$CONF"
+[ -n "$ROBOT" ] || { echo "kit-push: ROBOT is not set in $CONF" >&2; exit 2; }
+RSH="ssh -p $ROBOT_PORT -o ConnectTimeout=10 $SSH_OPTS"
+REMOTE_DEV=${REMOTE_DEV_CMD:-rammp-dev}
+if [ "${1:-}" = "--off" ]; then
+  # shellcheck disable=SC2086
+  $RSH "$ROBOT" "RAMMP_STATE=$ROBOT_CONFIG $REMOTE_DEV off"
+  exit
+fi
+SRC=$(cd "$(dirname "$0")/../.." && pwd)
+[ -f "$SRC/rammp_feeding/config.py" ] || { echo "kit-push: $SRC is not a rammp-feeding checkout" >&2; exit 2; }
+t0=$(date +%s)
+# shellcheck disable=SC2086
+$RSH "$ROBOT" "mkdir -p $ROBOT_CONFIG/dev"
+rsync -a --delete --exclude __pycache__ -e "$RSH" "$SRC/rammp_feeding/" "$ROBOT:$ROBOT_CONFIG/dev/rammp_feeding/"
+rsync -a --delete -e "$RSH" "$SRC/config/" "$ROBOT:$ROBOT_CONFIG/dev/config/"
+sha=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo "?")
+dirty=$([ -n "$(git -C "$SRC" status --porcelain -- rammp_feeding config 2>/dev/null)" ] && echo " +local edits" || true)
+branch=$(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
+printf '{"source": "%s:%s", "branch": "%s", "commit": "%s%s", "by": "%s", "at": "%s"}\n' "$(hostname -s)" "$SRC" \
+  "$branch" "$sha" "$dirty" "$(whoami)" "$(date '+%F %T')" | $RSH "$ROBOT" "cat > $ROBOT_CONFIG/dev/DEV_INFO.json"
+# shellcheck disable=SC2086
+$RSH "$ROBOT" "RAMMP_STATE=$ROBOT_CONFIG $REMOTE_DEV on"
+echo "kit-push: $branch $sha$dirty on $ROBOT in $(( $(date +%s) - t0 )) s"

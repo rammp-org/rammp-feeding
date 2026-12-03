@@ -1,0 +1,7 @@
+title: "force guard on the approach to the mouth: stop at 4 N, back off 30 mm (feeding #5)"
+why: |
+  Against a compliant fixture at the mouth pose, no one in the chair: rammp deliver --start-at swing --stop-after present.
+test: force
+set:
+  record.enabled: true
+  delivery.guard_approach: true

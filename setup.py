@@ -11,7 +11,10 @@ setup(
         ("share/rammp_feeding", ["package.xml"]),
         ("share/rammp_feeding/launch", glob("launch/*.py")),
         ("share/rammp_feeding/config", glob("config/*.yaml")),
-    ] + [("share/rammp_feeding/config/" + d, glob("config/%s/*.yaml" % d)) for d in ("bowl", "camera", "food", "utensil", "machines")],
+    ] + [("share/rammp_feeding/config/" + d, glob("config/%s/*.yaml" % d))
+         for d in ("bowl", "camera", "food", "utensil", "machines", "kit", "kit/presets")]
+      + [("share/rammp_feeding/urdf", glob("tests/arm_*.urdf")),    # (the arm models: rammp kit calc, rammp certify)
+         ("share/rammp_feeding/tools", ["tools/host/rammp-dev"])],   # (the host's helper: docs/session-kit.md)
     install_requires=["setuptools"],
     entry_points={"console_scripts": ["rammp = rammp_feeding.cli:main", "feeding_node = rammp_feeding.engine:main"]},
 )

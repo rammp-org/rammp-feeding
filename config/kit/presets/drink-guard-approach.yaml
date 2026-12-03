@@ -1,0 +1,7 @@
+title: "force guard on the cup's approach to the mouth (drinking #4, feeding's guard)"
+why: |
+  Against a compliant fixture at drink_deliver, no one in the chair.
+test: drink
+set:
+  record.enabled: true
+  drinking.delivery.guard_approach: true

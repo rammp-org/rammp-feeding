@@ -2,5 +2,6 @@
 export default {
   index: 'Introduction',
   porting: 'Deployment checklist',
-  interface: 'Interface reference'
+  interface: 'Interface reference',
+  'session-kit': 'Session kit'
 }

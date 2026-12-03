@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# rammp-dev -- run changed feeding code on the robot without publishing an image (docs/session-kit.md).
+# Install on the robot's host next to the `rammp` wrapper: sudo install -m 755 tools/host/rammp-dev /usr/local/bin/
+#
+#   rammp-dev on [SRC]   SRC (a rammp-feeding checkout on this host) -> <state>/dev/, or, with no SRC and nothing there
+#                        yet, the running image's own code (to edit in place); then the feeding node restarted. The
+#                        rammp command picks it up at its next start, with no restart.
+#   rammp-dev off        <state>/dev moved aside (<state>/dev.off/<time>), the node restarted: the published image again
+#   rammp-dev status     what is in <state>/dev, and whether the running node says DEVELOPMENT CODE
+#   rammp-dev restart    the node restarted (after editing <state>/dev/rammp_feeding/*.py in place)
+#
+# How: rammp_feeding/__init__.py puts <state_dir>/dev/rammp_feeding first on the package's path when it exists; the
+# state folder is the host's /srv/rammp_feeding/config, mounted at /config in the node, the rammp command and drinking.
+# Every start then says so (stderr, the node's log, `rammp check`: FAIL code, each run's session.json).
+# Env: RAMMP_STATE (default /srv/rammp_feeding/config), RAMMP_NODES (default "feeding"; "feeding drinking" restarts
+# both -- drinking imports rammp_feeding too), RAMMP_IMAGE (default: the running sheppy-feeding's, else :latest),
+# RAMMP_CONTAINER_PREFIX (default sheppy-: sheppy's own container names; tests/test_dev_overlay.sh uses kit-sheppy-).
+set -euo pipefail
+STATE=${RAMMP_STATE:-/srv/rammp_feeding/config}
+DEV=$STATE/dev
+NODES=${RAMMP_NODES:-feeding}
+SITE=/module_ws/install/rammp_feeding/lib/python3.10/site-packages/rammp_feeding
+SHARE=/module_ws/install/rammp_feeding/share/rammp_feeding/config
+PFX=${RAMMP_CONTAINER_PREFIX:-sheppy-}
+now() { python3 -c 'import time; print("%.2f" % time.time())' 2>/dev/null || date +%s; }
+logs() { docker logs --since "$(docker inspect -f '{{.State.StartedAt}}' "$1")" "$1" 2>&1; }   # (this start's only)
+owner() { stat -c %u:%g "$1" 2>/dev/null || stat -f %u:%g "$1"; }
+
+image() {
+  [ -n "${RAMMP_IMAGE:-}" ] && { echo "$RAMMP_IMAGE"; return; }
+  docker inspect -f '{{.Config.Image}}' "${PFX}feeding" 2>/dev/null || echo ghcr.io/rammp-org/rammp-feeding:latest
+}
+
+restart() {
+  for n in $NODES; do
+    if ! docker inspect "$PFX$n" >/dev/null 2>&1; then
+      echo "  $n: not running under sheppy (the rammp command picks the change up at its next start)"
+    elif command -v sheppy >/dev/null 2>&1; then
+      t0=$(now); sheppy restart "$n" >/dev/null
+      for _ in $(seq 1 60); do logs "$PFX$n" | grep -q "state /config" && break; sleep 0.5; done
+      printf "  %s restarted in %s s: " "$n" "$(awk -v a="$t0" -v b="$(now)" 'BEGIN{printf "%.1f", b-a}')"
+      [ -f "$DEV/rammp_feeding/config.py" ] && for _ in 1 2 3 4 5 6; do logs "$PFX$n" | grep -q "DEVELOPMENT CODE" && break; sleep 0.5; done   # (stderr may lag)
+      logs "$PFX$n" | grep -q "DEVELOPMENT CODE" && echo "DEVELOPMENT CODE" || echo "the published image"
+    else
+      echo "  $n: no sheppy on the PATH -- restart it from the sheppy TUI"
+    fi
+  done
+}
+
+info() {
+  local src=$1 sha="" dirty=""
+  if [ -d "$src/.git" ] || git -C "$src" rev-parse >/dev/null 2>&1; then
+    sha=$(git -C "$src" rev-parse --short HEAD 2>/dev/null || true)
+    [ -n "$(git -C "$src" status --porcelain -- rammp_feeding config 2>/dev/null)" ] && dirty=" +local edits"
+  fi
+  printf '{"source": "%s:%s", "commit": "%s%s", "by": "%s", "at": "%s"}\n' "$(hostname)" "$src" "$sha" "$dirty" \
+    "$(whoami)" "$(date '+%F %T')" > "$DEV/DEV_INFO.json"
+}
+
+case "${1:-status}" in
+  on)
+    src=${2:-}
+    mkdir -p "$DEV"
+    if [ -n "$src" ]; then
+      [ -f "$src/rammp_feeding/config.py" ] || { echo "rammp-dev: $src is not a rammp-feeding checkout"; exit 2; }
+      rsync -a --delete --exclude __pycache__ "$src/rammp_feeding/" "$DEV/rammp_feeding/"
+      rsync -a --delete "$src/config/" "$DEV/config/"
+      info "$src"
+    elif [ ! -f "$DEV/rammp_feeding/config.py" ]; then
+      img=$(image)
+      docker run --rm --user "$(owner "$STATE")" -e RAMMP_NO_DEV=1 -v "$STATE:/config" "$img" \
+        sh -c "cp -r $SITE /config/dev/ && cp -r $SHARE /config/dev/config && rm -rf /config/dev/rammp_feeding/__pycache__"
+      printf '{"source": "the image %s", "commit": "as published", "by": "%s", "at": "%s"}\n' "$img" "$(whoami)" \
+        "$(date '+%F %T')" > "$DEV/DEV_INFO.json"
+      echo "  $DEV/rammp_feeding: the image's own code, to edit in place (then: rammp-dev restart)"
+    else
+      echo "  $DEV/rammp_feeding already there ($(cat "$DEV/DEV_INFO.json" 2>/dev/null))"
+    fi
+    restart ;;
+  off)
+    if [ -d "$DEV" ]; then
+      mkdir -p "$STATE/dev.off"
+      mv "$DEV" "$STATE/dev.off/$(date +%Y%m%d_%H%M%S)"
+      echo "  development code moved to $STATE/dev.off/"
+    else
+      echo "  no development code in $STATE"
+    fi
+    restart ;;
+  restart) restart ;;
+  status)
+    if [ -f "$DEV/rammp_feeding/config.py" ]; then
+      echo "  ON: $DEV ($(cat "$DEV/DEV_INFO.json" 2>/dev/null || echo no DEV_INFO.json))"
+    else
+      echo "  off: no $DEV/rammp_feeding (the published image)"
+    fi
+    for n in $NODES; do
+      docker inspect "$PFX$n" >/dev/null 2>&1 || continue
+      logs "$PFX$n" | grep -q "DEVELOPMENT CODE" && echo "  $n is running DEVELOPMENT CODE" \
+        || echo "  $n is running the published image"
+    done ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
+esac

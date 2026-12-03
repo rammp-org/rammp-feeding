@@ -1,0 +1,7 @@
+title: "force guard on the way back from the mouth: waits while the fork is held (feeding #5)"
+why: |
+  Hold the fork (or the gauge on it) as it backs off: over 5 N it stops and waits up to 5 s.
+test: force
+set:
+  record.enabled: true
+  delivery.guard_back_off: true

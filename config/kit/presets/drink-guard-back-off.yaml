@@ -1,0 +1,7 @@
+title: "the cup's way back waits while it is held (drinking #4)"
+why: |
+  Hold the cup as it backs off.
+test: drink
+set:
+  record.enabled: true
+  drinking.delivery.guard_back_off: true

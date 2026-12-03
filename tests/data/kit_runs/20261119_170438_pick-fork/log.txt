@@ -1,0 +1,16 @@
+17:04:39.314   [look] Looking for the fork
+17:04:41.183     to fork_look                 planned: 72 waypoints, gripper tip z 0.413 .. 0.577
+17:04:47.750 {"label": "to fork_look", "planned_s": 6.54, "seconds": 6.55, "outcome": "done", "t": 1795107887.75, "kind": "move"}
+17:04:47.750     to fork_look                 done in 6.6 s
+17:04:47.751   [find] Finding the fork's holder
+17:04:49.330   the opening at (0.554 -0.263 0.373), 30.7 x 58.0 mm, 36 mm deep, its long side 83 deg round from x; the rim 576 points, SAM3 0.92 (black rectangular opening)
+17:05:00.154   [grasp] Picking up the fork
+17:05:00.476     over the fork                planned: 76 waypoints, gripper tip z 0.413 .. 0.589
+17:05:06.529 {"label": "over the fork", "planned_s": 6.03, "seconds": 6.04, "outcome": "done", "t": 1795107906.529, "kind": "move"}
+17:05:06.529     over the fork                done in 6.0 s
+17:05:06.530     the opening's centre (0.5544 -0.2634 0.3727); the finger ends at (0.5545 -0.2634 0.4124), 0.0 mm off it across, going in 25 mm under the rim
+17:05:06.531   {'stopped_after': 'above', 'opening_m': [0.5544, -0.2634, 0.3727], 'finger_ends_m': [0.5545, -0.2634, 0.4124]}
+17:05:06.531   now                joints   85.97    8.32  152.19  -41.47  -23.47 -113.01  128.73
+17:05:06.531                      tool (0.5545 -0.2634 0.4415), tip (0.5545 -0.2634 0.4124), utensil 0.0 deg off vertical
+17:05:06.532 {"name": "now", "joints": [85.96942138671875, 8.320106506347656, 152.1866912841797, -41.468994140625, -23.474884033203097, -113.00527954101564, 128.73257446289062], "tool": [0.5544599053623342, -0.26341290588361216, 0.4415269441151388], "t": 1795107906.532, "kind": "at"}
+17:05:06.575 {"command": "pick-fork", "rc": 0, "t": 1795107906.575, "kind": "done"}

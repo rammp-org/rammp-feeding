@@ -1,0 +1,7 @@
+title: "the swing planned to the delivery look's captured joints, not its pose (feeding #6)"
+why: |
+  rammp deliver --stop-after swing: watch the swing_goal event; the arm ends on deliver.json's joints.
+test: swing
+set:
+  record.enabled: true
+  delivery.swing_to_joints.use: true

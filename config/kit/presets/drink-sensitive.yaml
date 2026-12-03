@@ -1,0 +1,7 @@
+title: "SENSITIVE contact thresholds round the cup's approach and sip (drinking #4)"
+why: |
+  Only stops the arm under contact_detection: enforce.
+test: drink
+set:
+  record.enabled: true
+  drinking.delivery.sensitive_contact: true

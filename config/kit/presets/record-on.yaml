@@ -1,0 +1,6 @@
+title: "the run record on for rammp commands (every evaluator reads it)"
+why: |
+  record.enabled true: each rammp command writes its run folder under /runs (events, telemetry, images). Under sheppy the
+  node's own `record` parameter wins (set it in the sheppy TUI for an orchestrated run).
+set:
+  record.enabled: true

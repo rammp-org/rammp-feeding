@@ -7,7 +7,8 @@
 
 Layers, later wins: config/rammp.yaml < RAMMP_DEFAULTS="a.yaml,b.yaml" (a module built on this one: its own defaults for
 these settings, in order) < the selected profiles (config/<kind>/<name>.yaml) < the machine's own file
-(<state_dir>/local.yaml: /config/local.yaml in the container) < the wrist camera's measured mount and the utensil's
+(<state_dir>/local.yaml: /config/local.yaml in the container) < the session kit's layer (<state_dir>/kit.yaml: what
+`rammp kit preset` set this session, docs/session-kit.md; no file, no layer) < the wrist camera's measured mount and the utensil's
 pixels (<state_dir>/wrist_mount.json: rammp calibrate-wrist) < RAMMP_SET="a.b=1,c=[1, 2]" (one run, the tests; the
 node's ROS parameters arrive this way, rammp_feeding/engine.py). A `profiles.<kind>` override selects that profile.
 Units are in the key names (_m, _mps, _dps, _nm, _n, _s, _px).
@@ -50,6 +51,7 @@ def read_json(p: Path) -> dict:
 
 
 UNREADABLE: list[str] = []      # the state files the latest load() ignored as unreadable, "path: reason"
+KIT_FILE = "kit.yaml"           # the session kit's layer (rammp_feeding/kit.py), in state_dir beside local.yaml
 
 
 class Cfg(dict):
@@ -132,6 +134,15 @@ def load() -> Cfg:
         except (yaml.YAMLError, ValueError, UnicodeDecodeError) as e:
             UNREADABLE.append("%s: %s" % (local_path, str(e).replace("\n", " ")))
             local = {}
+    kit_path = state / KIT_FILE         # the session kit's layer over local.yaml (rammp kit preset; absent: none)
+    if not os.environ.get("RAMMP_NO_LOCAL") and kit_path.exists():
+        try:
+            kit = yaml.safe_load(kit_path.read_text()) or {}
+            if not isinstance(kit, dict):
+                raise ValueError("not a mapping of settings")
+            _merge(local, kit)
+        except (yaml.YAMLError, ValueError, UnicodeDecodeError) as e:
+            UNREADABLE.append("%s: %s" % (kit_path, str(e).replace("\n", " ")))
     sets = overrides(os.environ.get("RAMMP_SET", ""))
     _merge(c["profiles"], local.get("profiles") or {})
     for k, v in sets:                   # a profile selected for this run loads in place of the machine's
@@ -247,7 +258,7 @@ def calibration(name: str) -> dict:
     return read_json(p)
 
 
-STATE_FILES = ("local.yaml", *(n + ".json" for n in CAPTURES), "wrist_mount.json", "scene_extrinsic.json")
+STATE_FILES = ("local.yaml", KIT_FILE, *(n + ".json" for n in CAPTURES), "wrist_mount.json", "scene_extrinsic.json")
 
 
 def state_report() -> list[tuple[int, str]]:
@@ -259,8 +270,47 @@ def state_report() -> list[tuple[int, str]]:
                                                                     files)
     if unmeasured():
         line += "; not yet measured: " + ", ".join(unmeasured())
-    return [(logging.INFO, line)] + [(logging.WARNING, "ignored, as if missing: %s; the actions answer not_set_up "
-                                      "until it is fixed" % u) for u in UNREADABLE]
+    out = [(logging.INFO, line)] + [(logging.WARNING, "ignored, as if missing: %s; the actions answer not_set_up "
+                                     "until it is fixed" % u) for u in UNREADABLE]
+    kit = kit_layer()
+    if kit:
+        out.append((logging.WARNING, "the session kit's layer %s sets %d value(s) over local.yaml: %s (rammp kit status; "
+                    "rammp kit clear removes it)" % (d / KIT_FILE, len(kit), ", ".join(sorted(kit)))))
+    dev = dev_code()
+    if dev:
+        out.append((logging.WARNING, "DEVELOPMENT CODE: %s -- not the published image (rammp-dev off)" % dev))
+    return out
+
+
+def flat(d: dict, prefix: str = "") -> dict:
+    """A nested mapping as {dotted key: value} (its leaves; an empty mapping is a leaf)."""
+    out = {}
+    for k, v in d.items():
+        key = prefix + str(k)
+        if isinstance(v, dict) and v:
+            out.update(flat(v, key + "."))
+        else:
+            out[key] = v
+    return out
+
+
+def kit_layer() -> dict:
+    """The session kit's layer as {dotted key: value} ({} with none, or unreadable)."""
+    p = Path(cfg.deployment.state_dir) / KIT_FILE
+    try:
+        d = yaml.safe_load(p.read_text()) if p.exists() else None
+    except (OSError, yaml.YAMLError, UnicodeDecodeError):
+        return {}
+    return flat(d) if isinstance(d, dict) else {}
+
+
+def dev_code() -> str:
+    """The development overlay in use (rammp_feeding/__init__.py), described; "" when the installed code runs."""
+    import rammp_feeding
+    d = getattr(rammp_feeding, "DEV", None)
+    if not d:
+        return ""
+    return "%s (%s)" % (d["dir"], ", ".join("%s %s" % (k, v) for k, v in sorted(d.items()) if k != "dir") or "no DEV_INFO.json")
 
 
 def dump() -> str:

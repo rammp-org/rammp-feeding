@@ -1,0 +1,9 @@
+title: "re-timing on with cup-gentle carrying caps 30 deg/s / 15 deg/s2 (drinking #5: lower for a full cup)"
+why: |
+  Empty cup, then water: watch the surface on the way to drink_deliver. Applies to feeding's carrying moves too.
+test: retime
+set:
+  record.enabled: true
+  motion.free_space.retime.use: true
+  motion.free_space.retime.carrying_dps: 30.0
+  motion.free_space.retime.carrying_accel_dps2: 15.0

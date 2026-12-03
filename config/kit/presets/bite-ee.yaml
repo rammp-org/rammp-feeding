@@ -1,0 +1,7 @@
+title: "the bite felt on /ee_state (2 N) instead of the joint torques (feeding #5)"
+why: |
+  rammp deliver --start-at bite --stop-after bite; tap the fork with the gauge.
+test: force
+set:
+  record.enabled: true
+  delivery.bite_source: "ee_state"

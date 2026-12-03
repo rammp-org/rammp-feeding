@@ -1,0 +1,7 @@
+title: "the blue fjork finder in place of SAM3 for the opening (feeding #7)"
+why: |
+  rammp find-fork, then compare opening.json with SAM3's (rammp kit eval find-fork --compare).
+test: find-fork
+set:
+  record.enabled: true
+  utensil.pick.finder: "blue"

@@ -1,0 +1,17 @@
+title: "the designed poses for the t18 layout, as the captured poses (session sheet ORDER 1-7)"
+why: |
+  out/poses18.json (every pose passed the repo certifiers' checks), written as state_dir/<name>.json so the planned
+  moves go to them (rammp home, find-fork's to fork_look, detect's overlook, the swing). Check each on the robot, then
+  `rammp capture NAME` where it is: the capture replaces the design. Revert restores the old poses.
+test: poses
+set:
+  record.enabled: true
+poses:
+  home: [26.956, -84.875, 173.279, -98.344, -0.168, -49.415, 95.114]
+  fork_look: [0.096, -55.113, 176.641, -97.521, -1.745, -77.546, 86.567]
+  fork_back_look: [-0.099, -60.483, 176.463, -103.301, -1.898, -77.129, 86.325]
+  overlook: [3.272, -43.786, -159.351, -97.248, 0.087, -76.531, 113.464]
+  deliver: [114.547, -26.641, 165.493, -85.523, 45.326, -85.595, 29.664]
+  drink_gaze: [22.57, -52.041, 138.94, -80.725, -0.099, -70.946, 75.039]
+  drink_hold: [92.559, -73.863, 154.582, -93.649, 4.791, -70.699, 33.982]
+  drink_deliver: [141.313, -25.461, 137.309, -85.564, 36.679, -83.736, 21.69]

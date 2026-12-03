@@ -1,0 +1,7 @@
+title: "the cup set down on force: landed at 2.5 N within 15 mm, a miss stops (drinking #4)"
+why: |
+  Empty cup first, then a full one: rammp-drink put-down-drink. Needs drinking's image with the kit's feeding pin.
+test: drink
+set:
+  record.enabled: true
+  drinking.set_down.use: true

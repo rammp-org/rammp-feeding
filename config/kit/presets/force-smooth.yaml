@@ -1,0 +1,7 @@
+title: "force guards judge the mean of 3 readings (kit contingency: /ee_state noisy in motion)"
+why: |
+  force.smooth_samples 3 (60 ms at 50 Hz) with trip_samples 2: fewer false trips on observer noise, ~40 ms later.
+test: force
+set:
+  record.enabled: true
+  force.smooth_samples: 3

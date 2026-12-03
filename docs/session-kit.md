@@ -1,0 +1,108 @@
+# Session kit
+
+Commands for a robot session: switch settings, judge each test, turn measurements into settings, and run changed code
+without publishing an image. None of them moves the arm. Every `rammp kit` command runs through the host's `rammp`
+wrapper (porting.md), so it reads and writes the same state folder (`/srv/rammp_feeding/config`) as the node.
+
+## Before the session (once)
+
+- `docker pull ghcr.io/rammp-org/rammp-feeding:latest`, then restart feeding in sheppy. The kit ships in the image.
+- Install the development-code helper on the host, from the image:
+  `docker run --rm ghcr.io/rammp-org/rammp-feeding:latest cat /module_ws/install/rammp_feeding/share/rammp_feeding/tools/rammp-dev | sudo tee /usr/local/bin/rammp-dev >/dev/null && sudo chmod 755 /usr/local/bin/rammp-dev`
+- On the Mac: `cp tools/mac/rammp-kit.conf.example ~/.config/rammp-kit.conf`, then set `ROBOT=` to the robot's
+  address. The address lives only in that file.
+- `rammp kit apply record-on`. Evaluators read the run record. For the node's own runs, also set its `record`
+  parameter to true in the sheppy TUI: the parameter wins over every file.
+
+## Settings: presets
+
+```
+rammp kit list                      every preset, one line each
+rammp kit show retime               what it sets, and what that changes from now
+rammp kit apply retime              shows the diff, keeps a backup, writes state/kit.yaml
+rammp kit apply site-t18 --with E=0.53   presets with a {value} ask for it, or take --with
+rammp kit apply --set delivery.approach_n=3.5   one value, the same way
+rammp kit revert                    undo the last apply; --all undoes every one
+rammp kit apply all-new-off         every new switch back to its default (the known-good fallback)
+rammp kit status                    what the layer sets, which presets are in force, development code on or off
+rammp kit doctor                    typos, wrong types, missing poses, RAMMP_SET shadows
+rammp kit clear                     remove the layer: local.yaml alone again (revertible)
+```
+
+The kit writes only `kit.yaml`, which sits over `local.yaml`. Your annotated `local.yaml` is never rewritten. A typo
+or a wrong type is refused before anything is written. The node reads the layer when it starts, so run
+`sheppy restart feeding` after an apply. `rammp` commands read it at their next run. `rammp check` shows a WARN row
+whenever a layer is present.
+
+## Judging a test: evaluators
+
+```
+rammp kit eval                      the latest run, the test picked from its command
+rammp kit eval pick-fork            the latest pick-fork run
+rammp kit eval force --expect trip --gauge 5.1   force tests take the gauge reading (it is asked if not given)
+rammp kit eval find-fork --with find_fork.rim_z_m=0.30   override one criterion for this run
+```
+
+Each prints PASS or FAIL with the deciding numbers, plus every move's planned time, actual time and joint margin.
+Results are kept in the run folder as `kit_eval.json`. The criteria are in `config/kit/criteria.yaml`.
+
+| test | passes when |
+|---|---|
+| every test | command rc 0, no stop or refusal, each move done and at most 0.3 s over plan, least joint margin at least 10 deg, no re-timing fallback |
+| find-fork | opening found, rim at z 0.296 ± 0.010 m, within 50 mm of the tape mark; blue: depth and size heights agree within 8 mm; `--compare`: blue and SAM3 within 3 mm and 5 deg |
+| pick-fork | J6 at the lift's top at or below -110 deg; with quick-way-in, find to grasp at most 3 s |
+| put-fork | the way back ends within 1 deg of fork_look; seated; back-look: the empty holder's lip above image row 340 |
+| retime | every re-timed path within 2 deg of the sent path at a lag of at most 0.25 s; asks whether the food stayed on |
+| swing | ends within 1 deg of deliver.json's joints |
+| force | zero at most 3 N; no contact expected: peak under 0.7 of the limit; contact expected: tripped, with the gauge at most 2 N over the limit |
+| hold | stiffness 0.03 to 0.7 N/mm, offset at most 8 deg |
+| bite, overlook, drink, poses | the general checks plus that test's own events |
+
+## Measurements into settings: calculators
+
+Each prints the change it proposes and applies it only when you confirm (`--yes` skips the question). Every change
+can be undone with `rammp kit revert`.
+
+```
+rammp kit calc look-offset --seen 2 -3      fingertips seen 2 mm +x, 3 mm -y of the opening (ruler) -> look_offset_m
+rammp kit calc look-offset --moved 2 -3     or what `rammp move` took to centre them
+rammp kit calc touch-off                    the latest `rammp state` runs, fingertips touched on the table: at the
+                                            mark, at x 750 mm, and once tilted -> table height, mount tilt, and the
+                                            tool-frame verdict (0.134 m with puck vs 0.120 m without)
+rammp kit calc force-threshold --key delivery.approach_n --gauge 6   the no-contact peaks and the gauge -> the threshold with margin
+rammp kit calc carry-caps --slip slid       food slid (or fell) on carrying moves -> lower carrying caps
+rammp kit replay                            the blue finder again on the last run's saved frame (no robot)
+```
+
+## Changed code without an image publish
+
+From the Mac: `tools/mac/kit-push` copies this checkout to `<state>/dev/` on the robot and restarts feeding.
+`tools/mac/kit-push --off` returns to the image.
+
+At the robot, the same steps by hand:
+
+```
+rammp-dev on              the image's own code copied to /srv/rammp_feeding/config/dev, to edit in place
+rammp-dev on ~/rammp-feeding   or from a checkout on the robot
+rammp-dev restart         after an edit (about 1.5 s to the node running it)
+rammp-dev status
+rammp-dev off             the folder moved to dev.off/, the node restarted on the published image
+```
+
+While development code is on, it announces itself on every start, in four places:
+- `!!! rammp_feeding: DEVELOPMENT CODE` in the node's log and on every `rammp` command;
+- a FAIL "code" row in `rammp check`;
+- a `dev` entry in each run's `session.json`;
+- `rammp kit status`.
+
+To bypass it for a single command, set `RAMMP_NO_DEV=1`. **Run `rammp-dev off` before the demo.**
+
+## Run folders back to the Mac
+
+```
+tools/mac/kit-pull                  the latest run
+tools/mac/kit-pull 3                the latest 3      (also: --today, --since 1400, run names, --no-depth)
+```
+
+These copy into `~/code-stuff/rammp-demo-evidence/<date>-robot-session/runs/`, with a snapshot of the site's config
+files. Nothing on the robot is deleted.
