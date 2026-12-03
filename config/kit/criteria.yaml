@@ -1,0 +1,44 @@
+# rammp kit eval's numbers (rammp_feeding/kit_eval.py): what each planned test passes on. Override one for a run with
+# `rammp kit eval TEST --with find_fork.rim_z_m=0.30`, or for the site under `kit.criteria` in local.yaml / kit.yaml.
+# Sources: the session sheet (scratch-layout-design/session_sheet_t18.txt) and the PR bodies (feeding #4-#7, drinking #4-#5).
+
+joint_limits_deg: {2: 128.34, 4: 147.25, 6: 119.75}   # the Gen3's limited joints (arm_flatbot.urdf, the gen_1_5 model)
+margin_min_deg: 10.0          # sheet: no logged joint margin under 10 deg, on any move of any test
+move_overrun_s: 0.3           # a move's run time at most this over its planned time (feeding #6: the 18 logged paths ran
+                              # within 0.3 s of plan)
+
+find_fork:                    # sheet ORDER 2 (rammp find-fork from fork_look)
+  rim_z_m: 0.296              # the opening's rim height, base frame ...
+  rim_z_tol_m: 0.010
+  mark_xy_m: [0.600, 0.040]   # ... its centre within mark_tol_m of the stand's tape mark
+  mark_tol_m: 0.050
+  min_confidence: 0.0         # the blue finder's confidence at least this (its own min_confidence is the refusal)
+  height_agree_mm: 8.0        # blue: the rim's height by depth and by size agree within this (blue.height_tol_mm)
+  compare_mm: 3.0             # --compare: blue and SAM3's opening centres within this (feeding #7: blue's side error
+  compare_deg: 5.0            # under 1 mm; the walls leave about +-1 mm) and their long sides within this
+
+pick_fork:                    # sheet ORDER 3, feeding #4 A
+  j6_lift_max_deg: -110.0     # at the lift's top J6 no further than this (designed -103.8)
+  find_to_grasp_max_s: 3.0    # with quick_way_in: [find] to [grasp] under this (Nov: 10.8-12 s with the full search)
+
+put_fork:                     # feeding #4 B, sheet ORDER 4
+  end_within_deg: 1.0         # the replayed way back ends within this of fork_look (every joint)
+  rim_rows_max: 340           # back_look: the empty holder's whole lip above this image row (the held block below it)
+
+retime:                       # feeding #6
+  track_max_deg: 2.0          # every joint within this of the sent path, after the best time shift ...
+  lag_max_s: 0.25             # ... of at most this (the driver starting the goal)
+
+swing:                        # feeding #6
+  end_within_deg: 1.0         # the swing to the joints ends within this of deliver.json's (the sent path's end)
+
+force:                        # feeding #5, drinking #4 (with --expect trip / clear, and the gauge's reading)
+  clear_headroom: 0.7         # no contact expected: the peak stays under this fraction of the guard's limit
+  gauge_over_limit_n: 2.0     # contact expected: the gauge's reading at the stop at most this over the limit
+  bias_max_n: 3.0             # the zero (what the observer reads at rest, the fork or cup in hand) at most this
+
+hold:                         # feeding #5 (the computed range at the fork's tip: 0.04-0.64 N/mm, SOFT to MEDIUM)
+  stiffness_n_per_mm: [0.03, 0.7]
+  offset_max_deg: 8.0
+
+step_budget_s: {}             # optional: {step or move label: seconds} the timing table also judges (e.g. find: 3.0)

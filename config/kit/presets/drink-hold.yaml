@@ -1,0 +1,7 @@
+title: "the sip held compliant (drinking #4) -- NOT advised with a cup: a full one offsets the spring 4.3 deg"
+why: |
+  Empty cup only, if at all: any error in the cup's weight sags the rim 10-20 mm per N toward the chin.
+test: drink
+set:
+  record.enabled: true
+  drinking.delivery.hold.use: true

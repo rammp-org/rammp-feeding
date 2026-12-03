@@ -1,0 +1,7 @@
+title: "first-fit IK search for the way into the opening (feeding #4 A)"
+why: |
+  rammp pick-fork --stop-after hover; watch `the way in: the first fit, seed N` and the time from [find] to [grasp].
+test: pick-fork
+set:
+  record.enabled: true
+  utensil.pick.quick_way_in: true

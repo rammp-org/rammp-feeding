@@ -1,0 +1,17 @@
+{
+ "started": "2026-11-19 16:40:25",
+ "what": "find-fork",
+ "argv": [
+  "/module_ws/install/rammp_feeding/lib/rammp_feeding/rammp",
+  "find-fork"
+ ],
+ "host": "snorlax",
+ "commit": "",
+ "profiles": {
+  "camera": "oak_d_pro",
+  "scene_camera": "oak_d_pro_w",
+  "utensil": "fork",
+  "bowl": "front",
+  "food": "cubes"
+ }
+}

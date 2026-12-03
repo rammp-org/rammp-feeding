@@ -1,0 +1,11 @@
+23:44:13.721   the bowl where it is laid (no scene camera): (0.639, -0.223) (+-0.03 m), rim radius 0.045 m, table z 0.095, top z 0.175
+23:44:13.722 {"bowl_xy": [0.639, -0.223], "table_z": 0.095, "bowl_top_z": 0.175, "rim_radius_m": 0.045, "t": 1794959053.722, "extrinsic": "the site (no scene camera)", "source": "site", "record": "/runs/20261117_234411_feed", "kind": "located"}
+23:44:13.722   the bowl at (0.639, -0.223), table z 0.095 (the first look, 2026-11-17 23:44)
+23:44:16.586     to look at the bowl          planned: 33 waypoints, utensil tip z 0.240 .. 0.384
+23:44:19.878 {"label": "to look at the bowl", "planned_s": 3.27, "seconds": 3.28, "outcome": "done", "t": 1794959059.878, "kind": "move"}
+23:44:19.878     to look at the bowl          done in 3.3 s
+23:44:22.266 {"label": "settle to look at the bowl", "planned_s": 21.08, "seconds": 2.03, "outcome": "the utensil 25 deg off vertical (limit 25)", "t": 1794959062.266, "kind": "move"}
+23:44:22.266 
+  STOPPED: settle to look at the bowl STOPPED: the utensil 25 deg off vertical (limit 25)
+23:44:22.266 {"command": "feed", "reason": "settle to look at the bowl STOPPED: the utensil 25 deg off vertical (limit 25)", "t": 1794959062.267, "kind": "stopped"}
+23:44:22.302 {"command": "feed", "rc": 1, "t": 1794959062.302, "kind": "done"}

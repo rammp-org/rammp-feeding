@@ -1,0 +1,11 @@
+title: "re-timing on with lower caps everywhere (kit contingency: the arm tracking the faster paths poorly)"
+why: |
+  motion.free_space.retime.dps / accel_dps2 cap the re-timed paths only (40 deg/s, 30 deg/s2); carrying 35 / 20.
+test: retime
+set:
+  record.enabled: true
+  motion.free_space.retime.use: true
+  motion.free_space.retime.dps: 40.0
+  motion.free_space.retime.accel_dps2: 30.0
+  motion.free_space.retime.carrying_dps: 35.0
+  motion.free_space.retime.carrying_accel_dps2: 20.0

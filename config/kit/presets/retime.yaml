@@ -1,0 +1,7 @@
+title: "planned paths re-timed to the engine's caps, carrying moves at 45 deg/s / 30 deg/s2 (feeding #6)"
+why: |
+  First a swing with the fork empty, then with a piece on it. Watch re-timed lines, retime_fallback, tracking.
+test: retime
+set:
+  record.enabled: true
+  motion.free_space.retime.use: true

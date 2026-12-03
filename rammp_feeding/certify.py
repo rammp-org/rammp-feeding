@@ -816,9 +816,26 @@ def _print_report(rep: dict) -> None:
     print("RESULT: %s" % ("ALL CERTIFIED" if rep["all_ok"] else "INCOMPLETE"))
 
 
+def default_urdf() -> Path:
+    """The packaged arm model (gen_1_5 / flatbot: the 30 deg mount, the 0.134 m tool frame): the source tree's, or the
+    installed share's (setup.py: share/rammp_feeding/urdf)."""
+    from rammp_feeding.config import ROOT
+    for p in (ROOT / "tests" / "arm_flatbot.urdf", ROOT / "urdf" / "arm_flatbot.urdf"):
+        if p.exists():
+            return p
+    try:                                            # (development code over the image: ROOT is <state>/dev)
+        from ament_index_python.packages import get_package_share_directory
+        p = Path(get_package_share_directory("rammp_feeding")) / "urdf" / "arm_flatbot.urdf"
+        if p.exists():
+            return p
+    except Exception:  # noqa: BLE001
+        pass
+    raise FileNotFoundError("no packaged arm model (arm_flatbot.urdf) -- give --urdf")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Certify safe poses & full task chains for flatbot or dojo.")
-    ap.add_argument("--urdf", type=Path, required=True, help="Robot URDF (e.g. tests/arm_flatbot.urdf)")
+    ap.add_argument("--urdf", type=Path, default=None, help="Robot URDF (default: the packaged arm_flatbot.urdf)")
     ap.add_argument("--curobo-dir", type=Path, default=None, help="Robot cuRobo config dir (robot.yaml + layer_*.yaml)")
     ap.add_argument("--site", default="flatbot", choices=("flatbot", "dojo"), help="Preset site geometry")
     ap.add_argument("--table-z", type=float, default=None)
@@ -826,6 +843,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--holder-at", type=float, nargs=3, default=None)
     ap.add_argument("--mouth", type=float, nargs=3, default=None)
     ap.add_argument("--glass-to-tip", type=float, default=None)
+    ap.add_argument("--lift", type=float, default=None, help="the fork's lift off its stand (m; default: the configured "
+                    "utensil.pick.lift_m)")
     ap.add_argument("--out-dir", type=Path, default=None, help="Write certified home/overlook/deliver/fork_look.json here")
     ap.add_argument("--report-json", type=Path, default=None, help="Write full JSON certification report here")
     ap.add_argument("--sweep", action="store_true", help="Sweep bowl placement envelope over the table")
@@ -852,6 +871,13 @@ def main(argv: list[str] | None = None) -> int:
         spec.mouth = tuple(args.mouth)
     if args.glass_to_tip is not None:
         spec.glass_to_tip_m = args.glass_to_tip
+    if args.lift is not None:                       # the lift the pick runs: the site's utensil.pick.lift_m (not the
+        spec.holder_lift_m = args.lift              # dataclass's 0.07, the old holder's)
+    else:
+        from rammp_feeding.config import cfg
+        spec.holder_lift_m = float(cfg.get("utensil.pick.lift_m", spec.holder_lift_m))
+    if args.urdf is None:
+        args.urdf = default_urdf()
 
     rep = certify_site(args.urdf, spec, args.curobo_dir, sweep=args.sweep)
     _print_report(rep)

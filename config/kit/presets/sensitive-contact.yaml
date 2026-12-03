@@ -1,0 +1,7 @@
+title: "the driver's SENSITIVE contact thresholds round the approach, bite and hold (feeding #5)"
+why: |
+  Only stops the arm where the driver runs contact_detection: enforce. A trip latches until /clear_faults.
+test: force
+set:
+  record.enabled: true
+  delivery.sensitive_contact: true

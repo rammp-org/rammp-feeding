@@ -1,0 +1,7 @@
+# Copy to ~/.config/rammp-kit.conf
+ROBOT=alex@<robot-tailscale-ip>
+#ROBOT_PORT=22
+#ROBOT_RUNS=/srv/rammp_feeding/runs
+#ROBOT_CONFIG=/srv/rammp_feeding/config
+#EVIDENCE=$HOME/code-stuff/rammp-demo-evidence
+#SSH_OPTS=

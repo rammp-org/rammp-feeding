@@ -1,0 +1,7 @@
+title: "the plunge stops on force up the fork (feeding #5)"
+why: |
+  rammp acquire. above_food_n 3 N, in_food_n 10 N, floor_within_m 10 mm.
+test: force
+set:
+  record.enabled: true
+  force.plunge.use: true

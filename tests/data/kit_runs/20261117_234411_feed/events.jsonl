@@ -1,0 +1,5 @@
+{"bowl_xy": [0.639, -0.223], "table_z": 0.095, "bowl_top_z": 0.175, "rim_radius_m": 0.045, "t": 1794959053.722, "extrinsic": "the site (no scene camera)", "source": "site", "record": "/runs/20261117_234411_feed", "kind": "located"}
+{"label": "to look at the bowl", "planned_s": 3.27, "seconds": 3.28, "outcome": "done", "t": 1794959059.878, "kind": "move"}
+{"label": "settle to look at the bowl", "planned_s": 21.08, "seconds": 2.03, "outcome": "the utensil 25 deg off vertical (limit 25)", "t": 1794959062.266, "kind": "move"}
+{"command": "feed", "reason": "settle to look at the bowl STOPPED: the utensil 25 deg off vertical (limit 25)", "t": 1794959062.267, "kind": "stopped"}
+{"command": "feed", "rc": 1, "t": 1794959062.302, "kind": "done"}

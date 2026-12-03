@@ -1,0 +1,19 @@
+title: "site values for the 0.18 m table and the Fjork top holder (session sheet t18)"
+why: |
+  From scratch-layout-design/session_sheet_t18.txt, BEFORE MOVING step 1. E is the table's near edge measured along x
+  from O's plumb point (the sheet expects about 0.51-0.53 m). The far edge stays past the arm's reach (1.0 m); the
+  table's y edges stay as local.yaml has them. Poses: rammp kit apply poses-t18.
+test: touch-off
+ask:
+  E: "E, the table's near edge along x from O's plumb point (m, tape)"
+set:
+  record.enabled: true
+  workspace.table_height_m: 0.18
+  workspace.table_extent_m.x: ["{E}", 1.0]
+  utensil.glass_to_tip_m: 0.205
+  utensil.pick.use: true
+  utensil.pick.holder: top
+  utensil.pick.lift_m: 0.12
+  utensil.pick.insert_m: 0.034
+  workspace.overlook_camera_height_m: 0.347
+  workspace.bowl_centre_m: [0.60, -0.15]

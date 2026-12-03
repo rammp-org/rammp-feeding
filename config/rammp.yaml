@@ -130,6 +130,8 @@ motion:
                                 # through each speed-up and slow-down, where the stretched timing touches it once -- what
                                 # may throw the food off. At these the fork tip's peak acceleration stayed at or under
                                 # what each of the 18 logged paths reached as run (88.7 s in all). Off: unused
+      dps: null                 # (session kit) the re-timed paths' own cruise and acceleration caps, under dps and
+      accel_dps2: null          # joint_accel_dps2 above: null (today) uses those. Retime on only
       max_stretch: 1.5          # the phase-plane timing, measured as the arm runs it, stretched evenly by at most this
                                 # to bring it under the caps; more is a numerical failure (timed as before)
 
@@ -166,6 +168,8 @@ force:                          # the arm driver's own estimate of the force on 
                                 # the observer at rest: 0.1-0.2 N on a bench)
   trip_samples: 2               # a guard trips on this many readings in a row over its limit (40 ms at 50 Hz; the
                                 # observer itself lags 25 ms)
+  smooth_samples: 1             # (session kit) a guard judges the mean of this many readings (1, today: each alone);
+                                # the trace saved stays raw. 3: less observer noise, about 40 ms later
   stand:                        # the fingers into the fork's block (pick) and the fork onto its seat (put-back), straight
     use: false                  # down at insert_mps (10 mm/s): along the way in = bottomed out / seated (within
     along_n: 3.0                # utensil.pick.seat_tol_m of the depth; higher: on the block's top, a miss); across it

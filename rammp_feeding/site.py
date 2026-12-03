@@ -144,6 +144,37 @@ def show() -> int:
     return 0
 
 
+def certify_now(a) -> int:
+    """rammp site set --certify: the offline certifier on the site's values as they now load (rammp_feeding/certify.py):
+    the table, the bowl, the fork's ruler reading, the holder's above / insert / lift, the delivery's stop."""
+    from rammp_feeding.certify import SiteSpec, _print_report, certify_site, default_urdf
+    missing = [k for k in ("workspace.table_height_m", "workspace.bowl_centre_m", "utensil.glass_to_tip_m")
+               if cfg.get(k, None) is None]
+    if missing:
+        print("certify: not set yet: %s (rammp site set --table-z / --bowl / --fork-tip)" % ", ".join(missing))
+        return 1
+    d = SiteSpec()
+    spec = SiteSpec(
+        user_side=str(cfg.get("workspace.user_side", None) or d.user_side),
+        table_z=float(cfg.workspace.table_height_m),
+        bowl_xy=tuple(float(v) for v in cfg.workspace.bowl_centre_m),
+        glass_to_tip_m=float(cfg.utensil.glass_to_tip_m),
+        glass_to_fingertips_m=float(cfg.get("utensil.pick.glass_to_fingertips_m", None) or d.glass_to_fingertips_m),
+        holder_at=tuple(float(v) for v in a.fork_at) if a.fork_at else d.holder_at,
+        holder_above_m=float(cfg.get("utensil.pick.above_m", d.holder_above_m)),
+        holder_insert_m=float(cfg.get("utensil.pick.insert_m", d.holder_insert_m)),
+        holder_lift_m=float(cfg.get("utensil.pick.lift_m", d.holder_lift_m)),
+        delivery_stop_m=float(cfg.get("delivery.stop_m", d.delivery_stop_m)),
+    )
+    urdf = a.urdf or default_urdf()
+    print("certify: %s, table z %.3f, bowl %s, fork %.3f m, holder at %s lift %.0f mm%s" % (
+        urdf, spec.table_z, list(spec.bowl_xy), spec.glass_to_tip_m, list(spec.holder_at), 1000 * spec.holder_lift_m,
+        "" if a.fork_at else " (--fork-at X Y Z: the holder's rim; the default is flatbot's)"))
+    rep = certify_site(urdf, spec, a.curobo_dir)
+    _print_report(rep)
+    return 0 if rep["all_ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="rammp site", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -232,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
         updates.append((k.strip(), yaml.safe_load(v)))
 
     if not updates:
+        if a.certify:                                  # (the site's values as they are)
+            return certify_now(a)
         print("Nothing to update (pass at least one option, or use `rammp site show`).")
         return 0
 
@@ -246,25 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {k} = {v!r}")
 
     if a.certify:
-        from rammp_feeding.certify import SiteSpec, WorldCollider, _print_report, certify_site
-        from rammp_feeding.kinematics import Chain
-        urdf_path = a.urdf or (Path(__file__).resolve().parent.parent / "tests" / "arm_flatbot.urdf")
-        kin = Chain(urdf_path.read_text())
-        wc = WorldCollider.from_curobo_dir(kin, a.curobo_dir)
-        spec = SiteSpec(
-            user_side=str(cfg.get("workspace.user_side", "-y") or "-y"),
-            table_z=float(cfg.get("workspace.table_height_m", 0.229)),
-            bowl_xy=tuple(float(v) for v in (cfg.get("workspace.bowl_centre_m", [0.50, -0.10]) or [0.50, -0.10])),
-            glass_to_tip_m=float(cfg.get("utensil.glass_to_tip_m", 0.368)),
-            holder_at=tuple(float(v) for v in a.fork_at) if a.fork_at else SiteSpec().holder_at,
-            holder_above_m=float(cfg.get("utensil.pick.above_m", 0.04)),
-            holder_insert_m=float(cfg.get("utensil.pick.insert_m", 0.0265)),
-            holder_lift_m=float(cfg.get("utensil.pick.lift_m", 0.07)),
-            delivery_stop_m=float(cfg.get("delivery.stop_m", 0.08)),
-        )
-        rep = certify_site(kin, wc, spec)
-        _print_report(rep)
-        return 0 if rep["all_ok"] else 1
+        return certify_now(a)
     return 0
 
 

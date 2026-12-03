@@ -1,0 +1,5 @@
+16:40:28.046   the opening at (0.497 -0.228 0.382), 31.0 x 58.0 mm, 36 mm deep, its long side 74 deg round from x; the rim 2187 points, SAM3 0.93 (black rectangular opening)
+16:40:38.586     over    tool (0.497 -0.228 0.451)  joints 10 deg from their limits
+16:40:38.599     in      tool (0.497 -0.228 0.386)  joints 23 deg from their limits
+16:40:38.606     lifted  tool (0.497 -0.228 0.456)  joints 9 deg from their limits
+16:40:38.640 {"command": "find-fork", "rc": 0, "t": 1795106438.64, "kind": "done"}

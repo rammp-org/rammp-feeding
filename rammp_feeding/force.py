@@ -104,6 +104,7 @@ class ForceGuard:
         self.hit: dict | None = None
         self.trace: list[list[float]] = []
         self._last, self._over = None, 0
+        self._recent: list[np.ndarray] = []           # force.smooth_samples' window (1, the default: each reading alone)
 
     def start(self) -> "ForceGuard":
         self.base = zero(self.robot, self.label)
@@ -131,9 +132,13 @@ class ForceGuard:
         if ts == self._last:                          # (one reading counts once, however often it is polled)
             return None
         self._last = ts
+        self.trace.append([ts - self.t0, *f])
+        n = int(cfg.force.get("smooth_samples", 1) or 1)
+        if n > 1:                                     # the mean of the last n readings judged (noise in motion)
+            self._recent = (self._recent + [f])[-n:]
+            f = np.mean(self._recent, axis=0)
         back, across = self.parts(f)
         mag = float(np.linalg.norm(f))
-        self.trace.append([ts - self.t0, *f])
         kind = ("across" if self.across_n is not None and across is not None and across > self.across_n else
                 "along" if self.along_n is not None and back is not None and back > self.along_n else
                 "contact" if self.limit_n is not None and mag > self.limit_n else None)
@@ -152,7 +157,10 @@ class ForceGuard:
     def save(self) -> None:
         if self.trace:
             record.save_arrays("force_" + "".join(c if c.isalnum() else "_" for c in self.label)[:40],
-                               trace=np.array(self.trace, float))
+                               trace=np.array(self.trace, float), base=np.asarray(self.base, float),
+                               limits=np.array([np.nan if v is None else float(v) for v in
+                                                (self.limit_n, self.along_n, self.across_n)]),
+                               axis=np.zeros(3) if self.axis is None else self.axis)   # (rammp kit eval force)
 
 
 def both(*checks):

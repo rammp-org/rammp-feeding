@@ -1,0 +1,7 @@
+title: "the compliant hold at the mouth while the user takes the bite (feeding #5)"
+why: |
+  No one in the chair: push the fork with the gauge at the mouth pose. Ends past 40 mm; refused past 8 deg offset.
+test: hold
+set:
+  record.enabled: true
+  delivery.hold.use: true

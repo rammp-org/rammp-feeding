@@ -1,0 +1,7 @@
+title: "fingers into the block and fork onto its seat stop on /ee_state force (feeding #5)"
+why: |
+  rammp pick-fork --start-at in --stop-after hold, then a put-back. along_n / across_n 3 N; bottomed_within_m 8 mm.
+test: force
+set:
+  record.enabled: true
+  force.stand.use: true

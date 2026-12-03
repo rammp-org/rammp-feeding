@@ -1,0 +1,123 @@
+#!/bin/bash
+# kit-pull: copy robot run folders back to this Mac. Never deletes anything.
+# Runs under macOS /bin/bash 3.2.
+set -u
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  kit-pull [options]                 latest run folder
+  kit-pull [options] N               latest N run folders
+  kit-pull [options] --since HHMM    today's run folders at or after HH:MM
+  kit-pull [options] --today         all of today's run folders
+  kit-pull [options] NAME [NAME...]  exact run folder names
+
+Options:
+  --no-depth    skip *.npy depth files (faster)
+  --dest DIR    destination root (default: $EVIDENCE)
+  -h, --help    this help
+
+Config: ${RAMMP_KIT_CONF:-$HOME/.config/rammp-kit.conf}  (ROBOT required;
+  ROBOT_PORT, ROBOT_RUNS, ROBOT_CONFIG, EVIDENCE, SSH_OPTS optional)
+Output: one line per folder pulled, destination path as the last line.
+USAGE
+}
+
+die() { echo "kit-pull: $*" >&2; exit "${2:-1}"; }
+
+MODE=latest; COUNT=1; SINCE=; NAMES=(); NODEPTH=0; DEST_OVERRIDE=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --no-depth) NODEPTH=1 ;;
+    --dest) [ $# -ge 2 ] || die "--dest needs a directory" 2; DEST_OVERRIDE=$2; shift ;;
+    --today) MODE=today ;;
+    --since)
+      [ $# -ge 2 ] || die "--since needs HHMM" 2
+      SINCE=${2//:/}; shift
+      case "$SINCE" in
+        [0-9][0-9][0-9][0-9]) ;;
+        *) die "--since expects HHMM, got '$2'" 2 ;;
+      esac
+      [ "${SINCE:0:2}" -le 23 ] && [ "${SINCE:2:2}" -le 59 ] || die "--since: not a valid time '$2'" 2
+      MODE=since ;;
+    -*) usage >&2; die "unknown option $1" 2 ;;
+    *)
+      case "$1" in
+        *[!0-9]*) MODE=names; NAMES+=("$1") ;;
+        *) if [ "$MODE" = names ]; then NAMES+=("$1"); else MODE=count; COUNT=$1; fi ;;
+      esac ;;
+  esac
+  shift
+done
+if [ "$MODE" = count ] && [ "$COUNT" -lt 1 ]; then die "N must be at least 1" 2; fi
+
+CONF=${RAMMP_KIT_CONF:-$HOME/.config/rammp-kit.conf}
+if [ ! -f "$CONF" ]; then
+  cat >&2 <<MSG
+kit-pull: no config at $CONF
+Create it with the robot's ssh target, for example:
+  mkdir -p "\$(dirname "$CONF")"
+  echo 'ROBOT=alex@<robot-tailscale-ip>' > "$CONF"
+(see rammp-kit.conf.example next to this script for all keys)
+MSG
+  exit 2
+fi
+ROBOT=; ROBOT_PORT=22; ROBOT_RUNS=/srv/rammp_feeding/runs; ROBOT_CONFIG=/srv/rammp_feeding/config
+EVIDENCE=$HOME/code-stuff/rammp-demo-evidence; SSH_OPTS=
+# shellcheck disable=SC1090
+. "$CONF"
+[ -n "$ROBOT" ] || { echo "kit-pull: ROBOT is not set in $CONF (e.g. ROBOT=alex@<robot-tailscale-ip>)" >&2; exit 2; }
+[ -n "$DEST_OVERRIDE" ] && EVIDENCE=$DEST_OVERRIDE
+
+TODAY=$(date +%Y%m%d)
+STAMP=$(date +%H%M%S)
+SESSION="$EVIDENCE/$(date +%Y-%m-%d)-robot-session"
+
+# shellcheck disable=SC2086
+SSH=(ssh -p "$ROBOT_PORT" -o ConnectTimeout=10 $SSH_OPTS)
+# shellcheck disable=SC2086
+RSH="ssh -p $ROBOT_PORT -o ConnectTimeout=10 $SSH_OPTS"
+
+# One ssh call: list the remote runs folder.
+LISTING=$("${SSH[@]}" "$ROBOT" "ls -1 '$ROBOT_RUNS'") || die "ssh to $ROBOT (port $ROBOT_PORT) failed listing $ROBOT_RUNS"
+ALL=$(printf '%s\n' "$LISTING" | grep -E '^[0-9]{8}_[0-9]{6}_' | sort)
+[ -n "$ALL" ] || die "no run folders found in $ROBOT_RUNS"
+
+SEL=
+case "$MODE" in
+  latest) SEL=$(printf '%s\n' "$ALL" | tail -n 1) ;;
+  count)  SEL=$(printf '%s\n' "$ALL" | tail -n "$COUNT") ;;
+  today)  SEL=$(printf '%s\n' "$ALL" | grep "^${TODAY}_") ;;
+  since)  SEL=$(printf '%s\n' "$ALL" | grep "^${TODAY}_" | while IFS= read -r n; do
+            t=${n:9:4}; [ "$((10#$t))" -ge "$((10#$SINCE))" ] && echo "$n"
+          done) ;;
+  names)
+    for n in "${NAMES[@]}"; do
+      printf '%s\n' "$ALL" | grep -qxF -- "$n" || die "run folder '$n' not found on robot"
+      SEL="$SEL$n"$'\n'
+    done
+    SEL=${SEL%$'\n'} ;;
+esac
+[ -n "$SEL" ] || die "no run folders match"
+
+mkdir -p "$SESSION/runs" || die "cannot create $SESSION/runs"
+LIST=$(mktemp "${TMPDIR:-/tmp}/kit-pull.XXXXXX") || die "mktemp failed"
+trap 'rm -f "$LIST"' EXIT
+printf '%s\n' "$SEL" > "$LIST"
+
+EXCL=()
+[ "$NODEPTH" = 1 ] && EXCL=(--exclude='*.npy')
+rsync -a -r "${EXCL[@]+"${EXCL[@]}"}" -e "$RSH" --files-from="$LIST" "$ROBOT:$ROBOT_RUNS/" "$SESSION/runs/" \
+  || die "rsync of run folders failed"
+
+# Config snapshot (best effort; a missing optional file is fine).
+CFG="$SESSION/config-$STAMP"
+mkdir -p "$CFG"
+rsync -a -e "$RSH" --include='/local.yaml' --include='/kit.yaml' --include='/kit/' --include='/kit/**' --exclude='*' \
+  "$ROBOT:$ROBOT_CONFIG/" "$CFG/" || echo "kit-pull: warning: config snapshot failed" >&2
+
+printf '%s\n' "$SEL" | while IFS= read -r n; do
+  printf '%s  %s\n' "$n" "$(du -sh "$SESSION/runs/$n" | cut -f1 | tr -d '[:space:]')"
+done
+echo "$SESSION"

@@ -66,9 +66,11 @@ def session(what: str) -> Path | None:
             (d / "config.yaml").write_text(dump())
             git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True,  # noqa: E731
                                             timeout=5).stdout.strip()
+            from rammp_feeding.config import dev_code, kit_layer
             (d / "session.json").write_text(json.dumps(dict(started=time.strftime("%F %T"), what=what, argv=sys.argv,
                                                             host=socket.gethostname(), commit=git("rev-parse", "--short", "HEAD"),
-                                                            profiles=dict(cfg.profiles)), indent=1))
+                                                            profiles=dict(cfg.profiles), dev=dev_code() or None,
+                                                            kit=kit_layer() or None), indent=1, default=str))
             fh = logging.FileHandler(d / "log.txt")
             fh.setLevel(logging.DEBUG)
             fh.setFormatter(logging.Formatter("%(asctime)s.%(msecs)03d %(message)s", datefmt="%H:%M:%S"))

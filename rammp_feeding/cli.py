@@ -45,6 +45,8 @@
                                    off)
     rammp setup [step ...]         after the arm moved against the table, the bowl or the user: each step in turn
                                    (site, home, scene, overlook, bowl, deliver); Enter runs it, s skips it
+    rammp kit ...                  the robot session kit (docs/session-kit.md): presets, evaluators, calculators.
+                                   Never moves.
 
 Exit codes: 0 done (feed: also when the bowl is empty or the user declines); 1 stopped or refused (the arm stationary
 where it stopped); 3 the bowl is empty (perceive); 4 no bite (deliver, feed: retracted with the piece); 5 food left
@@ -100,7 +102,8 @@ def report(arm, what: str) -> None:
     log.info("  %-18s joints %s", what, " ".join("%7.2f" % v for v in q))
     tip = ", tip (%.4f %.4f %.4f)" % tuple(arm.tip(q)) if arm.tip_tool is not None else ""
     log.info("  %-18s tool (%.4f %.4f %.4f)%s, utensil %.1f deg off vertical", "", *T, tip, tilt_deg(R))
-    record.event("at", name=what, joints=q, tool=T)
+    record.event("at", name=what, joints=q, tool=T, rot=R,     # (rot, tool_from_flange: rammp kit calc touch-off)
+                 tool_from_flange=arm.kin.tool_from_flange_m)
 
 
 def home_tilt_cap(*ends) -> float | None:
@@ -243,6 +246,12 @@ def check(robot, arm) -> int:
                 else "not on /tf_static: %s" % e)
     for u in config.UNREADABLE:                        # loaded as if missing
         row(False, "state file", "unreadable, ignored: %s" % u)
+    kit = config.kit_layer()                           # the session kit's layer over local.yaml (docs/session-kit.md)
+    row(not kit, "kit layer", "%d value(s) over local.yaml: %s (rammp kit status)" % (len(kit), ", ".join(sorted(kit)))
+        if kit else "none (local.yaml as it is)", warn=True)
+    dev = config.dev_code()                            # a development overlay: never the demo's
+    row(not dev, "code", "DEVELOPMENT CODE %s -- rammp-dev off, then restart the node" % dev if dev
+        else "the installed package (no development overlay)")
     for role, cam in robot.cameras.items():
         try:
             cam.frame(wait_s=5.0)                  # (the first frames after discovery can take a few seconds)
@@ -260,6 +269,9 @@ def main(argv=None) -> int:
     if raw_args and raw_args[0] == "certify":
         from rammp_feeding.certify import main as certify_main
         return certify_main(raw_args[1:])
+    if raw_args and raw_args[0] == "kit":
+        from rammp_feeding.kit import main as kit_main
+        return kit_main(raw_args[1:])
     if raw_args and raw_args[0] == "site":
         from rammp_feeding.site import main as site_main
         return site_main(raw_args[1:])

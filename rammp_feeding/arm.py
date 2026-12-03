@@ -466,7 +466,8 @@ class Arm:
             raise
         finally:
             record.save_arrays("arm_" + "".join(c if c.isalnum() else "_" for c in label)[:40],
-                               **{k: np.array(v, float) for k, v in tel.items()}, planned_s=total)
+                               **{k: np.array(v, float) for k, v in tel.items()}, planned_s=total,
+                               cmd_t=np.array(times, float), cmd_q=np.array(path, float))   # (what was sent: tracking)
             record.event("move", label=label, planned_s=round(total, 2), seconds=round(time.time() - t0, 2),
                          outcome=why or "done")
         log.info("    %-28s done in %.1f s", label, time.time() - t0)
@@ -668,7 +669,11 @@ class Arm:
         vmax, amax = joint_cap(dps or float(FS.dps)), float(M.joint_accel_dps2)
         RT = FS.get("retime", None) or {}
         if RT.get("use", False):
-            cv, ca = vmax, amax
+            cv, ca = vmax, amax                        # (retime.dps / accel_dps2, where set: lower caps for re-timed
+            if RT.get("dps", None) is not None:        # paths only -- today's timing and every other move keep theirs)
+                cv = np.minimum(cv, joint_cap(float(RT.dps)))
+            if RT.get("accel_dps2", None) is not None:
+                ca = min(ca, float(RT.accel_dps2))
             if carrying:
                 cv, ca = min(cv, float(RT.carrying_dps)), min(ca, float(RT.carrying_accel_dps2))
             got = optimal_timing(pos, cv, ca)
@@ -676,6 +681,9 @@ class Arm:
                 before = planner_timing(pos, times, vmax, amax)
                 log.info("    %-28s re-timed: %.1f s (the planner's timing stretched: %s)%s", label, sum(got[1]),
                          "%.1f s" % sum(before[1]) if before else "none", " carrying" if carrying else "")
+                record.event("retimed", label=label, seconds=round(float(sum(got[1])), 3), carrying=carrying,
+                             before_s=round(float(sum(before[1])), 3) if before else None,
+                             caps=[round(float(np.max(cv)), 2), round(float(ca), 2)])
                 return got
             log.warning("    %-28s re-timing failed: timed as before", label)
             record.event("retime_fallback", label=label)

@@ -294,7 +294,10 @@ def _blue_frame(robot, arm: Arm, out: Path | None, prefix: str = ""):
     record.save_npy(out, prefix + "depth.npy", D)
     c = arm.cam.colour
     K = np.array([[c.fx, 0.0, c.cx], [0.0, c.fy, c.cy], [0.0, 0.0, 1.0]])
-    return rgb, _colour_depth(arm.cam, D), K, scene.camera_pose(arm, q), q
+    Dc, (o, Rc) = _colour_depth(arm.cam, D), scene.camera_pose(arm, q)
+    record.save_npy(out, prefix + "depth_colour.npy", Dc.astype(np.float32))   # (rammp kit replay: the finder offline)
+    record.save_json(out, prefix + "camera.json", dict(K=K, o=o, Rc=Rc, joints=q, size=[c.width, c.height]))
+    return rgb, Dc, K, (o, Rc), q
 
 
 def blue_settings(**more) -> dict:
@@ -489,12 +492,16 @@ def _quick_way_in(arm: Arm, a: np.ndarray, h: Hole, k: int) -> tuple[np.ndarray,
                          "(quick_margin_deg %.1f; %d of %d tried)", i + 1,
                          "the fingers' own way round" if o == own else "turned half round", m, need_m, tried,
                          2 * len(_seeds(arm)))
+                record.event("way_in", search="first_fit", seed=i + 1, own_way=o == own, margin_deg=round(m, 2),
+                             tried=tried, of=2 * len(_seeds(arm)))
                 return R, over
             key = (near, m, -o, -i)                    # (the full search: the best (near, m); a tie, its first found)
             if best is None or key > best[0]:
                 best = (key, R, over)
     log.info("    the way in: no arm shape keeps %.1f deg (quick_margin_deg) -- the full search's pick (all %d tried)",
              need_m, tried)
+    record.event("way_in", search="full_after_first_fit", tried=tried,
+                 margin_deg=None if best is None else round(best[0][1], 2))
     if best is None:
         raise MoveError(NO_WAY_IN)
     return best[1], best[2]
@@ -795,6 +802,14 @@ PUT_STEPS = ("back", "lower", "release", "up")                # rammp put-fork [
 
 def _no_step(name: str, fraction: float, message: str) -> None:
     log.info("  [%s] %s", name, message)
+
+
+def _recorded(step: Step) -> Step:
+    """The progress callback, each step also an event in the run record (rammp kit eval: the time per step)."""
+    def each(name: str, fraction: float, message: str) -> None:
+        record.event("step", name=name, message=message)
+        step(name, fraction, message)
+    return each
 
 
 def _home(robot, arm: Arm) -> None:
@@ -1125,7 +1140,7 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
             start_at: str = "") -> dict:
     """The fork picked up: PICK_STEPS from start_at to stop_after (the whole routine: then home)."""
     need()
-    r = Run(robot, arm, g, out, step)
+    r = Run(robot, arm, g, out, _recorded(step))
     if start_at in ("", "look", "hover"):
         if holding():
             raise MoveError("the gripper already holds the fork -- rammp put-fork, or rammp gripper close to take it "
@@ -1149,7 +1164,7 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
 def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str = "", start_at: str = "") -> dict:
     """The fork hung back on its stand: PUT_STEPS from start_at to stop_after (the whole routine: then home)."""
     need()
-    r = Run(robot, arm, g, None, step)
+    r = Run(robot, arm, g, None, _recorded(step))
     if start_at in ("", "back"):
         if not holding():
             raise MoveError("the fork is not in the gripper")
