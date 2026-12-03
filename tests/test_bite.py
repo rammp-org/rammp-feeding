@@ -2,12 +2,14 @@
 food_detect_start, perceive, acquire (OVER, plunge, then the scoop and the lift on their own from the plunge's
 record), deliver (swing, present, bite, retract), home.
 
-    python3 tests/test_bite.py [--user-offset dx,dy,dz] [--piece dx,dy] [--expect 8] [--planner curobo] [--fakes]
+    python3 tests/test_bite.py [--user-offset dx,dy,dz] [--piece dx,dy] [--expect 8] [--planner curobo] [--fakes] [--force]
         (--planner curobo: CUROBO_CONFIG=<a robot's curobo/planner.yaml>)
         --fakes: the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py, as a robot run with
         fakes.* set), not the fake robot's rendered depth, SAM3 boxes and face
         curobo: RAMMP-CuRobo's real planner (a CUDA box) as the deployment shares it: its default config, our world
         pushed before each planned move
+        --force: every force switch on (force.*, delivery.guard_*, bite_source ee_state, sensitive_contact, hold),
+        /ee_state the fork's weight and the observer's noise at rest, and a 3 N bite felt through it
 
 What it checks: every stage's refusals and the geometry (reachability, joint limits, continuity, our tip floor, the
 plunge's stop above the bowl's own floor, where the tip ends at the mouth). What it cannot: contact, real food,
@@ -37,11 +39,20 @@ def arg(name, default):
     return [float(v) for v in sys.argv[sys.argv.index(name) + 1].split(",")] if name in sys.argv else default
 
 
+FORCED: list = []
+
+
 def main() -> int:
     sc = Scene()
     sc.mouth = tuple(np.array(sc.mouth) + arg("--user-offset", [0, 0, 0]))
     sc.piece_xy = tuple(np.array(sc.piece_xy) + arg("--piece", [0, 0]))
     robot = FakeRobot(sc, scene.captured("home"))
+    forced = "--force" in sys.argv
+    if forced:
+        from unit_force import ALL, FORK_N, observer_noise, setting
+        FORCED.append(setting(ALL))                  # (for the run: kept, or it is undone as it is dropped)
+        FORCED[0].__enter__()
+        robot.wrench_fn = lambda r: FORK_N + observer_noise()
     if "--fakes" in sys.argv:                        # the module's stand-ins where the fake robot's piece and user are
         cfg["fakes"].update(food={"pieces_m": [list(sc.piece_xy)]}, mouth={"at_m": list(sc.mouth)}, open_after_s=0.0)
         fakes.refill()
@@ -93,6 +104,20 @@ def main() -> int:
     gap = float(np.linalg.norm(tip - (mouth + np.array([0, 0, float(scene.cfg.delivery.aim_dz_m)]))))
     assert abs(gap - stop) < 0.01, "the tip %.0f mm from the mouth, not %.0f" % (1000 * gap, 1000 * stop)
     assert robot.moves[-1] == "position", "the approach did not run in position control"
+    if forced:                                       # the bite, felt by the driver's estimate, the arm held compliant
+        held = []                                    # (0.5 s into the hold, 0.4 s of 3 N: the user takes the bite)
+
+        def wrench(r):
+            if not held and r.goals[-1]["impedance"] is not None:
+                held.append(time.time())
+            return FORK_N + observer_noise() + (np.r_[0, 3.0, 0, 0, 0, 0] if held and 0.5 < time.time() - held[0] < 0.9
+                                                else 0)
+        robot.wrench_fn = wrench
+        rc = deliver(robot, arm, face, record.stage("deliver"), start_at="bite", stop_after="bite")
+        assert rc == 0, "the bite: %d" % rc
+        assert robot.contact_profiles == ["sensitive", "default"] * 2, robot.contact_profiles   # approach, bite
+        assert robot.goals[-1]["impedance"] is not None, "no compliant hold"
+        assert robot.ee_reads > 0
     if fixture.SITE == "tilt30":                     # the retract's and home's paths swing the arm round the cup: the
         print("THE BITE GOES THROUGH to the presentation (%d moves, %.1f s; OVER %.1f mm off the piece; the tip %.0f mm "
               "short of the mouth; the planned retract and home: the real planner's, tests/test_e2e.sh)"
@@ -101,8 +126,9 @@ def main() -> int:
     rc = deliver(robot, arm, face, record.stage("deliver"), start_at="retract")
     assert rc == 0
     home(robot, arm)
-    print("THE BITE GOES THROUGH (%d moves, %.1f s; OVER %.1f mm off the piece; the tip %.0f mm short of the mouth%s)"
-          % (len(robot.moves), time.time() - t0, 1000 * off, 1000 * gap, "; fakes" if "--fakes" in sys.argv else ""))
+    print("THE BITE GOES THROUGH (%d moves, %.1f s; OVER %.1f mm off the piece; the tip %.0f mm short of the mouth%s%s)"
+          % (len(robot.moves), time.time() - t0, 1000 * off, 1000 * gap, "; fakes" if "--fakes" in sys.argv else "",
+             "; every force switch on" if forced else ""))
     return 0
 
 

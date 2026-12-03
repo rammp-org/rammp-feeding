@@ -219,6 +219,8 @@ class Robot:
         self._lock = threading.Lock()
         self._joint: tuple[float, np.ndarray, np.ndarray] | None = None     # (time, raw q rad, effort N.m)
         self._joint_stamp = -1.0
+        self._ee: tuple[float, np.ndarray] | None = None      # (arrival, [fx fy fz tx ty tz]): /ee_state's wrench
+        self._ee_sub = self._thresholds = None
         self.estopped, self.arbitration, self.description = False, False, None
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._scope = self._executor = self._gripper = None
@@ -276,6 +278,10 @@ class Robot:
         self._detect = client(Detect, str(R.detect_service))
         self._types = dict(Execute=ExecuteJointTrajectory, Plan=PlanToJoints, PlanPose=PlanToPose, SetWorld=SetWorld,
                            Detect=Detect, Empty=Empty)
+        self._sub, self._client = sub, client
+        from rammp_feeding import force
+        if force.in_use():                 # (every force.* switch off: /ee_state is never subscribed)
+            self._subscribe_ee()
         if node is None:
             from rclpy.executors import MultiThreadedExecutor
             self._executor = MultiThreadedExecutor(num_threads=4)
@@ -363,10 +369,72 @@ class Robot:
     def joints(self) -> list[float]:
         return [float(v) for v in fold(np.degrees(self.joint_sample()[1]))]
 
+    # ------------------------------------------------------------------ the force on the tool (rammp_feeding/force.py)
+    def _subscribe_ee(self) -> None:
+        if self._ee_sub is None:
+            from rammp_arm_interfaces.msg import EeState
+            from rclpy.qos import qos_profile_sensor_data
+            self._ee_sub = self._sub(EeState, str(cfg.ros.ee_state), self._on_ee, qos_profile_sensor_data)
+
+    def _on_ee(self, m) -> None:
+        f, t = m.wrench.force, m.wrench.torque
+        w = np.array([f.x, f.y, f.z, t.x, t.y, t.z], float)
+        with self._lock:
+            self._ee = (time.time(), w)
+
+    def ee_wrench(self, max_age_s: float, wait_s: float = 1.0) -> tuple[float, np.ndarray]:
+        """The arm driver's own estimate of the wrench the world applies to the tool (/ee_state: arm_mount's axes, N and
+        N.m, its momentum observer while its contact detection runs): (arrival, [fx fy fz tx ty tz]). RobotError when
+        none arrived in the last max_age_s (within wait_s: the first after subscribing), or it is NaN (the arm faulted).
+        Polls the action's cancel."""
+        self._subscribe_ee()
+        self.check()
+        t_end = time.time() + wait_s
+        while True:
+            with self._lock:
+                s = self._ee
+            if s is not None and time.time() - s[0] <= max_age_s:
+                if not np.all(np.isfinite(s[1])):
+                    raise RobotError("the arm's force estimate (%s) is NaN: the arm reports a fault" % cfg.ros.ee_state)
+                return s
+            if time.time() > t_end:
+                raise RobotError("no fresh force estimate on %s (none in the last %.2f s) -- is the arm node 2.0 or "
+                                 "newer, and running?" % (cfg.ros.ee_state, max_age_s))
+            self._sleep(0.003)
+
+    CONTACT_PROFILES = {"default": 0, "sensitive": 1, "loose": 2}   # SetContactThresholds.PROFILE_*
+
+    def set_contact_profile(self, name: str, cancellable: bool = True, wait_s: float = 2.0) -> tuple[int, list[float]]:
+        """The arm driver's contact thresholds to one of its profiles (default, sensitive, loose) by
+        /set_contact_thresholds, with the token: (the profile active after the call, its thresholds N.m). They hold until
+        the next call. cancellable=False: not interrupted by the action's cancel (restoring them as it ends). RobotError
+        when the driver refuses or does not answer."""
+        from rammp_arm_interfaces.srv import SetContactThresholds
+        if self._thresholds is None:
+            self._thresholds = self._client(SetContactThresholds, str(cfg.ros.contact_thresholds))
+        if not self._thresholds.wait_for_service(timeout_sec=wait_s):
+            raise RobotError("the arm's %s is not up" % cfg.ros.contact_thresholds)
+        req = SetContactThresholds.Request(profile=self.CONTACT_PROFILES[name], custom=[], token=self.token)
+        fut = self._thresholds.call_async(req)
+        if cancellable:
+            r = self._wait(fut, wait_s, "the arm did not answer %s" % cfg.ros.contact_thresholds)
+        else:
+            t_end = time.time() + wait_s
+            while not fut.done() and time.time() < t_end:
+                time.sleep(0.005)
+            if not fut.done():
+                raise RobotError("the arm did not answer %s" % cfg.ros.contact_thresholds)
+            r = fut.result()
+        if not r.accepted:
+            raise RobotError("the arm refused its %s contact thresholds: %s" % (name, r.message))
+        return int(r.profile), [float(v) for v in r.thresholds]
+
     # ------------------------------------------------------------------ the arm
     def execute(self, positions_rad: np.ndarray, times_s: list[float], impedance: dict | None = None,
-                path_tolerance_rad: float | None = None, goal_tolerance_rad: float | None = None) -> Trajectory:
-        """Start a joint trajectory (raw radians, continuous from the arm's own reading; times from now)."""
+                path_tolerance_rad: float | None = None, goal_tolerance_rad: float | None = None,
+                replace: bool = False) -> Trajectory:
+        """Start a joint trajectory (raw radians, continuous from the arm's own reading; times from now). replace: it
+        replaces the goal in flight (the driver's LATEST_WINS: leaving a compliant hold), else queued behind it."""
         from builtin_interfaces.msg import Duration
         from control_msgs.msg import JointTolerance
         from trajectory_msgs.msg import JointTrajectoryPoint
@@ -381,7 +449,7 @@ class Robot:
         if goal_tolerance_rad is not None:
             g.goal_tolerance = [JointTolerance(name=j, position=float(goal_tolerance_rad)) for j in JOINTS]
         g.control_mode = 1 if impedance else 0
-        g.preemption = 0                             # queue: never preempt a move in flight
+        g.preemption = 1 if replace else 0           # queue: never preempt a move in flight (but a hold's end)
         if impedance:                                # (a position goal keeps the default gains: others are refused)
             g.gains.profile = PROFILE_CUSTOM
             g.gains.custom.kq = [float(v) for v in impedance["kq"]]

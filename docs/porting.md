@@ -204,3 +204,5 @@ Verify with the 10 mm hover.
 - The e-stop does not hold the arm still: it has moved 100–160 mm after one.
 - After an e-stop, a power-cycle or a stop mid-move: `rammp state`, then `rammp home`.
 - Stopping the node, or Ctrl-C, cancels the move in flight.
+- The force switches (`/ee_state`, contact thresholds, the compliant hold; [interface](interface.md#force-switches)) are
+  all off by default and untried on a robot: switch one on at a time, first against a fixture with no one in the chair.

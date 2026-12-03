@@ -27,6 +27,7 @@ finds its bowl (`start_meal`, or the meal's first `feed`), and never with `perce
 | `/joint_states` | `sensor_msgs/JointState` | yes | `arm_joint_1..7`: joints, and torques for the contact stop and the bite |
 | `/control_status` | `rammp_common_interfaces/ControlStatus` | yes | The e-stop |
 | `/ee_state`, `/gripper_state` | the arm node's | `pick_up_fork`, `put_down_fork` | The gripper's state, through the engine library |
+| `/ee_state` | `rammp_arm_interfaces/msg/EeState` | only with a force switch on (below) | The driver's estimate of the force on the tool, for the force guards, the bite and the hold; stale or NaN: the move that needs it is refused |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | yes | The cameras' frames; on the demo robot, the scene camera's mount |
 | `/wrist_camera/color/image_raw`, `.../depth/image_rect_raw`, `.../color/camera_info` | `sensor_msgs/Image`, `CameraInfo` | yes | The wrist camera (topics: the selected camera profile) |
 | `/scene_camera/color/image_raw`, `.../depth/image_rect_raw`, `.../color/camera_info` | `sensor_msgs/Image`, `CameraInfo` | `start_meal` | The scene camera |
@@ -35,11 +36,30 @@ finds its bowl (`start_meal`, or the meal's first `feed`), and never with `perce
 
 | Name | Type | Served by | Use |
 | --- | --- | --- | --- |
-| `/execute_joint_trajectory` | `rammp_arm_interfaces/action/ExecuteJointTrajectory` | `arm` | Every move, in position control; cancelled to stop |
+| `/execute_joint_trajectory` | `rammp_arm_interfaces/action/ExecuteJointTrajectory` | `arm` | Every move, in position control; cancelled to stop. In joint impedance only with `delivery.approach_impedance` or `delivery.hold.use` |
+| `/set_contact_thresholds` | `rammp_arm_interfaces/srv/SetContactThresholds` | `arm` | Only with `delivery.sensitive_contact`: SENSITIVE for the approach, the bite and the hold, DEFAULT after (on an error or a cancel too), with the action's token |
 | `/rammp_curobo/plan_to_joints` | `rammp_curobo_interfaces/action/PlanToJoints` | `planner` | Free-space paths |
 | `/rammp_curobo/set_world` | `rammp_curobo_interfaces/srv/SetWorld` | `planner` | Our world while an action plans: `/config/planner_world.yaml`, read by the planner at `/feeding/planner_world.yaml` |
 | `/perception/sam3/detect` | `rammp_perception_interfaces/srv/Detect` | `sam3` | Boxes and masks: the bowl and the food |
 | `/setpoint/gripper` | `rammp_arm_interfaces/msg/GripperSetpoint` | `arm` | `pick_up_fork`, `put_down_fork` only, through the engine library's `self.arm`, with the action's token |
+
+## Force switches
+
+The arm driver's force estimate (`/ee_state`: its momentum observer, the force the world applies to the tool, in
+`arm_mount`'s axes) and its joint impedance, each behind its own setting in `config/rammp.yaml`. All are off by
+default, and with all of them off the engine neither subscribes `/ee_state` nor calls `/set_contact_thresholds`. The
+driver models the gripper but not what it holds, so each guarded move zeroes the reading at its start, the arm still.
+None has been tried on a robot yet.
+
+| Setting | Default | On |
+| --- | --- | --- |
+| `delivery.guard_approach` | `false` | The approach stops at `approach_n` (4 N), backs off `approach_retreat_m` (30 mm) along its line, and fails |
+| `delivery.guard_back_off` | `false` | The back-off from the mouth stops at `back_off_n` (5 N), waits up to `back_off_wait_s` for the user to let go, then goes on or stops there |
+| `delivery.bite_source` | `joint_torques` | `ee_state`: the bite felt as `bite_ee_n` (2 N) on the driver's estimate |
+| `delivery.sensitive_contact` | `false` | The driver's contact thresholds at SENSITIVE for the approach, the bite and the hold (it stops the arm only where the driver enforces contact detection) |
+| `delivery.hold.use` | `false` | While the user takes the bite the arm is held in `motion.impedance.soft_hold`, its spring offset to carry the fork; pushed past `max_displacement_m` (40 mm): position control there, then the retract |
+| `force.stand.use` | `false` | Into the fork's block and onto its seat: force along the way in near the depth = bottomed out or seated; across it, or high = a miss, stopped and reported |
+| `force.plunge.use` | `false` | The plunge stops on force up the fork: `above_food_n` (3 N) above the food, `in_food_n` (10 N) in it; near the planned end that is the floor and the scoop goes on from there |
 
 ## Orchestrator interface
 
