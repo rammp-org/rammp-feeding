@@ -125,8 +125,13 @@ def perceive(robot, arm, out: Path | None) -> dict:
         _draw(rgb, None, [], out)
         raise MoveError("no SAM3 bowl mask covers the bowl's centre, (%.3f, %.3f) at pixel (%d, %d)%s"
                         % (*ws["bowl_xy"], u, v, " -- a bowl is seen elsewhere: find the bowl again" if bowls else ""))
-    pieces = food(rgb, [d for d in dets if d.label == str(cfg.food.prompt) and d.score >= float(P.score_threshold)], bowl)
+    fd = [d for d in dets if d.label == str(cfg.food.prompt) and d.score >= float(P.score_threshold)]
+    pieces = food(rgb, fd, bowl)
     log.info("  SAM3 %.2f s: the bowl, %d piece(s) of %d detections", time.time() - t0, len(pieces), len(dets))
+    side = lambda d: float(min(d.box[2] - d.box[0], d.box[3] - d.box[1]))  # noqa: E731  (a box's short side, px)
+    record.event("food_boxes", detections=len(fd), min_box_side_px=float(P.min_box_side_px),   # (rammp kit eval)
+                 too_small=sum(side(d) < float(P.min_box_side_px) for d in fd),
+                 kept_side_px=[round(side(d), 1) for d in pieces])
     W, uv, _ = world_points(arm.cam, arm, D, q)
     geo = [(d, piece_geometry(W, uv, d.mask)) for d in pieces]
     geo = [(d, g) for d, g in geo if g is not None]

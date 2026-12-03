@@ -258,6 +258,9 @@ class Evals(unittest.TestCase):
         self.assertIn("joints", c["swing goal"].value)
         t, c, ok = self.ev(bite, "hold", withs=w)
         self.assertTrue(ok)
+        t, c, ok = self.ev(bite, "overlook", withs=w)             # perceive's food_boxes event, from the real code
+        self.assertRegex(c["food boxes"].value, r"^0 of \d+ detection\(s\) under 25.0 px .*short side \d+-\d+ px$")
+        self.assertTrue(c["food found"].ok)
         t, c, ok = self.ev(fork, "pick-fork", withs=w + ["find_fork.rim_z_m=%s" % self._rim(fork)])
         self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
         self.assertTrue(c["J6 at the lift's top"].ok)
@@ -653,6 +656,97 @@ class DrinkRuns(unittest.TestCase):
         c = {x.name: x for x in checks}["cup landing"]
         self.assertIsNone(c.ok)
         self.assertTrue(c.value.startswith("not judged: no 'set the cup down'"), c.value)
+
+
+class DrinkHandle(unittest.TestCase):
+    """drink's handle rows, from handle.json and the opening's log line (drinking's handle.find)."""
+    UP = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]       # x up, the face's normal level (columns: x, y, n)
+    OPENING = "12:00:00.100   the handle's opening 104 x 62 mm (high x across), 9 mm from its outline's centre\n"
+    SITE = dict(workspace=dict(table_height_m=0.18),
+                drinking=dict(mug=dict(handle_centre_above_bottom_m=0.150), table=dict(height_m=None)))
+
+    def find(self, points=4000, z=0.343, R=None, opening=True, cfg=None, found=True, withs=()):
+        d = mkrun("drink_find_handle", [dict(kind="done", command="find-handle", rc=0)],
+                  log=self.OPENING if opening else "",
+                  cfg=cfg or self.SITE)
+        (d / "find").mkdir()
+        h = dict(p=[0.62, 0.20, z], R=R or self.UP, points=points, score=0.8, size_m=[0.2, 0.05]) if found else None
+        why = None if found else "the handle's mask has 16 depth points (at least 80)"
+        (d / "find" / "handle.json").write_text(json.dumps(dict(handle=h, why=why, detections=[])))
+        t, checks, run = kit_eval.evaluate(d, "drink", withs=withs)
+        return {x.name: x for x in checks}, kit_eval.verdict(checks)
+
+    def test_a_good_find_passes(self):
+        c, ok = self.find()
+        self.assertTrue(ok, [(x.name, x.value) for x in c.values()])
+        self.assertIn("4000 kept", c["handle points"].value)
+        self.assertIn("0.0 deg off vertical", c["handle face tilt"].value)
+        self.assertTrue(c["handle height"].value.startswith("+13 mm"), c["handle height"].value)   # (the bias: shown)
+        self.assertIn("104 x 62 mm", c["handle opening"].value)
+
+    def test_each_row_fails(self):
+        self.assertFalse(self.find(points=124)[0]["handle points"].ok)              # (over the engine's 80: still FAIL)
+        n = np.radians(20.0)                                                        # the face tipped back 20 deg
+        R = np.array([[np.cos(n), 0, np.sin(n)], [0, 1, 0], [-np.sin(n), 0, np.cos(n)]]) @ np.array(self.UP)
+        c = self.find(R=R.tolist())[0]["handle face tilt"]
+        self.assertFalse(c.ok)
+        self.assertIn("20.0 deg", c.value)
+        c = self.find(z=0.300)[0]["handle height"]
+        self.assertFalse(c.ok)
+        self.assertTrue(c.value.startswith("-30 mm"), c.value)
+        self.assertFalse(self.find(z=0.352)[0]["handle height"].ok)                # +22 mm
+        self.assertFalse(self.find(opening=False)[0]["handle opening"].ok)
+        self.assertIsNone(self.find(opening=False, withs=["drink.handle_opening=false"])[0]["handle opening"].ok)
+
+    def test_not_found_and_not_judged(self):
+        c, ok = self.find(found=False)
+        self.assertFalse(ok)
+        self.assertFalse(c["handle found"].ok)
+        self.assertNotIn("handle points", c)
+        c = self.find(cfg=dict(workspace=dict(table_height_m=0.18)))[0]["handle height"]
+        self.assertIsNone(c.ok)
+        self.assertIn("handle_centre_above_bottom_m not set", c.value)
+        c = self.find(cfg=dict(workspace=dict(table_height_m=0.18), drinking=dict(
+            mug=dict(handle_centre_above_bottom_m=0.150), table=dict(height_m=0.10))), z=0.263)[0]["handle height"]
+        self.assertTrue(c.ok, c.value)                                              # (drinking.table over the site's)
+
+
+class Overlook(unittest.TestCase):
+    BOXES = dict(kind="food_boxes", detections=6, min_box_side_px=25.0, too_small=2,
+                 kept_side_px=[25.5, 31.0, 28.0, 26.0])
+
+    def look(self, events, pieces=None, files=(), log=""):
+        d = mkrun("perceive", events, log=log)
+        for f in files:
+            (d / "perceive").mkdir(exist_ok=True)
+            (d / "perceive" / f).write_text("x\n")
+        t, checks, run = kit_eval.evaluate(d, "overlook", answers={} if pieces is None else dict(pieces=str(pieces)))
+        return {x.name: x for x in checks}, kit_eval.verdict(checks)
+
+    def test_pieces_against_placed(self):
+        ev = [self.BOXES, dict(kind="perceived", pieces=4), dict(kind="done", command="perceive", rc=0)]
+        c, ok = self.look(ev, pieces=4)
+        self.assertTrue(ok, [(x.name, x.value) for x in c.values()])
+        self.assertEqual(c["pieces kept"].value, "4 kept of 4 placed")
+        self.assertIn("2 of 6 detection(s) under 25.0 px", c["food boxes"].value)
+        self.assertIn("short side 26-31 px", c["food boxes"].value)
+        c, ok = self.look(ev, pieces=6)
+        self.assertFalse(ok)
+        self.assertFalse(c["pieces kept"].ok)
+        self.assertNotIn("pieces kept", self.look(ev)[0])                           # (not given, not asked: no row)
+
+    def test_no_target_is_a_fail_not_silence(self):
+        ev = [dict(self.BOXES, too_small=6, kept_side_px=[]), dict(kind="done", command="perceive", rc=3)]
+        c, ok = self.look(ev, pieces=6, files=("no_food",), log="12:00:01.000   no food in the bowl\n")
+        self.assertFalse(ok)
+        self.assertFalse(c["food found"].ok)
+        self.assertEqual(c["food found"].value, "0 pieces kept: no food in the bowl")
+        self.assertEqual(c["pieces kept"].value, "0 kept of 6 placed")
+        self.assertIn("6 of 6 detection(s) under 25.0 px", c["food boxes"].value)
+        self.assertIn("none kept", c["food boxes"].value)
+        c, ok = self.look([dict(kind="done", command="perceive", rc=5)], files=("food_left",))
+        self.assertFalse(c["food found"].ok)                                       # (no log line: the marker file)
+        self.assertIn("food_left", c["food found"].value)
 
 
 class Pick(unittest.TestCase):

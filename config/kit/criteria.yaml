@@ -44,6 +44,16 @@ force:                        # feeding #5, drinking #4 (with --expect trip / cl
 
 drink:                        # drinking #4 (the cup's put-down, drinking.set_down.use on)
   landed_within_mm: 15.0      # the cup set down at most this far above where it stood (drinking.set_down.landed_within_m)
+  handle_points_min: 1000     # depth points kept on the handle (handle.json): the engine's own floor is 80, but 95-124
+                              # points came with a face normal 71-78 deg wrong (the demo cup at inlier_m 0.03: 16 of ~5300)
+  handle_tilt_max_deg: 10.0   # its face off vertical, as the engine logs it ("deg off level toward the camera"); a cup
+                              # standing on the table: 0 (0.4-3 deg in the synthetic views at inlier_m 0.12)
+  handle_height_tol_mm: 20.0  # the found centre's z within this of the table + drinking.mug.handle_centre_above_bottom_m
+                              # (synthetic views: found 11-15 mm above the window's true centre; the signed error is printed)
+  handle_opening: true        # an opening found in the handle's outline (else the fingers aim at the outline's centre)
+
+overlook:                     # rammp kit eval overlook --answer pieces=N (N: the pieces placed in the bowl; asked if not given)
+  pieces_off_max: 0           # the first look's pieces kept within this many of the number placed
 
 hold:                         # feeding #5 (the computed range at the fork's tip: 0.04-0.64 N/mm, SOFT to MEDIUM)
   stiffness_n_per_mm: [0.03, 0.7]

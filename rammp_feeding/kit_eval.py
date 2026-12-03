@@ -1,7 +1,7 @@
 """rammp kit eval -- one run's record judged against numbers, in a couple of seconds, no AI in the loop.
 
     rammp kit eval [TEST] [--run DIR|NAME] [--with KEY=VALUE ...] [--expect trip|clear|refuse] [--gauge N] [--compare]
-                   [--rest]
+                   [--rest] [--answer KEY=VALUE ...]
 
 TEST (default: from the run's command): find-fork, pick-fork, put-fork, force, hold, retime, swing, bite, overlook,
 drink, poses, general. Every test also prints the general part: each move's planned and actual seconds and outcome,
@@ -649,10 +649,31 @@ def ev_overlook(run: Run, c: dict, o) -> list[Check]:
             out.append(Check("bowl " + k, None, json.dumps({x: e[x] for x in e if x not in ("t", "kind")},
                                                           default=str)[:160]))
     pc = run.kind("perceived")
+    # perceive's NoTarget (no piece kept) leaves no perceived event: its marker file, and its reason in log.txt
+    none = [p.name for p in run.files("no_food") + run.files("food_left")]
     if pc:
         out.append(Check("food found", (pc[-1].get("pieces") or 0) > 0, "%s piece(s)" % pc[-1].get("pieces"), "> 0"))
+    elif none:
+        why = [re.sub(r"^[\d:.]+\s+", "", ln) for ln in run.log
+               if "no food in the bowl" in ln or "no piece is pickable" in ln]
+        out.append(Check("food found", False, "0 pieces kept: %s" % (why[-1] if why else none[-1]), "> 0"))
     elif not out:
         out.append(Check("bowl", False, "no located / refined / perceived event in this run"))
+    fb = run.kind("food_boxes")
+    if fb:
+        e, side = fb[0], [float(s) for s in fb[0].get("kept_side_px", [])]
+        out.append(Check("food boxes", None, "%s of %s detection(s) under %s px (the size filter)%s" % (
+            e.get("too_small"), e.get("detections"), e.get("min_box_side_px"),
+            "; kept boxes' short side %.0f-%.0f px" % (min(side), max(side)) if side else "; none kept")))
+    if pc or none:
+        a = o.answers.get("pieces")
+        placed = number("how many pieces were placed in the bowl?", None if a is None else float(a), o.ask)
+        if placed is not None:
+            kept = (pc[0].get("pieces") or 0) if pc else 0
+            off = int(c.get("overlook", {}).get("pieces_off_max", 0))
+            out.append(Check("pieces kept", abs(kept - placed) <= off, "%d kept of %d placed%s" % (
+                kept, placed, " (the first of %d looks)" % len(pc) if len(pc) > 1 else ""),
+                "within %d of placed" % off))
     rim = yesno("all of the bowl's rim in the wrist image? y/n", o.answers.get("rim"), o.ask)
     if rim:
         out.append(Check("rim in view", rim.startswith("y"), rim, "y (by eye: perceive/colour.jpg)"))
@@ -688,11 +709,44 @@ def cup_landing(run: Run, c: dict) -> Check:
     return Check(name, mm <= lim, "%.0f mm above where it stood" % mm, crit)
 
 
+def handle_checks(run: Run, c: dict, h: dict) -> list[Check]:
+    """The found handle (handle.json, and the opening's line in log.txt) against drink's criteria: its depth points,
+    its face's tilt (as the engine logs it), its centre's height against the cup's measured one, its opening."""
+    k, hd = c.get("drink", {}), h["handle"]
+    out = [Check("handle points", int(hd.get("points", 0)) >= int(k["handle_points_min"]), "%d kept" % hd.get("points", 0),
+                 ">= %d" % int(k["handle_points_min"]))]
+    R = np.asarray(hd.get("R", []), float)
+    if R.shape == (3, 3):
+        tilt = float(np.degrees(np.arcsin(min(1.0, abs(R[2, 2])))))
+        out.append(Check("handle face tilt", tilt <= float(k["handle_tilt_max_deg"]), "%.1f deg off vertical" % tilt,
+                         "<= %.0f deg" % float(k["handle_tilt_max_deg"])))
+    table = run.cfg("drinking.table.height_m")
+    table = run.cfg("workspace.table_height_m") if table is None else table
+    above = run.cfg("drinking.mug.handle_centre_above_bottom_m")
+    tol = float(k["handle_height_tol_mm"])
+    if table is None or above is None:
+        out.append(Check("handle height", None, "not judged: %s not set in this run's config" % (
+            "drinking.mug.handle_centre_above_bottom_m" if above is None else "the table's height")))
+    else:
+        err = 1000 * (float(hd["p"][2]) - float(table) - float(above))
+        out.append(Check("handle height", abs(err) <= tol, "%+.0f mm (z %.3f, expected %.3f = table %.3f + %.3f)" % (
+            err, hd["p"][2], float(table) + float(above), float(table), float(above)), "within %.0f mm" % tol))
+    got = re.findall(r"the handle's opening (\d+) x (\d+) mm", "\n".join(run.log))
+    if got:
+        out.append(Check("handle opening", True, "%s x %s mm (high x across)" % got[-1], "found"))
+    else:
+        out.append(Check("handle opening", False if k.get("handle_opening", True) else None,
+                         "none found: the fingers aim at the outline's centre", "found"))
+    return out
+
+
 def ev_drink(run: Run, c: dict, o) -> list[Check]:
     out = []
     h = run.json("handle.json")
     if h is not None:
         out.append(Check("handle found", h.get("handle") is not None, str(h.get("why") or "found")))
+        if h.get("handle") is not None:
+            out += handle_checks(run, c, h)
     for k in ("picked_up", "sip", "put_down"):
         for e in run.kind(k):
             out.append(Check(k, True, json.dumps({x: e[x] for x in e if x not in ("t", "kind", "handle")},
@@ -771,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
                     "fork or cup): judge its noise (standard deviation, over force.rest_window_s)")
     ap.add_argument("--gauge", type=float, default=None, help="force, hold: the gauge's reading (N)")
     ap.add_argument("--answer", action="append", default=[], metavar="KEY=VALUE",
-                    help="an answer by eye: clear=y, slip=n, rim=y, spill=n, straw=y")
+                    help="an answer by eye: clear=y, slip=n, rim=y, spill=n, straw=y, pieces=N (overlook: placed)")
     ap.add_argument("--compare", action="store_true", help="find-fork: against the latest run with the other finder")
     ap.add_argument("--no-ask", action="store_true", help="never prompt")
     a = ap.parse_args(argv)
