@@ -206,3 +206,6 @@ Verify with the 10 mm hover.
 - Stopping the node, or Ctrl-C, cancels the move in flight.
 - The force switches (`/ee_state`, contact thresholds, the compliant hold; [interface](interface.md#force-switches)) are
   all off by default and untried on a robot: switch one on at a time, first against a fixture with no one in the chair.
+- The motion switches (planned moves re-timed, the swing to the delivery look's joints;
+  [interface](interface.md#motion-switches)) are off by default and untried on a robot: one at a time, with no one in
+  the chair; the re-timed swing first with the fork empty, then with food on it.

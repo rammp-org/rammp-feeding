@@ -2,7 +2,8 @@
 
   swing    one cuRobo path carrying the piece to the delivery look: a fixed pose (rammp capture deliver), the utensil
            level toward the user, the camera on the user's face, the food out of its view of the mouth; planned to that
-           pose in the arm shape the planner picks (the captured joints may sit inside its joint-limit margin)
+           pose in the arm shape the planner picks (the captured joints may sit inside its joint-limit margin), or with
+           delivery.swing_to_joints to the captured joints where they are clear of it
   present  open loop: the mouth measured once, as it opens (the wrist camera, MediaPipe, its lips' depth), from the
            delivery look -- or, with no face or no usable mouth there, from the second look, delivery.second_look_m
            further -- then one straight move (the utensil turned toward the mouth by at most max_turn_deg) to
@@ -31,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from rammp_feeding import force, record, scene, sensing
-from rammp_feeding.arm import Arm, MoveError, dps_for
+from rammp_feeding.arm import Arm, MoveError, PlanError, dps_for
 from rammp_feeding.config import cfg
 from rammp_feeding.geometry import axis, rot
 
@@ -41,9 +42,25 @@ DL, G = cfg.delivery, cfg.guards.torque_step_nm
 
 def swing(arm: Arm) -> None:
     """One planned path to the delivery look's pose, carrying, round the arm's base the short way: the utensil at most
-    swing_max_tilt_deg off vertical (or 5 deg past where it starts)."""
-    arm.travel(scene.captured("deliver"), "swing to the user", tilt_cap=float(DL.swing_max_tilt_deg), carrying=True,
-               pose=True, short_way=True)
+    swing_max_tilt_deg off vertical (or 5 deg past where it starts). To the pose (the planner's IK picks the arm's shape,
+    then a straight settle onto it, Arm.settle_pose: the planner stops within its own tolerance of a pose), or with
+    delivery.swing_to_joints.use to the captured joints themselves where every limited joint is its margin_deg clear of
+    its limit -- the same tool pose, so the same camera view (scene.camera_pose is the tool's): to the pose as before
+    when they are not, or the planner refuses them (logged, recorded: swing_goal)."""
+    goal, kw = scene.captured("deliver"), dict(tilt_cap=float(DL.swing_max_tilt_deg), carrying=True, short_way=True)
+    if cfg.get("delivery.swing_to_joints.use", False):
+        margin, need = arm.margin(goal), float(cfg.get("delivery.swing_to_joints.margin_deg"))
+        why = None if margin >= need else "the delivery look's joints %.1f deg from a limit (under %.1f)" % (margin, need)
+        if why is None:
+            try:
+                arm.travel(goal, "swing to the user", pose_settle=True, **kw)
+                record.event("swing_goal", goal="joints", margin_deg=round(margin, 1))
+                return
+            except PlanError as e:                       # (refused before anything moved)
+                why = "no path to its joints (%s)" % e
+        log.info("    swing to the user: to its pose (%s)", why)
+        record.event("swing_goal", goal="pose", why=why)
+    arm.travel(goal, "swing to the user", pose=True, **kw)
 
 
 def measure_mouth(robot, arm: Arm, face, t_frame: float, rgb, out: Path | None, look: int) -> np.ndarray | None:
