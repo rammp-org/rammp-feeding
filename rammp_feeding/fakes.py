@@ -7,7 +7,8 @@ gripper stay real: a run with fakes moves the arm to the fake things, through th
            round it
   mouth    the user's face (face.Face): the mouth at fakes.mouth.at_m, seen from a look that has it in the wrist camera's
            image, open fakes.open_after_s into the wait; the bite (deliver.bite) felt fakes.bite_after_s after the approach
-  holder   the fork's opening (fork.find) at fakes.holder, and the stand's strip (fork.strip) read from it
+  holder   the fork's opening (fork.find) at fakes.holder, and the stand's strip (fork.strip) and the empty top
+           holder's lip (fork.rim) read from it
 
 sensing.py picks the real or the fake one for each.
 """
@@ -165,6 +166,17 @@ def strip(robot, arm, out: Path | None = None, toward=None, like=None) -> tuple[
     """As fork.strip: the fake holder's own frame -- its opening's centre and its long side (the seat is kept in it)."""
     h = holder()
     return np.asarray(h.centre, float), np.asarray(h.long_axis, float)
+
+
+def rim(robot, arm, out: Path | None = None, like=None):
+    """As fork.rim: the fake holder's lip, placed from its opening by the CAD (blue_rim.RIM_Y toward the notch, RIM_Z
+    under the block's top), the notch seen."""
+    from rammp_feeding.blue_rim import RIM_Y, RIM_Z
+    h = holder()
+    a = np.asarray(h.long_axis, float)
+    E = np.asarray(h.centre, float) + RIM_Y * np.array([-a[1], a[0], 0.0]) + np.array([0.0, 0.0, RIM_Z])
+    record.save_json(out, "rim.json", dict(centre_base=E.tolist(), long_base=a.tolist(), fake=True))
+    return E, a, True
 
 
 def fork_px(robot):

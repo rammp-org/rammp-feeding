@@ -57,6 +57,10 @@ class Scene:
     strip_gap: float = 0.03                         # the strip's seat end this far from the block's side, across its long
     strip_size: tuple = (0.03, 0.10)                # side; the strip's width, its length
     strip_drop: float = 0.066                       # its top under the block's rim
+    blue: bool = False                              # True: the block and its holder as the fjork CAD's, blue (the colour
+                                                    # image and the depth: _blue; the block's top round the opening at
+                                                    # hole_at, the holder's lip under it, its notch across the long side)
+    blue_seen: bool = True                          # False (with blue): the holder taken away -- nothing blue in view
 
     def move_stand(self, dx: float, dy: float, turn_deg: float) -> None:
         """The stand (the block and its strip) moved and turned about the opening's centre."""
@@ -98,6 +102,8 @@ class FakeCamera:
 
     def frame(self, after: float = 0.0, wait_s: float = 3.0):
         t = max(time.time(), after + 1e-3)
+        if self.robot.sc.blue:
+            return t, self.robot.render_colour()
         return t, np.full((INTR.height, INTR.width, 3), 120, np.uint8)
 
     def depth_median(self, frames, since, wait_s=3.0, min_frames=5):
@@ -269,9 +275,13 @@ class FakeRobot:
         z = np.where(ring, t_rim, z)
         strip, t_strip = self._strip()
         z = np.where(strip, t_strip, z)
-        block, hole, t_rim, t_floor = self._block()
-        z = np.where(block & ~hole, t_rim, z)
-        z = np.where(hole, t_floor, z)
+        if sc.blue:
+            on, t_blue = self._blue()[1:]
+            z = np.where(on, t_blue, z)
+        else:
+            block, hole, t_rim, t_floor = self._block()
+            z = np.where(block & ~hole, t_rim, z)
+            z = np.where(hole, t_floor, z)
         return np.clip(np.nan_to_num(1000 * z, nan=0.0, posinf=0.0, neginf=0.0), 0, 65535).astype(np.uint16)  # 0: none
 
     def _block(self):
@@ -296,6 +306,73 @@ class FakeRobot:
                 t_in = np.minimum(t_in, np.where(du > 0, t_rim + (half - u0) / du,
                                                  np.where(du < 0, t_rim + (-half - u0) / du, np.inf)))
         return block & (t_rim > 0), hole & (t_rim > 0), t_rim, t_in
+
+    def held(self) -> bool:
+        """The fork in the fingers (opened: in its block's opening, or holding it): its holder empty."""
+        return self.fingers is not None and self.fingers < 0.5
+
+    def _blue(self, ss: int = 1):
+        """The fjork's blue (sc.blue; rammp_feeding/blue_rim.py's CAD numbers), seen from the camera with ss x ss rays a
+        pixel: (the colour, float RGB; the pixels it covers; the depth along the middle ray). The fork in its holder:
+        the block's top round the opening (dark) at hole_at, the holder's lip 1.5 mm under it round that; held (the
+        holder empty): the lip's ring, its notch on the side away from the opening, the pocket in it dark."""
+        from rammp_feeding.blue_rim import LIP_IN, LIP_OUT, LIP_OUT_SEATED, MOUTH, NOTCH_HALF, RIM_Y, RIM_Z, SOCKET_DEPTH
+        sc = self.sc
+        o, Rc = self.camera_pose()
+        H, W = INTR.height, INTR.width
+        rgb = np.full((H, W, 3), 120.0)
+        on = np.zeros((H, W), bool)
+        t_mid = np.zeros((H, W))
+        if not sc.blue_seen or sc.hole_at is None:
+            return rgb, on, t_mid
+        c, a = np.asarray(sc.hole_at, float), np.radians(sc.hole_yaw_deg)
+        ex, ey = np.array([np.cos(a), np.sin(a)]), np.array([-np.sin(a), np.cos(a)])   # long side; toward the notch
+        z_top, z_lip = c[2], c[2] + RIM_Z
+        blue, lip_c, dark = np.array([30.0, 80.0, 190.0]), np.array([35.0, 90.0, 200.0]), np.array([15.0, 15.0, 20.0])
+        empty = self.held()
+        acc = np.zeros((H, W, 3))
+        vv, uu = np.mgrid[0:H, 0:W].astype(float)
+        offs = [(i + 0.5) / ss - 0.5 for i in range(ss)]
+        for du in offs:
+            for dv in offs:
+                d = np.stack([(uu + du - INTR.cx) / INTR.fx, (vv + dv - INTR.cy) / INTR.fy, np.ones_like(uu)], -1) @ Rc.T
+
+                def at(z):
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        t = (z - o[2]) / d[..., 2]
+                    q = (o + t[..., None] * d)[..., :2] - c[:2]
+                    return t, q @ ex, q @ ey - RIM_Y          # (x from the opening's centre; y from the lip's)
+
+                def box(x, y, L, Wd):
+                    return (np.abs(x) <= L / 2) & (np.abs(y) <= Wd / 2)
+
+                col = np.full((H, W, 3), 120.0)
+                t_l, xl, yl = at(z_lip)
+                if empty:
+                    ring = box(xl, yl, *LIP_OUT) & ~box(xl, yl, *LIP_IN) & ~((yl > 0) & (np.abs(xl) < NOTCH_HALF))
+                    hole = box(xl, yl, *LIP_OUT) & ~ring
+                    col[hole], col[ring] = dark, lip_c
+                    t = np.where(ring, t_l, np.where(hole, t_l * (o[2] - z_lip + SOCKET_DEPTH) / (o[2] - z_lip), 0.0))
+                    cover = ring | hole
+                else:
+                    t_t, xt, yt = at(z_top)
+                    lip = box(xl, yl, *LIP_OUT_SEATED)
+                    top = box(xt, yt, 0.0841, 0.0606)
+                    mouth = box(xt, yt + RIM_Y, *MOUTH)
+                    col[lip] = lip_c
+                    col[top] = blue
+                    col[mouth] = dark
+                    t = np.where(mouth, t_t * (o[2] - z_top + SOCKET_DEPTH) / (o[2] - z_top),
+                                 np.where(top, t_t, np.where(lip, t_l, 0.0)))
+                    cover = lip | top
+                acc += col
+                if du == offs[len(offs) // 2] and dv == offs[len(offs) // 2]:
+                    on, t_mid = cover & (t > 0), t
+        return acc / len(offs) ** 2, on, t_mid
+
+    def render_colour(self) -> np.ndarray:
+        """The wrist camera's colour image (sc.blue): grey, the fjork's blue where it is seen (3 x 3 rays a pixel)."""
+        return np.clip(np.round(self._blue(ss=3)[0]), 0, 255).astype(np.uint8)
 
     def _strip(self):
         """The stand's strip seen from the camera (where the block above does not hide it): its pixels, the depth along

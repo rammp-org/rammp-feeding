@@ -11,6 +11,7 @@ through here, so a stand-in replaces the real sensing everywhere at once:
   opening(robot, arm, out)             the fork's opening on its stand (fork.find)
   strip(robot, arm, out, toward, like) the stand's strip (fork.strip)
   fork_px(robot)                       the fork in the fingers, in the wrist image (fork.fork_px)
+  rim(robot, arm, out, like)           the empty top holder's blue lip (fork.rim; utensil.pick.back_look)
 
 use(Sensing(...)) puts any set of them in place (the tests' own); use(None) goes back to the config's choice.
 """
@@ -33,6 +34,7 @@ class Sensing:
     opening: Callable
     strip: Callable
     fork_px: Callable
+    rim: Callable | None = None                         # (None: fork.rim)
 
 
 _FACE: dict = {}
@@ -72,7 +74,8 @@ def configured() -> Sensing:
         bite=fakes.bite if mouth else deliver.bite,
         opening=fakes.find if holder else fork.find,
         strip=fakes.strip if holder else fork.strip,
-        fork_px=fakes.fork_px if holder else fork.fork_px)
+        fork_px=fakes.fork_px if holder else fork.fork_px,
+        rim=fakes.rim if holder else fork.rim)
 
 
 def now() -> Sensing:

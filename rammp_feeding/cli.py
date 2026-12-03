@@ -23,7 +23,8 @@
     rammp calibrate-scene          the scene camera's pose through the same board, where both cameras see it (from
                                    feeding_start, the wrist camera's route over it and back; after calibrate-wrist)
     rammp capture home|overlook|deliver|fork_look   the arm's joints now as feeding_start / food_detect_start's arm
-                                   shape / the delivery look / over the fork's stand (state_dir). Never moves.
+                                   shape / the delivery look / over the fork's stand (state_dir); also
+                                   utensil.pick.back_look.pose where set (the look at the empty top holder). Never moves.
     rammp pick-fork [--start-at S] [--stop-after S]   from feeding_start: the fork picked up from its stand
                                    (utensil.pick), then home; its steps look, hover, in, hold, lift, out
                                    (rammp_feeding/fork.py)
@@ -75,6 +76,15 @@ STAGES.update({"pick-fork": (PICK_STEPS, PICK_STEPS), "put-fork": (PUT_STEPS, PU
 TIP_FREE = ("check", "state", "capture", "calibrate-wrist", "gripper")   # (and home --direct): no tip model, no wrist
                                                                           # camera
 POSES = CAPTURES + ("fork_look",)                   # rammp capture: the site's poses, and over the fork's stand
+
+
+def poses() -> tuple:
+    """POSES, and utensil.pick.back_look.pose where the site sets one (the look at the empty top holder)."""
+    try:
+        name = (cfg.utensil.pick.get("back_look", None) or {}).get("pose", None)
+    except Exception:                                  # (no utensil.pick in this site's config)
+        name = None
+    return POSES + ((str(name),) if name and str(name) not in POSES else ())
 
 
 def _robot():
@@ -279,8 +289,8 @@ def main(argv=None) -> int:
         ap.error("rammp %s: --stop-after %s, --start-at %s" % (a.command, " | ".join(stops) or "(none)",
                                                                " | ".join(starts) or "(none)"))
     from rammp_feeding.setup_steps import STEPS
-    if a.command == "capture" and (len(a.name) != 1 or a.name[0] not in POSES):
-        ap.error("rammp capture " + " | ".join(POSES))
+    if a.command == "capture" and (len(a.name) != 1 or a.name[0] not in poses()):
+        ap.error("rammp capture " + " | ".join(poses()))
     if a.command == "setup" and not set(a.name) <= set(STEPS):
         ap.error("rammp setup [%s ...]" % " | ".join(STEPS))
     if a.command == "gripper" and (len(a.name) != 1 or a.name[0] not in ("open", "close")):
