@@ -1,5 +1,6 @@
 """The engine's action results, offline: Feeding.execute logs one line (and the event action_result) as each action's
-result goes back to the engine library, on success and on failure, with how long it took -- nothing else changed. The
+result goes back to the engine library, on success and on failure, with how long it took -- nothing else changed; and
+the fingers the pre-check's arm_links reads, through the engine's feed, by the engine's own reader. The
 engine library, its UI and the orchestrator's messages are stubbed (the image has them: tests/test_ros.sh).
 (python3 tests/unit_engine.py)"""
 
@@ -74,6 +75,64 @@ class ErrorCode(unittest.TestCase):
         self.assertEqual(engine.error_code("grasp", MoveError("lift the fork STOPPED")), ("fork_pickup_failed", False))
         self.assertEqual(engine.error_code("place", MoveError("x")), ("fork_putdown_failed", False))
         self.assertEqual(engine.error_code("grasp", FileNotFoundError("x")), ("not_set_up", False))
+
+class _Reached(Exception):
+    """OVER done: the bite stopped there (measure: the wrist camera's reading, not this test's)."""
+
+
+class FingersInFeed(unittest.TestCase):
+    """acquisition.precheck.arm_links' finger check (planner.arm_spheres_fingers) through the engine's own feed: the
+    fingers read by the engine's reader (its self.arm's /gripper_state, as held_check reads them), not the Robot's
+    (under the engine it serves none). OVER checked with arm_links: 0.60 clear, 0.20 refused naming the position."""
+
+    def feed(self, position):
+        import numpy as np
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import acquire as acq, scene
+        from rammp_feeding.arm import Arm
+        from unit_motion import setting
+        from unit_test import site
+        sc = Scene()
+        site(sc)
+        robot = FakeRobot(sc, scene.captured("home"))
+        robot.fingers = None                              # (the ROS Robot under the engine: no position of its own)
+        arm = Arm(robot)
+        robot.raw = np.radians(scene.overlook_joints(arm))
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._meal, e._holding = True, False
+        reads = []
+
+        def state():
+            reads.append(position)
+            return types.SimpleNamespace(position=position, present=True)
+        e.arm = types.SimpleNamespace(gripper_state=state)
+        T = arm.tool()[0]
+
+        def target(robot_, arm_):
+            record.bite()
+            return 0, dict(tool_goal=[float(T[0]) + 0.03, float(T[1]), float(T[2])])
+        with setting({"acquisition.precheck.arm_links": True}), \
+                mock.patch("rammp_feeding.cli.perceive_target", target), \
+                mock.patch.object(acq, "measure", side_effect=_Reached), \
+                mock.patch("rammp_feeding.deliver.deliver", return_value=0):
+            try:
+                e._feed(robot, arm, lambda *a: None)
+            except _Reached:
+                pass
+        self.assertTrue(reads, "the engine's reader never read")
+        return robot
+
+    def test_held_at_060_checked_and_clear(self):
+        with self.assertLogs("rammp", "INFO") as logs:
+            robot = self.feed(0.60)
+        self.assertGreater(len(robot.moves), 0)                         # (OVER ran)
+        self.assertFalse(any("no position served" in m for m in logs.output))
+
+    def test_at_020_refused_with_the_position(self):
+        from rammp_feeding.arm import MoveError
+        with self.assertRaisesRegex(MoveError, r"OVER REFUSED: the fingers at 0.20, outside 0.50..1.00"):
+            self.feed(0.20)
+
 
 if __name__ == "__main__":
     unittest.main()
