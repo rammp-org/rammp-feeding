@@ -4,7 +4,7 @@ food_detect_start, perceive, acquire, the presentation, retract, home: tests/tes
 rammp put-fork (the stand found again by its strip).
 
     python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion] [--blue [--move DX,DY,DEG] [--gone] [--cad]
-                               [--looks N]] [--held [--lost]] [--rise M] [--precheck [--refused]] [--stand DX,DY]
+                               [--looks N]] [--held [--lost]] [--rise M] [--precheck [--refused]] [--stand DX,DY] [--put-empty]
         --fakes: the stand, the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py), where the fake
         robot has them
         --top: a holder the fork leaves straight up (utensil.pick.holder top): put back where it was picked from, the
@@ -18,9 +18,11 @@ rammp put-fork (the stand found again by its strip).
         put-back and the fork put where it is now; past back_look's limits, or the holder gone (--gone): refused,
         "REFUSED AS EXPECTED"; --cad: the empty holder not seen after the pick, the put-back's opening placed from the lip
         by the CAD's offset; --looks: the empty holder found from N looks (utensil.pick.back_look.frames)
-        --held: the fork's hold checked before the swing and the approach (utensil.pick.held_check); --lost: the block
+        --held: the fork's hold checked before the plunge, the swing, the approach and after the bite (utensil.pick.held_check); --lost: the block
         slides off the fingers in the scoop -- the bite stopped before the swing, nothing moved, "REFUSED AS EXPECTED"
         --rise: straight up M (m) clear of the holder before the first planned move (utensil.pick.home_rise_m)
+        --put-empty: the block gone from the fingers after the bite, the put-back refused before it moves
+        (utensil.pick.held_check.put_down, on by default), "REFUSED AS EXPECTED"
         --precheck: the scoop-precheck preset's switches (acquisition.precheck.arm_links, joint_margin_deg 2): the
         arm's wrist and gripper kept off the stand on the bite's acquisition, checked before its plunge; --refused:
         the gripper or the wrist reaches the stand in the scoop -- the bite refused after OVER, before the plunge,
@@ -162,7 +164,7 @@ def main() -> int:
     assert g_at(arm, scene.captured("home")), "the bite did not end home"
     if held:                                         # (checked before the swing and before the approach, held)
         checks = [e for e in events() if e.get("kind") == "fork_held"]
-        assert [c["where"] for c in checks] == ["before the swing", "before the approach"], checks
+        assert [c["where"] for c in checks] == ["before the plunge", "before the swing", "before the approach"], checks
         assert all(c["ok"] for c in checks), checks
     fed = len(robot.moves) - picked
 
@@ -175,6 +177,16 @@ def main() -> int:
         cfg["fakes"]["holder"] = {"centre_m": list(sc.hole_at), "long_deg": sc.hole_yaw_deg}
     in_hole = np.asarray(sc.hole_at) - [0.0, 0.0, float(P.insert_m)]
     robot.grips.clear()
+    if "--put-empty" in sys.argv:                    # (the block went as the arm left the mouth: open, empty fingers)
+        robot.drop_fork()
+        n = len(robot.goals)
+        try:
+            fork.put_down(robot, arm, g)
+        except fork.ForkLost as e:
+            assert len(robot.goals) == n and not robot.grips, "refused, yet something moved"
+            print("REFUSED AS EXPECTED (%s)" % e)
+            return 0
+        raise AssertionError("the put-back went on with nothing in the fingers")
     expect_refusal = blue and top and (gone or math.hypot(*move[:2]) > 0.03 or abs(move[2]) > 15.0)
     try:
         fork.put_down(robot, arm, g)

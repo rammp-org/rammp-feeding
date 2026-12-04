@@ -110,12 +110,22 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # (too near for its stereo): the rim's height from the opening's size in the image
   hold_force: 0.5               # the fork clear of the holder after the pick: the fingers' ceiling for the meal (the
                                 # scoop's turn and the bite shifted it at gripper_force); back to gripper_force at the stand
-  held_check:                   # the fork still in the fingers during feed (the block can slide off open fingers in the
-    use: false                  # scoop): before the swing and before the approach, the fingers' position against where
-    tol: 0.05                   # the firm hold put them after the pick (held_meal_at; else held_at) -- more than tol off,
-                                # or open past lock_margin: the bite stopped there, never taken to the face (event
-                                # fork_held). OFF by default; not yet tried on the robot. No position served, or the fork
-                                # put in by hand (use false above): not checked, logged
+  held_check:                   # the fork still in the fingers (the block can slide off open fingers in the scoop, or as
+    use: false                  # the arm leaves the mouth): the fingers' position against where the firm hold put them
+                                # after the pick (held_meal_at; else held_at) -- more than tol off, or open past
+                                # lock_margin: not held (event fork_held). use: feed checks before the plunge (nothing
+                                # has touched the food), before the swing, before the approach and after the bite
+                                # (retracted first); stopped there, never taken to the face. OFF by default; not yet
+                                # tried on the robot. No position served, or the fork put in by hand (use false above):
+                                # not checked, logged
+    tol: 0.05                   # Snorlax holding: /gripper_state.position flat at 0.59649 for 24.4 s (it reads in
+                                # counts of 1/114 = 0.0088), the hold logged at 0.60-0.61 over 8 picks: more than 0.02
+                                # (two counts) is the fingers moving. The twin read about 0.0027 per mm of slip (0.05
+                                # missed 8 mm, 0.02 caught it). The reading with the block gone was never recorded on
+                                # the robot (inferred: the fingers run on to the commanded open, 0). The fork-held-check
+                                # preset uses 0.02
+    put_down: true              # the put-back refused before it moves where the fingers read as not holding (the same
+                                # rule): open, empty fingers never go into the holder. false: not checked (as before)
   grip_notch_side: null         # the fingers' way round in the opening (insertion tries both): null -- the one whose way
                                 # in keeps the joints furthest from their limits (as before); +y, -y (fingers opening
                                 # along tool x) or +x, -x (along y) -- that tool axis toward the block's notch, where the

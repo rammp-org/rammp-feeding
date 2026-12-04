@@ -5,9 +5,10 @@
 # (both sites; a top holder on tilt30); a bite and the fork's round with the module's own fakes in place of the sensing (rammp_feeding/fakes.py),
 # and with the force and motion switches on; the blue fjork finder (rammp_feeding/blue_rim.py) and the top holder's look before the
 # put-back (utensil.pick.back_look, and from several looks); the fork's hold checked through a bite, and a fork slid
-# off the fingers stopped before the swing (utensil.pick.held_check); a rise clear of the holder before planning on
-# (utensil.pick.home_rise_m); the plunge, scoop and lift checked before the plunge, the arm's wrist and gripper off the
-# holder (acquisition.precheck: tests/unit_precheck.py); the session kit (rammp kit: tests/unit_kit.py).
+# off the fingers stopped before the swing (utensil.pick.held_check), the put-back refused with empty fingers; a rise
+# clear of the holder before planning on (utensil.pick.home_rise_m); the plunge, scoop and lift checked before the
+# plunge, the arm's wrist and gripper off the holder (acquisition.precheck: tests/unit_precheck.py); the session kit
+# (rammp kit: tests/unit_kit.py).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -43,6 +44,8 @@ printf "== the fork's round, its hold checked, a rise before home " # utensil.pi
 $PY tests/test_fork.py --held --rise 0.05 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== the fork slid off the fingers in the scoop: stopped   "
 $PY tests/test_fork.py --held --lost 2>&1 | tail -1 | tee /dev/stderr | grep -q "REFUSED AS EXPECTED" || fail=1
+printf "== the fork gone after the bite: the put-back refused "     # utensil.pick.held_check.put_down (default on)
+$PY tests/test_fork.py --put-empty 2>&1 | tail -1 | tee /dev/stderr | grep -q "REFUSED AS EXPECTED" || fail=1
 printf "== the wrist kept off the stand, checked before the plunge " # acquisition.precheck.arm_links (scoop-precheck)
 $PY tests/test_fork.py --precheck --stand 0.03,0 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30, top: the gripper reaches the holder in the scoop: refused before the plunge "

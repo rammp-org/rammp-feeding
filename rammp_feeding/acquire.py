@@ -389,8 +389,11 @@ def rise(arm: Arm, label: str = "rise") -> None:
                      carrying=label == "lift", links=label == "lift" and links_on())
 
 
-def acquire(robot, arm: Arm, target: dict, out: Path | None, stop_after: str = "", start_at: str = "over") -> int:
-    """over -> measure -> plunge + scoop + lift (the default), or the hover route (stop_after hover30 / hover10)."""
+def acquire(robot, arm: Arm, target: dict, out: Path | None, stop_after: str = "", start_at: str = "over",
+            fingers=None) -> int:
+    """over -> measure -> plunge + scoop + lift (the default), or the hover route (stop_after hover30 / hover10).
+    utensil.pick.held_check: the fork in the fingers before anything moves toward the food (fork.check_held; fingers:
+    the gripper's position reader, None: the robot's gripper_position)."""
     H = A.stepped
     if start_at not in ("over", "plunge", "scoop"):
         raise ValueError("acquire starts at over, plunge or scoop, not %r" % start_at)
@@ -409,6 +412,9 @@ def acquire(robot, arm: Arm, target: dict, out: Path | None, stop_after: str = "
         run_scoop(arm, plan)
         rise(arm, "lift")
         return 0
+    from rammp_feeding import fork
+    fork.check_held(fingers or getattr(robot, "gripper_position", None), "before the plunge",
+                    then="stopped, nothing moved toward the food")
     if start_at == "over":
         over(arm, target)
         if stop_after == "over":

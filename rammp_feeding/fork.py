@@ -1214,39 +1214,53 @@ def held_check_on() -> bool:
     return used() and bool((P().get("held_check", None) or {}).get("use", False))
 
 
-def check_held(read: Callable[[], Optional[float]] | None, where: str) -> None:
-    """utensil.pick.held_check: the fork still in the fingers, before the swing and before the approach (the block can
-    slide off open fingers in the scoop). The fingers' position now (read) against where the firm hold put them after
-    the pick (utensil_state.json held_meal_at, else the hold's held_at): more than held_check.tol off, or open within
-    lock_margin of gripper_open (the hold's own rule: nothing holds them), ForkLost (kept in the state: lost).
-    Off, the fork put in by hand, no position served now or at the pick: not checked (logged). Each check an event
-    (fork_held)."""
-    if not held_check_on():
+HOW_ON = ("pick the fork up (pick_up_fork, rammp pick-fork); or, with the fork placed in the fingers by hand, "
+          "rammp gripper open (the fingers opened on its block: the fork held)")
+
+
+def check_held(read: Callable[[], Optional[float]] | None, where: str, on: bool | None = None,
+               then: str = "stopped, nothing taken to the face") -> None:
+    """utensil.pick.held_check: the fork still in the fingers -- before the plunge, the swing and the approach, and
+    after the bite (the block can slide off open fingers in the scoop, or as the arm leaves the mouth); and, with
+    held_check.put_down (on by default), before the put-back moves toward the holder. The fingers' position now (read)
+    against where the firm hold put them after the pick (utensil_state.json held_meal_at, else the hold's held_at):
+    more than held_check.tol off, or open within lock_margin of gripper_open (the hold's own rule: nothing holds them;
+    judged with no position kept from the pick too), ForkLost (kept in the state: lost); then: what was done about it,
+    for the message. on: the switch (None: held_check.use). Off, the fork put in by hand (utensil.pick.use false), no
+    position served: not checked (logged). Each check an event (fork_held)."""
+    if not (held_check_on() if on is None else (used() and on)):
         return
     p, s = P(), state()
-    tol = float(p.held_check.get("tol", 0.05))
+    tol = float((p.get("held_check", None) or {}).get("tol", 0.05))
     if not s.get("holding"):
         record.event("fork_held", where=where, ok=False, why="not holding")
-        raise ForkLost("%s: the utensil's state says the fork is not in the gripper (utensil.pick.held_check) -- "
-                       "rammp pick-fork, or rammp gripper open with it in the fingers" % where)
+        raise ForkLost("%s: the utensil's state says the fork is not in the gripper (utensil.pick.held_check) -- %s; "
+                       "%s" % (where, then, HOW_ON))
     ref = s.get("held_meal_at", s.get("held_at"))
     at = None if read is None else read()
-    if ref is None or at is None:
-        log.info("    the fork in the fingers %s: not checked (%s)", where,
-                 "no position served now" if at is None else "no position kept from the pick")
-        record.event("fork_held", where=where, ok=None, at=at, ref=ref)
+    if at is None:
+        log.info("    the fork in the fingers %s: not checked (no position served now)", where)
+        record.event("fork_held", where=where, ok=None, at=None, ref=ref)
         return
-    off, open_ = abs(float(at) - float(ref)), float(at) < float(p.gripper_open) + float(p.lock_margin)
-    ok = off <= tol and not open_
-    record.event("fork_held", where=where, ok=ok, at=float(at), ref=float(ref), tol=tol)
+    open_ = float(at) < float(p.gripper_open) + float(p.lock_margin)
+    off = None if ref is None else abs(float(at) - float(ref))
+    ok = not open_ and (off is None or off <= tol)
+    record.event("fork_held", where=where, ok=ok, at=float(at), ref=ref, tol=tol)
     if ok:
-        log.info("    the fork in the fingers %s: at %.2f (held at %.2f)", where, at, ref)
+        log.info("    the fork in the fingers %s: at %.2f (%s)", where, at,
+                 "no position kept from the pick: not open" if ref is None else "held at %.2f" % ref)
         return
-    save_state(dict(s, lost=dict(where=where, at=float(at), ref=float(ref), t=time.time())))   # (holding kept: a
-    # false alarm must not have the next pick close the fingers on the fork; rammp gripper close marks it gone)
-    raise ForkLost("%s: the fingers are at %.2f, held at %.2f after the pick (at most %.2f off, utensil.pick.held_check."
-                   "tol%s): the fork is not in them -- stopped, nothing taken to the face; find the fork, then rammp "
-                   "pick-fork" % (where, at, ref, tol, "; open: nothing holds them" if open_ else ""))
+    save_state(dict(s, lost=dict(where=where, at=float(at), ref=ref, t=time.time())))   # (holding kept: a false
+    # alarm must not have the next pick close the fingers on the fork; rammp gripper close marks it gone)
+    raise ForkLost("%s: the fingers are at %.2f%s%s: the fork is not in them -- %s; find the fork: %s" % (
+        where, at, "" if ref is None else ", held at %.2f after the pick (at most %.2f off, utensil.pick.held_check."
+        "tol)" % (ref, tol), "; open: nothing holds them" if open_ else "", then, HOW_ON))
+
+
+def put_down_check_on() -> bool:
+    """utensil.pick.held_check.put_down (on by default): the put-back refused, before it moves, where the fingers read
+    as not holding the fork."""
+    return bool((P().get("held_check", None) or {}).get("put_down", True))
 
 
 def back_step(r: Run) -> None:
@@ -1448,6 +1462,8 @@ def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str
     if start_at in ("", "back"):
         if not holding():
             raise MoveError("the fork is not in the gripper")
+        check_held(g.position, "before the put-back", on=put_down_check_on(),   # (open, empty fingers into the
+                   then="not put back, nothing moved")                          # holder: never)
         recover(robot, arm)                            # (a pick stopped in the opening: its lift finished first)
     else:                                              # (on from a step that stopped: its opening and orientation)
         r.load()
