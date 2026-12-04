@@ -23,7 +23,7 @@ rammp kit apply retime              shows the diff, keeps a backup, writes state
 rammp kit apply site-t18 --with E=0.53   presets with a {value} ask for it, or take --with
 rammp kit apply --set delivery.approach_n=3.5   one value, the same way
 rammp kit revert                    undo the last apply; --all undoes every one
-rammp kit apply all-new-off         every new switch back to its default (the known-good fallback)
+rammp kit apply all-new-off         every new switch back to its default (the known-good fallback); never a site value
 rammp kit status                    what the layer sets, which presets are in force, development code on or off
 rammp kit doctor                    typos, wrong types, missing poses, RAMMP_SET shadows,
                                     a wrist_mount.json without tool_from_flange_m or unlike arm.tool_from_flange_m (WARN)
@@ -52,7 +52,10 @@ whenever a layer is present.
 
 ### Contact as the datum (force.touch), one at a time
 
-Each preset turns on one item; `rammp kit apply all-new-off` turns them all off again. Thresholds are placeholders
+Each preset turns on one item; `rammp kit apply all-new-off` turns them all off again. It writes only the
+presets' opt-in switches, never a key the site sets (`site-t18`, `force-stand`, `record-on`, `quick-way-in`,
+`pick-speed`, `config/machines/snorlax.yaml`): `force.stand.use`, the finder, `quick_way_in` and `grip_notch_side`
+stay as the site has them, so `force-moving` after it still has the stand's guard to run on. Thresholds are placeholders
 until the robot's numbers exist: take those first (`touch-table`, below).
 
 | preset | what it turns on | run | judge |
@@ -147,8 +150,8 @@ Results are kept in the run folder as `kit_eval.json`. The criteria are in `conf
 | put-fork | the way back ends within 1 deg of fork_look; seated; back-look: the empty holder's lip above image row 340 |
 | retime | every re-timed path within 2 deg of the sent path at a lag of at most 0.25 s; asks whether the food stayed on |
 | swing | ends within 1 deg of deliver.json's joints |
-| force | zero offset at most 3 N (the mean of the readings before the move: an offset, not noise); at rest (`--rest`, 10 s or more): standard deviation of each axis at most 0.3 N; no contact expected: peak under 0.7 of the limit; contact expected: tripped, with the gauge at most 2 N over the limit (rc 8 and a refused presentation then expected) |
-| touch | each touch met along its way (where: the tip's z where the force first rose, how far along, how far on, how soon at rest); from the onset to the arm at rest at most 150 ms, and at a touch's speed (10 mm/s or less) at most 1.5 mm on past the onset; `rammp touch-table` runs: the latest 3-5 touches' heights within 1.5 mm of each other. The same latency and overtravel rows appear in `force` for any guard's stop. Placeholders until robot numbers exist |
+| force | zero offset printed, flagged past 3 N, not judged (the mean of the readings before the move: the estimate's standing bias, 0.9-5.7 N on Snorlax's stand moves with nothing touching); at rest (`--rest`, 10 s or more): standard deviation of each axis at most 0.3 N; no contact expected: peak under 0.7 of the limit; contact expected: tripped, with the gauge at most 2 N over the limit (rc 8 and a refused presentation then expected) |
+| touch | a pass-through (a touch whose `min_travel_m` is past its end, as `force.stand.datum`'s fast leg "into the opening": recorded `expect: nothing`) met nothing, and any contact on it FAILS as early; each other touch met along its way, past its `min_travel_m` (where: the tip's z where the force first rose, how far along, how far on, how soon at rest); from the onset to the arm at rest at most 150 ms, and at a touch's speed (10 mm/s or less) at most 1.5 mm on past the onset; `rammp touch-table` runs: the latest 3-5 touches' heights within 1.5 mm of each other. The same latency and overtravel rows appear in `force` for any guard's stop. Placeholders until robot numbers exist |
 | hold | stiffness 0.03 to 0.7 N/mm, offset at most 8 deg |
 | drink | the handle found with at least 1000 depth points (the engine takes 80; 95-124 came with a normal 71-78 deg wrong), its face at most 10 deg off vertical, its centre within 20 mm of the table (`drinking.table.height_m`, else `workspace.table_height_m`) + `drinking.mug.handle_centre_above_bottom_m` (signed error printed: the synthetic views found it 11-15 mm high), an opening found (its size printed); the cup set down within 15 mm of where it stood (needs `drinking.set_down.use`; else the row says "not judged" and why; with `drinking.set_down.touch` the landing is judged against the hang the bar's touch measured, the log's "landed N mm above where it would"); with `drinking.release_check`, the cup off the fingers after the put-down (the force in front of the handle within 1 N of the empty fingers' there before the pick; else "not judged"); the cup's walk (INFO) between each two finds of the handle that follow each other, in this run or from the previous drinking run's last; the run folders are drinking's `drink_pick`, `drink_sip`, `drink_put_down`, `drink_drink`, `drink_find_handle` |
 | overlook | pieces kept on the first look equal to `--answer pieces=N` (within `overlook.pieces_off_max`, 0); no piece kept (perceive's "no food in the bowl" or "no piece is pickable") is a FAIL; INFO: how many food detections the size filter (`perception.min_box_side_px`) dropped, and the kept boxes' short side in px |

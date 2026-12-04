@@ -1,13 +1,15 @@
-title: "every new switch off -- the known-good fallback (feeding PRs 4-7, drinking 4-5)"
+title: "every new switch off -- the known-good fallback (the opt-in switches of the session kit's presets)"
 why: |
-  Each switch merged in feeding #4-#7 and drinking #4-#5 set to its default (today's behaviour), explicitly, in the kit
-  layer: whatever an earlier preset or local.yaml turned on, this turns off. Leaves the site values (table, holder,
-  offsets), the record and the poses alone.
+  The opt-in switch each of the kit's feature presets turns on, set to its default (today's behaviour), explicitly, in
+  the kit layer: whatever an earlier preset or local.yaml turned on, this turns off. It never writes a key a site
+  preset (site-t18), the robot's base presets (force-stand, record-on, quick-way-in, pick-speed) or the machine file
+  (config/machines/snorlax.yaml) sets: those are the site's values, not new switches (tests/unit_kit.py checks it).
+  So force.stand.use, utensil.pick.quick_way_in, utensil.pick.finder and utensil.pick.grip_notch_side stay as the
+  site has them; the record and the poses as well.
 set:
-  utensil.pick.quick_way_in: false          # feeding #4
   utensil.pick.retrace_put_back: false      # feeding #4
-  force.stand.use: false                    # feeding #5
-  force.plunge.use: false
+  force.moving.use: false                   # feeding #17 (the sliding reference)
+  force.plunge.use: false                   # feeding #5
   delivery.guard_approach: false
   delivery.guard_back_off: false
   delivery.bite_source: joint_torques
@@ -15,8 +17,7 @@ set:
   delivery.hold.use: false
   motion.free_space.retime.use: false       # feeding #6
   delivery.swing_to_joints.use: false
-  utensil.pick.finder: sam3                 # feeding #7
-  utensil.pick.back_look.use: false
+  utensil.pick.back_look.use: false         # feeding #7
   force.stand.datum: false                  # feeding #17 (touch)
   force.stand.lift_n: null
   force.plunge.persist_floor: false
@@ -24,7 +25,6 @@ set:
   utensil.pick.held_check.use: false         # feeding (held check, rise, looks, plan again)
   utensil.pick.home_rise_m: 0.0
   utensil.pick.back_look.frames: 1
-  utensil.pick.grip_notch_side: null
   motion.free_space.validation_replans: 0
   acquisition.precheck.arm_links: false     # feeding (the scoop's check before the plunge)
   acquisition.precheck.joint_margin_deg: 0.0

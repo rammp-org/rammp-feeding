@@ -248,9 +248,18 @@ def resolve(names: list[str], withs: list[str], extra: list[str]) -> dict:
     out = dict(set={}, unset=[], poses={}, names=[], tests=[])
     for n in names:
         p = load_preset(n)
-        for a, prompt in (p.get("ask") or {}).items():
-            if a not in answers:
-                answers[a] = yaml.safe_load(ask(prompt))
+        for a, q in (p.get("ask") or {}).items():
+            if a in answers:
+                continue
+            prompt, default = (q.get("prompt", a), q.get("default", None)) if isinstance(q, dict) else (q, None)
+            if not sys.stdin.isatty():         # (scripted: the preset's own default, said; else refused, named)
+                if default is None:
+                    raise SystemExit("%s needs {%s} (%s) and there is no terminal to ask at: give it with --with "
+                                     "%s=VALUE" % (n, a, prompt, a))
+                print("  {%s} = %s: %s's default (%s); --with %s=VALUE for another" % (a, default, n, prompt, a))
+                answers[a] = default
+                continue
+            answers[a] = yaml.safe_load(ask(prompt, None if default is None else str(default)))
         for k in p["unset"]:
             out["set"].pop(k, None)
             out["unset"].append(k)
@@ -533,8 +542,9 @@ def show(name: str) -> int:
         print("    %-48s (unset)   (now %s)" % (k, _fmt(C.cfg.get(k, UNSET))))
     for k, v in p["poses"].items():
         print("    pose %-43s %s" % (k, v))
-    for a, prompt in p["ask"].items():
-        print("    asks {%s}: %s" % (a, prompt))
+    for a, q in p["ask"].items():
+        print("    asks {%s}: %s" % (a, q.get("prompt", a) if isinstance(q, dict) else q) +
+              (" (without a terminal: %s)" % q["default"] if isinstance(q, dict) and "default" in q else ""))
     if p.get("test"):
         print("  then: rammp kit eval %s" % p["test"])
     return 0

@@ -2864,5 +2864,52 @@ class FlatbotPortability(unittest.TestCase):
         self.assertGreaterEqual(fk["margin_deg"], spec.min_margin_deg)
 
 
+class FirstSample(unittest.TestCase):
+    """A fresh process's first /joint_states (and /ee_state): DDS discovery took 0.4-1.7 s in the twin (once 2.4 s), and
+    the 2 s wait every read had made `rammp touch-table` fail at its first read. The first sample after the Robot is made
+    waits ros.first_sample_s (10 s); every later read keeps 2 s, fresh under 0.5 s."""
+
+    def robot(self):
+        import threading
+        from rammp_feeding.ros import Robot
+        r = object.__new__(Robot)                     # (its state and reads, no rclpy: the callbacks fed by hand)
+        r.check, r._lock, r._joint, r._ee, r._made = (lambda: None), threading.Lock(), None, None, time.time()
+        r._subscribe_ee = lambda: None
+        return r
+
+    def later(self, s, fn):
+        import threading
+        threading.Timer(s, fn).start()
+
+    def test_the_first_joint_sample_waits_past_2_s(self):
+        from rammp_feeding.ros import RobotError
+        r = self.robot()
+        self.later(2.4, lambda: setattr(r, "_joint", (time.time(), np.zeros(7), np.zeros(7))))
+        t0 = time.time()
+        r.joint_sample()                                   # (the twin's slowest: 2.4 s)
+        self.assertGreater(time.time() - t0, 2.3)
+        r._joint = (time.time() - 1.0, np.zeros(7), np.zeros(7))   # (stale: the arm node gone)
+        t0 = time.time()
+        with self.assertRaisesRegex(RobotError, "no fresh /joint_states in 2.0 s"):
+            r.joint_sample()                               # (later reads: 2 s as before)
+        self.assertLess(time.time() - t0, 2.5)
+
+    def test_no_first_joint_sample_by_first_sample_s(self):
+        from rammp_feeding.ros import RobotError
+        r = self.robot()
+        r._made = time.time() - 9.0                        # (made 9 s ago: 1 s of the 10 left)
+        t0 = time.time()
+        with self.assertRaisesRegex(RobotError, "no fresh /joint_states"):
+            r.joint_sample()
+        self.assertLess(time.time() - t0, 2.5)
+
+    def test_the_first_force_estimate_waits_past_its_1_s(self):
+        r = self.robot()
+        self.later(1.5, lambda: setattr(r, "_ee", (time.time(), np.zeros(6))))
+        t0 = time.time()
+        r.ee_wrench(0.1)
+        self.assertGreater(time.time() - t0, 1.4)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

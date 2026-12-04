@@ -38,6 +38,23 @@ from rammp_feeding.config import PARAMS, apply_parameters
 log = logging.getLogger("rammp")
 
 
+
+def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
+    """(error code, recoverable) for an action's failure: by the stage it failed in, a missing calibration, the robot
+    unavailable -- and the fork's lift let go by the engine itself (fork.LiftRecovered: on its stand, retry)."""
+    from rammp_feeding.fork import LiftRecovered
+    if isinstance(e, LiftRecovered):
+        return "fork_pickup_failed", True
+    if isinstance(e, FileNotFoundError) or "not measured" in str(e) or "not calibrated" in str(e):
+        return "not_set_up", False
+    if robot_error and isinstance(e, robot_error):
+        return "robot_unavailable", True
+    return {"locate": ("bowl_not_found", True), "detect": ("bowl_not_found", True),
+            "perceive": ("perception_failed", True), "acquire": ("pickup_failed", False),
+            "deliver": ("delivery_failed", False), "find": ("fork_not_found", True),
+            "grasp": ("fork_pickup_failed", False), "place": ("fork_putdown_failed", False)
+            }.get(stage, ("move_failed", False))
+
 class Feeding(CapabilityEngine):
     display_name = "Eating"
     perception_classes = ["food container", "food"]
@@ -158,15 +175,7 @@ class Feeding(CapabilityEngine):
                 ui.error(f"Couldn't {label.lower()}: {error}.")
             raise
         except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
-            code, recoverable = {"locate": ("bowl_not_found", True), "detect": ("bowl_not_found", True),
-                                 "perceive": ("perception_failed", True), "acquire": ("pickup_failed", False),
-                                 "deliver": ("delivery_failed", False), "find": ("fork_not_found", True),
-                                 "grasp": ("fork_pickup_failed", False), "place": ("fork_putdown_failed", False)
-                                 }.get(stage[0], ("move_failed", False))
-            if isinstance(e, FileNotFoundError) or "not measured" in str(e) or "not calibrated" in str(e):
-                code, recoverable = "not_set_up", False
-            elif isinstance(e, RobotError):
-                code, recoverable = "robot_unavailable", True
+            code, recoverable = error_code(stage[0], e, RobotError)
             error = EngineError(code, str(e), recoverable=recoverable)
             if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
                 ui.error(f"Couldn't {label.lower()}: {error}.")
