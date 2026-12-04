@@ -181,13 +181,15 @@ block's rows at the image's bottom (`back_look.occluded_rows`) clear of it. Each
 `rim_colour.jpg`, `rim_depth.npy`).
 
 Four more, each **off by default and not yet tried on the robot** (off: as before):
-- `utensil.pick.held_check.use`: `feed` checks the fork is still in the fingers before the swing and before the
-  approach: the gripper's position against where the firm hold (`hold_force`) put it after the pick
-  (`utensil_state.json` `held_meal_at`), at most `held_check.tol` (0.05) off and not open within `lock_margin`. Not
-  held: the bite stops there (before the approach: retracted first), never taken to the face, and `feed` fails with
-  `delivery_failed` saying so (event `fork_held`; `utensil_state.json` keeps `lost`, and still says holding: a false
+- `utensil.pick.held_check.use`: `feed` checks the fork is still in the fingers before the plunge (nothing has moved
+  toward the food), before the swing, before the approach and after the bite: the gripper's position against where
+  the firm hold (`hold_force`) put it after the pick (`utensil_state.json` `held_meal_at`), at most `held_check.tol`
+  (0.05; the `fork-held-check` preset: 0.02, two of the robot's 1/114 counts) off and not open within `lock_margin`.
+  Not held: the bite stops there (before the approach and after the bite: retracted first), never taken to the face,
+  and `feed` fails saying so (event `fork_held`; `utensil_state.json` keeps `lost`, and still says holding: a false
   alarm must not have the next pick close the fingers on the fork). No position served, or the fork put in by hand:
-  not checked.
+  not checked. On Snorlax the hold reads flat to one count for 24 s; the reading with the block gone was never
+  recorded there (inferred: the fingers run to the commanded open).
 - `utensil.pick.home_rise_m` (0): held and clear of the holder (a side holder: after the slide out), straight up this
   much more at `home_rise_mps` (null: `lift_mps`) before the first planned move (event `home_rise`). Unlike `lift_m` it
   leaves the put-back's way down, from where the lift ended, and the way-in check alone.
@@ -199,6 +201,11 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   speeds or accelerations past their limits (`LIBRARY_VALIDATION_FAILED`) is asked for again, at most this often
   (event `replan`). Never for a collision, the hold (`CONSTRAINT_VIOLATED` has its own, `replans`), a position limit
   or a discontinuity.
+
+**On by default:** `utensil.pick.held_check.put_down` (`true`): `put_down_fork` (and `rammp put-fork`) refuses before
+anything moves where the fingers read as not holding the fork, by the same rule (a fork hung on the fingers by hand,
+no hold position kept: by the open rule alone). To go on: pick the fork up (`pick_up_fork`), or with the fork placed
+in the fingers by hand, `rammp gripper open` (the CLI; the engine has no action for it). `false`: not checked.
 
 `utensil.pick.grip_notch_side` (null): `+y` / `-y` (the fingers opening along tool x; `+x` / `-x` along y) has the
 pick take the fingers' way round in the opening with that tool axis toward the block's notch, where the blue finder

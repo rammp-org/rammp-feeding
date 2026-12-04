@@ -5,7 +5,7 @@
 # (both sites; a top holder on tilt30); a bite and the fork's round with the module's own fakes in place of the sensing (rammp_feeding/fakes.py),
 # and with the force and motion switches on; the blue fjork finder (rammp_feeding/blue_rim.py) and the top holder's look before the
 # put-back (utensil.pick.back_look, and from several looks); the fork's hold checked through a bite, and a fork slid
-# off the fingers stopped before the swing (utensil.pick.held_check); a rise clear of the holder before planning on
+# off the fingers stopped before the swing (utensil.pick.held_check), the put-back refused with empty fingers; a rise clear of the holder before planning on
 # (utensil.pick.home_rise_m); the session kit (rammp kit: tests/unit_kit.py).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
@@ -41,6 +41,8 @@ printf "== the fork's round, its hold checked, a rise before home " # utensil.pi
 $PY tests/test_fork.py --held --rise 0.05 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== the fork slid off the fingers in the scoop: stopped   "
 $PY tests/test_fork.py --held --lost 2>&1 | tail -1 | tee /dev/stderr | grep -q "REFUSED AS EXPECTED" || fail=1
+printf "== the fork gone after the bite: the put-back refused "     # utensil.pick.held_check.put_down (default on)
+$PY tests/test_fork.py --put-empty 2>&1 | tail -1 | tee /dev/stderr | grep -q "REFUSED AS EXPECTED" || fail=1
 printf "== tilt30: the fork picked up, a bite, the fork hung back "   # the stand on the 30 deg arm, the user to its right
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30, a top holder (straight up, straight back down) "

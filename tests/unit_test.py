@@ -1499,6 +1499,64 @@ class ForkPick(unittest.TestCase):
         with mock.patch.dict(HC, {"use": True}), mock.patch.dict(cfg["utensil"]["pick"], {"use": False}):
             fork.check_held(lambda: 0.0, "before the swing")                 # (the fork put in by hand: not checked)
 
+    def test_the_fork_checked_before_the_plunge_and_after_the_bite(self):
+        """utensil.pick.held_check.use: also before the plunge (nothing has moved toward the food: refused there) and
+        after the bite (retracted first, then refused); off, neither checked."""
+        from unittest import mock
+        from fake_robot import FakeFace
+        from rammp_feeding import acquire as aq, deliver as dv, fork
+        fork.pick_up(self.robot, self.arm, self.g)
+        arm = Arm(self.robot)
+        self.robot.raw = np.radians(scene.overlook_joints(arm))
+        self.robot.drop_fork()
+        HC = cfg["utensil"]["pick"]["held_check"]
+        with mock.patch.object(aq, "over", side_effect=AssertionError("moved")):
+            with self.assertRaises(AssertionError):                    # (off: on to OVER, unchecked)
+                aq.acquire(self.robot, arm, {}, None)
+            with mock.patch.dict(HC, {"use": True}):
+                n = len(self.robot.goals)
+                with self.assertRaisesRegex(fork.ForkLost, "before the plunge: .*nothing moved toward the food"):
+                    aq.acquire(self.robot, arm, {}, None)
+                with self.assertRaisesRegex(fork.ForkLost, "before the plunge"):
+                    aq.acquire(self.robot, arm, {}, None, start_at="plunge")
+                self.assertEqual(len(self.robot.goals), n)
+        with mock.patch.object(dv, "take_bite", return_value=0), mock.patch.object(dv, "retract") as retract:
+            self.assertEqual(dv.deliver(self.robot, arm, FakeFace(self.robot), None, start_at="bite"), 0)   # (off)
+            retract.reset_mock()
+            with mock.patch.dict(HC, {"use": True}):
+                with self.assertRaisesRegex(fork.ForkLost, "after the bite: .*retracted, then stopped"):
+                    dv.deliver(self.robot, arm, FakeFace(self.robot), None, start_at="bite")
+                retract.assert_called_once()
+                self.assertEqual(dv.deliver(self.robot, arm, FakeFace(self.robot), None, start_at="bite",
+                                            fingers=lambda: fork.state()["held_meal_at"]), 0)   # (still held: on)
+
+    def test_the_put_back_refuses_empty_fingers_before_it_moves(self):
+        """utensil.pick.held_check.put_down (on by default): the fingers read as not holding (open past lock_margin,
+        or more than tol from the hold): refused before anything moves, saying how to go on; held: put back. A fork
+        hung on the fingers by hand (rammp gripper open: no hold position kept) judged by the open rule alone.
+        put_down false: not checked, as before."""
+        from unittest import mock
+        from rammp_feeding import fork
+        fork.pick_up(self.robot, self.arm, self.g)
+        self.robot.drop_fork()
+        n = len(self.robot.goals)
+        self.robot.grips.clear()
+        with self.assertRaisesRegex(fork.ForkLost, "before the put-back: the fingers are at 0.00.*not put back, "
+                                                   "nothing moved.*rammp gripper open"):
+            fork.put_down(self.robot, self.arm, self.g)
+        self.assertEqual((len(self.robot.goals), self.robot.grips), (n, []))
+        self.assertTrue(fork.holding())
+        with self.assertRaisesRegex(fork.ForkLost, "at most 0.05 off"):             # (crept 0.08 from the hold)
+            fork.put_down(self.robot, self.arm, fork.Gripper(self.robot.gripper,
+                                                             lambda: fork.state()["held_meal_at"] + 0.08))
+        fork.save_state(dict(holding=True))                                 # (rammp gripper open, the fork by hand)
+        with self.assertRaisesRegex(fork.ForkLost, "open: nothing holds them"):
+            fork.put_down(self.robot, self.arm, self.g)
+        with mock.patch.dict(cfg["utensil"]["pick"]["held_check"], {"put_down": False}), \
+                mock.patch.object(fork, "recover", side_effect=RuntimeError("went on")):
+            with self.assertRaisesRegex(RuntimeError, "went on"):
+                fork.put_down(self.robot, self.arm, self.g)
+
     def test_a_rise_clear_of_the_holder_before_planning_home(self):
         """utensil.pick.home_rise_m: held and clear of the holder, straight up that much more before the first planned
         move, at home_rise_mps (null: lift_mps); 0 (the default): none, as before. The put-back still comes back down

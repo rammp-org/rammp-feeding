@@ -334,8 +334,9 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
     """swing -> look -> approach (alias: present) -> bite -> retract.
     4: no bite (retracted); 7: declined (retracted); 8: the presentation refused (retracted).
     fingers: the gripper's position reader (None: the robot's gripper_position, where it has one), for
-    utensil.pick.held_check (fork.check_held) before the swing and before the approach -- the fork not in the fingers:
-    fork.ForkLost raised, before the swing with nothing moved, before the approach once retracted."""
+    utensil.pick.held_check (fork.check_held) before the swing, before the approach and after the bite -- the fork not
+    in the fingers: fork.ForkLost raised, before the swing with nothing moved, before the approach and after the bite
+    once retracted."""
     from rammp_feeding import fork
     if fingers is None:
         fingers = getattr(robot, "gripper_position", None)
@@ -410,6 +411,11 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
         if norm_stop == "bite":
             return rc
         step("retract")
+        try:                                            # (the block can go as the arm leaves the mouth)
+            fork.check_held(fingers, "after the bite", then="retracted, then stopped")
+        except fork.ForkLost:
+            retract(robot, arm)                         # (away from the user first: the safe direction)
+            raise
         retract(robot, arm)
         return rc
     step("retract")
