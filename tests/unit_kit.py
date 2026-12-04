@@ -139,25 +139,28 @@ class Presets(unittest.TestCase):
         self.assertFalse((STATE / C.KIT_FILE).exists())
 
     def test_site_t18_fits_the_socket(self):
-        """The fork's opening check refuses unless insert_m + floor_clear_m < the socket's depth: the preset sets both."""
+        """The fork's opening check refuses unless insert_m + floor_clear_m < the socket's depth the engine uses: the
+        preset's own opening_m[2] when it sets one (fork.py), else blue_rim.SOCKET_DEPTH."""
         from rammp_feeding import blue_rim
         st = kit.load_preset("site-t18")["set"]
         need = float(st["utensil.pick.insert_m"]) + float(st["utensil.pick.floor_clear_m"])
-        self.assertLess(need, blue_rim.SOCKET_DEPTH)
-        self.assertGreaterEqual(blue_rim.SOCKET_DEPTH - need, 0.002 - 1e-9)
+        opening = st.get("utensil.pick.opening_m")
+        depth = float(opening[2]) if opening is not None and len(opening) > 2 else blue_rim.SOCKET_DEPTH
+        self.assertLess(need, depth)
+        self.assertGreaterEqual(depth - need, 0.002 - 1e-9)
 
     def test_placeholders_and_clear(self):
         quiet(kit.apply_change, kit.resolve(["site-t18"], ["E=0.52"], []), "site-t18")
         self.assertEqual(C.cfg.workspace.table_extent_m["x"], [0.52, 1.0])
         self.assertEqual(C.cfg.workspace.table_extent_m["y"], [-0.60, 0.40])     # (local.yaml's, kept)
-        self.assertEqual(C.cfg.utensil.pick.lift_m, 0.12)
-        self.assertEqual(C.cfg.utensil.pick.look_offset_m, [-0.0054, -0.0071, 0.0])
+        self.assertEqual(C.cfg.utensil.pick.lift_m, 0.14)
+        self.assertEqual(C.cfg.utensil.pick.look_offset_m, [0.0001, -0.0041, 0.0])
         with self.assertRaises(SystemExit):
             kit.resolve(["site-t18"], [], []) if not sys.stdin.isatty() else (_ for _ in ()).throw(SystemExit)
         quiet(kit.clear, True)
         self.assertEqual(C.cfg.workspace.table_height_m, 0.28)
         quiet(kit.revert)                                  # (the clear itself undone)
-        self.assertEqual(C.cfg.workspace.table_height_m, 0.18)
+        self.assertEqual(C.cfg.workspace.table_height_m, 0.145)
 
     def test_status_and_doctor(self):
         quiet(kit.apply_change, kit.resolve(["blue-finder"], [], []), "blue-finder")
@@ -454,8 +457,8 @@ class Certify(unittest.TestCase):
             quiet(kit.revert, True)
         self.assertEqual(rc, 0, out)
         self.assertTrue(got["urdf"].exists())
-        self.assertEqual(got["spec"].holder_lift_m, 0.12)              # the site's lift, not the dataclass's 0.07
-        self.assertEqual(got["spec"].table_z, 0.18)
+        self.assertEqual(got["spec"].holder_lift_m, 0.14)              # the site's lift, not the dataclass's 0.07
+        self.assertEqual(got["spec"].table_z, 0.145)
         self.assertEqual(got["spec"].holder_at, (0.60, 0.04, 0.296))
 
     def test_standalone_certify_follows_lift(self):

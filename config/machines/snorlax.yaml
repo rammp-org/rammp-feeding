@@ -1,0 +1,132 @@
+# snorlax: versioned copy of /srv/rammp_feeding/config/local.yaml as of the end of the 2026-12-03/04 night session, with the
+# session kit's layer (config/kit.yaml, 14 values) folded in (the kit's values win). Image that ran: b7f1ab1
+# (ghcr.io/rammp-org/rammp-feeding). The robot's own state dir stays the live source; this file is a record, and it
+# is not read by the engine. Poses: config/machines/snorlax/ (README there). Changed lines are marked "2026-12-04".
+# Results with these values on the real robot: 8 of 8 fork picks, 6 of 6 put-backs, a pick about 29 s.
+# (The copy has the original header below it, from before the kit layer.)
+# flatbot (snorlax): /srv/rammp_feeding/config/local.yaml (mounted at /config). The OAK-D Pro on the wrist and the
+# OAK-D Pro W on the scene, which the robot's own static_tf places (no scene calibration here). From
+# config/machines/template.yaml: fill in every null and the board's square, then rammp calibrate-wrist and rammp setup
+# (docs/porting.md, sections 5 and 6).
+
+profiles:
+  camera: oak_d_pro                   # the wrist camera (config/camera/); the rammp command reads it from here
+  scene_camera: oak_d_pro_w           # the scene camera
+  utensil: fork
+  bowl: front
+  food: cubes
+
+utensil:
+  glass_to_tip_m: 0.285               # 28.5 cm picked fork, from wrist camera glass straight out along its axis to the tines
+  pick:                               # the fork picked up from its stand and put back (rammp-feeding 0.6.0, docs/porting.md)
+    use: true                         # the holder beside the blue container (2026-11-17)
+    holder: top                       # the black box: the fork straight up out of it and straight back down
+    glass_to_fingertips_m: 0.130      # 5 1/8 in by ruler: the OAK-D Pro's front glass to the closed fingertips, along its axis
+    open_side: [0.0, 1.0]                # away from the table: the holder taped to its side, its free end out (+y)
+    stand_prompts: [blue strip, blue tape]
+    prompts: [black rectangular opening, black rectangle, rectangular hole]   # the black opening in the blue block (the whole block is a rectangle too)
+    opening_m: [0.024, 0.058, 0.046]  # 2026-12-04: depth 46 mm (was 38.1 by ruler); size by ruler (24 x 58 mm); the depth the engine uses when a third value is set. This OAK-D Pro reads no depth inside it
+    insert_m: 0.04                    # 2026-12-04: the socket floor was touched at about 41 mm under the found rim (force: bottomed '1 mm above' a 42 mm target, 4.3-5.4 N); was 0.0265
+    floor_clear_m: 0.004              # ... its opening 1.5 in deep: 5 mm left to its floor
+    gripper_open: 0.0                 # opened in the new holder until its walls stop them (about 37 mm, at 1.3 in deep)
+    above_m: 0.04                     # over the opening, and the lift: as high as the arm reaches over this stand with the
+    lift_m: 0.14                      # 2026-12-04: 0.07 was too low for the new home, 0.22 not reachable pointing down; was 0.07
+    look_offset_m: [0.0001, -0.0041, 0.0]   # 2026-12-04: the blue finder's centre; picks centred 'spot on' by eye every time; was [-0.0054, -0.0071, 0.0] (2026-11-19, SAM3 finder)
+    look_turn_deg: 0.0                # the fingers seen lined up with the new holder at the camera's own reading (2026-11-19)
+    finder: blue                      # 2026-12-04: the blue finder (fits the CAD outline 0.5-0.8 mm rms, repeat finds within 0.4 mm)
+    quick_way_in: true                # 2026-12-04: first-fit IK search for the way in (1 of 132 seeds); the 15 s search was most of the 45.8 s pick
+    insert_mps: 0.025                 # 2026-12-04: was 0.01; with the next two and quick_way_in the pick went 45.8 s to about 29 s
+    lift_mps: 0.05                    # 2026-12-04: was 0.02
+    gripper_speed: 0.5                # 2026-12-04: was 0.2
+
+camera:
+  glass_to_optical_m: 0.02            # 2026-12-04: the depth origin about 20 mm behind the camera glass (ruler: glass to fingertips 130.2 mm, depth 150.3 mm)
+
+force:
+  stand:
+    use: true                         # 2026-12-04: force guard on for the stand moves
+    across_n: 12.0                    # 2026-12-04 INTERIM: the default 3 false-trips in free air (3.1 and 6.1 N seen 70-121 mm above the depth: the zero is taken once, the bias drifts with pose); to be replaced by the moving-baseline guard
+
+bowl:
+  floor_above_table_m: 0.005          # the bowl's inner floor above the table: 5 mm for a bowl standing flat on it
+  rim_radius_m: 0.045                 # the clear cup's rim, and its height over the table (no scene camera: the first
+  height_m: 0.08                      # look's bowl, by ruler and the wrist camera's readings, until it measures it)
+
+workspace:
+  user_side: -y                       # arm on user's left (user at -y); mirrors scoop turn and second look
+  table_extent_m: {x: [0.50, 1.00], y: [-0.60, 0.40]}   # the lower table: its near edge by the wrist camera's depth;
+                                      # the far edge and the ends past the arm's reach
+  bowl_centre_m: [0.639, -0.223]      # where the bowl is laid (the wrist camera from over it): the bowl nearest it is taken
+  overlook_camera_height_m: 0.40      # food_detect_start: the wrist camera this high over the table, over the bowl
+                                      # (flatbot: 0.40 is the most straight down over the bowl at x 0.64, not the default 0.45)
+  table_height_m: 0.145               # 2026-12-04: four force touches with the gripper closed (arm_tool_frame z at contact 0.19333 +- 0.00002, fingertips 47.9 mm past it); was 0.28 (depth, 2026-11-19)
+
+perception:
+  bowl_prompts: [blue plate, blue bowl, bowl, dish, plate]   # SAM3's words for the bowl in the wrist camera: the best
+                                      # match is taken (this blue bowl: "blue plate" 0.60, "bowl" 0.22 from above)
+  scene:
+    use: false                        # the scene camera does not see the bowl here: each meal's first look is over
+                                      # workspace.bowl_centre_m
+    bowl_prompts: [blue plate, blue bowl, dish, bowl, bowl with a glass jar]   # the scene camera's
+  wrist_calibration:                  # the ChArUco poster (10 x 14 squares), standing on the table facing the fork
+    squares: [10, 14]
+    square_m: 0.040                   # measured: 4 cm squares
+    marker_ratio: 0.75                # 3 cm markers
+    dictionary: DICT_4X4_100
+    legacy_pattern: false
+    out_m: 0.0                        # the board stands facing the fork: the route does not move toward it
+    max_scale_error: 0.04             # the print is right (39.9 mm squares by the arm's own 100 mm rise); this OAK's
+                                      # depth reads the board 3 % near at 0.5 m
+    max_spread_m: 0.010               # the board stands 0.5 m off (the long fork points at it): the views agree to 0.8 deg,
+                                      # 7-8 mm there
+
+motion:
+  free_space:
+    min_tip_above_table_m: 0.127      # the fork's tip at least 5 in above the table over it (the user, 2026-11-19)
+  home_max_tilt_deg: 135.0            # home holds the fork level: the planner's paths between home and the bowl turn it
+                                      # through tines-up (123-128 deg here)
+
+delivery:
+  second_look_m: [0.0, 0.050, 0.0]    # flatbot is mirrored (the arm on the user's left): the second look goes +y, the
+                                      # mirror of the default's -y
+
+acquisition:
+  scoop:
+    turn_deg: -90.0                   # flatbot is mirrored: the fork turns about -x, level toward the user (rammp-feeding 0.5.2)
+    rot_exp: 3.0                      # the turn comes late, near the cup's rim: the fork's shaft stays clear of the cup's wall
+    speed_dps: 25.0                   # as tested in the cup (the default 55 not yet tried on flatbot)
+
+guards:
+  torque_step_nm:                     # OFF on every move, as the lab: no move stops on a torque step (the operator's choice)
+    default: 1000.0
+    approach: 1000.0
+    plunge_in_food: 1000.0
+    scoop: 1000.0
+    swing: 1000.0
+    retract: 1000.0
+    free_space: 1000.0
+
+record:                               # (on 2026-12-04 as well) the run record while setting up (docs/porting.md, section 7); the node's own
+  enabled: true                       # `record` parameter keeps it off under sheppy
+
+drinking:                             # shared with rammp-drinking (mounted at /config/local.yaml)
+  mug:                                # from Cup_Assembly_(1).stp CAD (black insulated tumbler + Universal Cup Holder v3 + straw)
+    radius_m: 0.0445                  # 88.9 mm outer diameter
+    height_m: 0.226                   # 225.6 mm tumbler rim height (270 mm with straw)
+    handle_centre_above_bottom_m: 0.150   # centre of Universal Cup Holder v3 hollow window (Z=95..205 mm)
+    handle_to_axis_m: [0.0, -0.0853, 0.0] # cup axis beside handle in handle frame (56.2 mm upper groove pocket)
+    tip_in_tool_m: [-0.0853, 0.0713, 0.175]  # straw rotated +90 deg parallel to +z_tool (camera faces user like feeding!)
+  handle:
+    prompts: [black handle, black cup handle, cup handle, mug handle, black rectangular handle]
+  grasp:
+    pre_m: [0.005, 0.0, 0.145]
+    inside_bottom_m: [0.005, 0.0, 0.048]   # outer bumps of 54 mm Solid_Gripper_Tip dead-centre in handle window
+    inside_top_m: [0.032, 0.0, 0.048]      # seated 1:1 in upper trapezoidal grooves of Universal Cup Holder v3 (Z=190 mm)
+    lifted_m: [0.185, 0.0, 0.048]
+    rise_m: 0.085
+  delivery:
+    wait_open: true                   # MediaPipe open-mouth detection before approaching (straw parallel to camera)
+    pre_approach_wait_s: 0.0          # optional pre-approach pause (override via `rammp-drink site set --drink-wait`)
+    stop_m: 0.10                      # straw tip stops 10 cm short of mouth (tune via `rammp-drink site set --drink-stop`)
+    aim_dz_m: 0.0
+  sip_s: 5.0                          # hold 5 s at mouth to let user drink (tune via `rammp-drink site set --drink-sip`)

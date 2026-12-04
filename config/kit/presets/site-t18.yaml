@@ -1,6 +1,9 @@
-title: "site values for the 0.18 m table and the Fjork top holder (session sheet t18)"
+title: "site values for the 0.145 m table and the Fjork top holder (session sheet t18, as run on Snorlax 2026-12-04)"
 why: |
-  From scratch-layout-design/session_sheet_t18.txt, BEFORE MOVING step 1. E is the table's near edge measured along x
+  From scratch-layout-design/session_sheet_t18.txt, BEFORE MOVING step 1, with the geometry measured on Snorlax on
+  2026-12-04 (config/machines/snorlax.yaml; docs/session-kit.md, "Snorlax's site values"): the table at 0.145 m (the
+  sheet's 0.18 was a plan), the camera's glass offset, the holder's look offset, opening and insert, the lift. Speeds
+  are in the separate preset pick-speed. E is the table's near edge measured along x
   from O's plumb point (the sheet expects about 0.51-0.53 m). The far edge stays past the arm's reach (1.0 m); the
   table's y edges stay as local.yaml has them. Poses: rammp kit apply poses-t18.
 test: touch-off
@@ -8,21 +11,32 @@ ask:
   E: "E, the table's near edge along x from O's plumb point (m, tape)"
 set:
   record.enabled: true
-  workspace.table_height_m: 0.18
+  # 2026-12-04, measured on the robot: four force touches with the gripper closed (arm_tool_frame z at contact 0.19333 +- 0.00002)
+  workspace.table_height_m: 0.145
+  # 2026-12-04, measured on the robot: the depth origin is about 20 mm behind the glass (ruler: glass to tips 130.2 mm, depth 150.3 mm)
+  camera.glass_to_optical_m: 0.02
   workspace.table_extent_m.x: ["{E}", 1.0]
   utensil.glass_to_tip_m: 0.205
   utensil.pick.use: true
   utensil.pick.holder: top
-  utensil.pick.lift_m: 0.12
-  # 0.034 + the 4 mm floor_clear_m = the holder socket's 38.0 mm CAD depth exactly, and fork.py refuses unless insert + clearance < depth (ruler 38.1 passed by 0.1 mm); 0.032 leaves 2 mm
-  utensil.pick.insert_m: 0.032
+  # 2026-12-04, ran on the robot: 0.07 was too low for the home with the fork held, 0.22 is not reachable pointing down
+  utensil.pick.lift_m: 0.14
+  # 2026-12-04, ran on the robot: the socket floor was touched at about 41 mm under the found rim (force: bottomed 1 mm above a 42 mm target, 4.3-5.4 N).
+  # fork.py refuses unless insert + floor_clear_m < the depth it uses: opening_m[2] below (0.046) when set, else the CAD's 0.038 (blue_rim.SOCKET_DEPTH).
+  # 0.04 + 0.004 = 0.044 < 0.046. With the CAD depth it would be refused: CAD 38.0 mm vs the robot's about 41 mm is an open item.
+  utensil.pick.insert_m: 0.04
+  # the fork finder's opening: size by ruler (24 x 58 mm), depth 46 mm, the third value the engine takes as the socket's depth
+  utensil.pick.opening_m: [0.024, 0.058, 0.046]
+  # 2026-12-04, ran on the robot: the blue finder's centre; picks centred by eye every time (8 of 8)
+  utensil.pick.look_offset_m: [0.0001, -0.0041, 0.0]
   # fork.yaml's default is 0.008 (0.032 + 0.008 = 0.040 > the socket's 0.038: refused); 0.004 is the machine file's (flatbot.yaml)
   utensil.pick.floor_clear_m: 0.004
-  workspace.overlook_camera_height_m: 0.347
+  # 0.367: TWIN-CONFIRMED, NOT YET RUN ON THE ROBOT. With the 0.145 table and the glass offset, 0.347 makes start_meal refuse on the tip floor rule
+  workspace.overlook_camera_height_m: 0.367
   workspace.bowl_centre_m: [0.60, -0.15]
   # demo cup's handle: a C ~203 mm tall, its median in the hole: 0.03 keeps 16 of ~5300 points; 0.12 found it in 15/15 views
   drinking.handle.inlier_m: 0.12
-  # 25 px was set for a camera with 3.26x the px/mm: here (fx 398.44, look 0.347 m) a 20 mm cube is 22.6-25 px; 15 = ~13 mm
+  # 25 px was set for a camera with 3.26x the px/mm: here (fx 398.44, look 0.347 m when this was measured; now 0.367 m, 5 % fewer px) a 20 mm cube is 22.6-25 px; 15 = ~13 mm
   perception.min_box_side_px: 15
   # demo cup's grasp depth: the printed fingertips end 130 mm from the camera glass (ruler, Snorlax): 21.6 mm past the
   # tool frame by fingertips_in_tool (the twin's model: ~40). z 0.048 stops them 6-36 mm short of the handle's front

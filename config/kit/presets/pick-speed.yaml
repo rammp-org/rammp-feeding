@@ -1,0 +1,14 @@
+title: "faster fork pick and put-back: the way in at 25 mm/s, the lift at 50 mm/s, the gripper at 0.5 (apply with quick-way-in)"
+why: |
+  Ran on Snorlax 2026-12-04 with site-t18's geometry: 8 of 8 picks, 6 of 6 put-backs. Together with the quick-way-in preset the
+  pick went from 45.8 s to about 29 s wall clock (put-back about 26 s): the time had gone into a 15 s IK search and
+  into straight lines at 10 and 20 mm/s. The defaults (config/utensil/fork.yaml) are unchanged.
+test: pick-fork
+set:
+  record.enabled: true
+  # was 0.01: into the opening and out of it
+  utensil.pick.insert_mps: 0.025
+  # was 0.02
+  utensil.pick.lift_mps: 0.05
+  # was 0.2
+  utensil.pick.gripper_speed: 0.5
