@@ -12,6 +12,11 @@
   lift     then straight up, the utensil level, to food_detect_start's height: the whole arm clear of the planner's
            world, where the swing starts
   measure  what is under the tip (sensing.under: the wrist camera's depth, or the fake food's)
+  precheck before the plunge starts (acquisition.precheck): the plunge, the scoop and the lift planned as one motion
+           and checked as they will run -- every limited joint joint_margin_deg from its limit, the checks each part
+           gets when it starts (our tip floor, the utensil against our boxes), and with arm_links the arm's wrist and
+           gripper against our boxes (the fork's stand) -- a refusal naming the part, the joint or link, the limit or
+           box, and how far along; nothing in the food (event precheck)
   pick     over -> a fresh depth reading from there -> plunge -> scoop, planned before the plunge starts (no pause);
            a plunge that ran keeps the piece's height and where it ended with the bite (acquire/food.json): a scoop
            run on its own (--start-at scoop) starts from there
@@ -36,7 +41,7 @@ import numpy as np
 from rammp_feeding import fakes, force, record, scene, sensing
 from rammp_feeding.arm import Arm, MoveError, TorqueGuard
 from rammp_feeding.config import cfg
-from rammp_feeding.geometry import axis, max_step, rot
+from rammp_feeding.geometry import axis, densify, max_step, rot
 
 log = logging.getLogger("rammp")
 A = cfg.acquisition
@@ -67,7 +72,7 @@ def over(arm: Arm, target: dict) -> None:
     T, R = arm.tool(q)
     goal = np.array(target["tool_goal"], float)
     record.event("over", goal=goal, across_m=math.hypot(*(goal[:2] - T[:2])))
-    arm.straight(goal, R, float(A.over_speed_mps), "OVER")
+    arm.straight(goal, R, float(A.over_speed_mps), "OVER", links=links_on())
 
 
 def plunge_depth(u: dict, tip_z: float) -> tuple[float, Food]:
@@ -129,6 +134,8 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     scoop = plan_scoop(arm, path[-1], T0 - np.array([0, 0, down]), R0, food) if scoop_after else None
     log.info("    plunge: %.0f mm down, slow from %.0f mm; %.1f s", 1000 * down, 1000 * slow_at, sum(durations))
     record.event("plunge_plan", down_m=down, food_height_m=food.height, slow_at_m=slow_at, under=u)
+    precheck(arm, [("plunge", path)] + ([("scoop", scoop["path"]), ("lift", lift_path(arm, scoop["path"][-1]))]
+                                        if scoop is not None else []), "the plunge")
     # the contact guard, zoned by depth: strict above the food (the rim, a wrong reading), a firm piece's piercing
     # allowed once the tines are in it; the bowl is kept off by where the plunge ends, not by the guard
     guard, in_food = TorqueGuard(float(G.default)), u["gap_top"] - float(A.plunge.in_food_from_above_m)
@@ -167,6 +174,7 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
         food = Food(food.height, food.floor_m + max(0.0, left))
         if scoop is not None:                         # (planned from the planned end: again from here)
             scoop = plan_scoop(arm, arm.q(), *arm.tool(), food)
+            precheck(arm, [("scoop", scoop["path"]), ("lift", lift_path(arm, scoop["path"][-1]))], "the scoop")
     finally:
         if fg is not None:
             fg.save()
@@ -221,7 +229,7 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food) -> dict:
 
 def run_scoop(arm: Arm, plan: dict) -> None:
     path = [arm.q()] + plan["path"][1:]
-    arm.check_world(path, "scoop", inside=("bowl",), carrying=True)
+    arm.check_world(path, "scoop", inside=("bowl",), carrying=True, links=links_on())
     guard, worst, food_log = TorqueGuard(float(G.scoop)), [0.0], []
 
     def food_on_path(q, tau, t):
@@ -242,6 +250,105 @@ def run_scoop(arm: Arm, plan: dict) -> None:
     finally:
         record.save_arrays("scoop_food_path", planned=plan["plan"], actual=np.array(food_log, float))
     log.info("    scoop: worst %.1f mm off the food's path", 1000 * worst[0])
+
+
+# ------------------------------------------------------------------ the check before the plunge
+def precheck_on() -> bool:
+    return bool(cfg.get("acquisition.precheck.use", True))
+
+
+def links_on() -> bool:
+    """acquisition.precheck.arm_links: the arm's own wrist and gripper checked on acquisition's paths."""
+    return precheck_on() and bool(cfg.get("acquisition.precheck.arm_links", False))
+
+
+def lift_path(arm: Arm, q) -> list:
+    """The lift as rise(arm, "lift") will run it from joints q: straight up to food_detect_start's height, the utensil's
+    orientation held."""
+    T, R = arm.tool(q)
+    top = scene.overlook_goal(arm)[0][2]
+    if top - T[2] <= float(cfg.motion.arrived_m):
+        return [list(q)]
+    path, why, _ = arm.line(q, np.array([T[0], T[1], top]), R)
+    if path is None:
+        raise MoveError("no continuous lift from where the scoop ends (%s) -- nothing moved" % why)
+    return path
+
+
+def precheck(arm: Arm, parts: list, before: str) -> None:
+    """parts [(name, joint path)], one motion in order (the plunge, the scoop, the lift), checked as it will run before
+    `before` starts: MoveError naming the part, the joint or link, the limit or box, and how far along; nothing moved.
+    Every limited joint acquisition.precheck.joint_margin_deg from its limit (or no nearer than the motion's start
+    already is); the scoop and the lift against our tip floor and the utensil against our boxes, as each gets when it
+    starts (Arm.check_world); with arm_links, the arm's wrist and gripper against our boxes on each part. The event
+    precheck: what was checked and the nearest each came."""
+    if not precheck_on():
+        return
+    P = A.precheck
+    step = float(cfg.motion.free_space.check_step_deg)
+    dense = [(name, densify(path, step)) for name, path in parts]
+    total = sum(len(qs) for _, qs in dense) - 1
+
+    def where(i: int, k: int, n: int) -> str:
+        """part i's sample k of n: how far along it, and along the whole motion."""
+        done = sum(len(qs) for _, qs in dense[:i]) + k
+        return "the %s %d%% along (%d%% of %s)" % (dense[i][0], round(100 * k / max(1, n - 1)),
+                                                round(100 * done / max(1, total)), " + ".join(n_ for n_, _ in parts))
+
+    def refuse(why: str, **ev) -> None:
+        record.event("precheck", outcome="refused", before=before, why=why, **ev)
+        raise MoveError("acquire REFUSED before %s starts: %s -- nothing moved" % (before, why))
+
+    # every limited joint, its margin_deg kept (or no nearer than where the motion starts)
+    want = min(float(P.joint_margin_deg), arm.margin(dense[0][1][0]))
+    least = (math.inf, 0, 0, 0)
+    for i, (name, qs) in enumerate(dense):
+        for k, q in enumerate(qs):
+            for j, lim in arm.limits.items():
+                m = lim - abs(q[j])
+                if m < least[0]:
+                    least = (m, i, k, j)
+    m, i, k, j = least
+    q = dense[i][1][k]
+    if m < want - 1e-6:
+        refuse("joint %d at %.1f deg, %.1f deg from its limit (%.1f; at least %.1f wanted), %s" % (
+            j + 1, q[j], m, math.copysign(arm.limits[j], q[j]), want, where(i, k, len(dense[i][1]))),
+            joint=j + 1, joint_deg=float(q[j]), margin_deg=float(m), part=dense[i][0])
+    ev = dict(joint_margin_deg=round(float(m), 2), joint=j + 1)
+    # the checks each part gets when it starts, now (the plunge's own: run by plunge before it moves)
+    for name, path in parts:
+        if name != "plunge":
+            try:
+                arm.check_world(path, name, inside=("bowl",), carrying=True)
+            except MoveError as e:
+                refuse(str(e).replace(" -- not moving", ""), part=name)
+    # the arm's wrist and gripper against our boxes (the fork's stand), each part as it runs
+    if links_on():
+        nearest = (math.inf, "", "", "")
+        for i, (name, path) in enumerate(parts):
+            boxes = arm.world_boxes(("bowl",), carrying=name != "plunge")
+            got = arm.link_gaps(path, boxes)
+            if got is None:
+                continue
+            gap, names, qs = got
+            need = float(cfg.motion.free_space.utensil_clearance_m)
+            if i == 0:                                    # (no nearer than the motion's start already is)
+                need = np.minimum(need, gap[0])
+            short = gap - need + 1e-6
+            k, s, b = np.unravel_index(int(np.argmin(short)), short.shape)
+            if short[k, s, b] < 0:
+                g = float(gap[k, s, b])
+                refuse("the arm's %s %.0f mm %s %s, %s" % (names[s], 1000 * abs(g), "into" if g < 0 else "from",
+                                                            boxes[3][b], where(i, k, len(qs))),
+                       link=names[s], obstacle=boxes[3][b], gap_m=round(g, 4), part=name)
+            if gap[k, s, b] < nearest[0]:
+                nearest = (float(gap[k, s, b]), names[s], boxes[3][b], name)
+        if nearest[1]:
+            ev.update(link_gap_m=round(nearest[0], 4), link=nearest[1], obstacle=nearest[2], part=nearest[3])
+    record.event("precheck", outcome="clear", before=before, parts=[n for n, _ in parts], **ev)
+    log.info("    checked before %s: %s; joints >= %.1f deg from their limits%s", before,
+             " + ".join(n for n, _ in parts), m, "; the wrist and gripper %.0f mm from %s" % (
+                 1000 * ev["link_gap_m"], ev["obstacle"]) if "link_gap_m" in ev else "")
 
 
 # ------------------------------------------------------------------ the hover route
@@ -279,7 +386,7 @@ def rise(arm: Arm, label: str = "rise") -> None:
     top = scene.overlook_goal(arm)[0][2]
     if top - T[2] > float(cfg.motion.arrived_m):
         arm.straight(np.array([T[0], T[1], top]), R, float(A.stepped.rise_mps), label, inside=("bowl",),
-                     carrying=label == "lift")
+                     carrying=label == "lift", links=label == "lift" and links_on())
 
 
 def acquire(robot, arm: Arm, target: dict, out: Path | None, stop_after: str = "", start_at: str = "over",
@@ -300,7 +407,9 @@ def acquire(robot, arm: Arm, target: dict, out: Path | None, stop_after: str = "
             raise MoveError("not where this bite's plunge ended (%.1f deg away) -- not scooping from here"
                             % max_step(q, kept["joints_deg"]))
         T, R = arm.tool(q)
-        run_scoop(arm, plan_scoop(arm, q, T, R, Food(kept["height"], kept["floor_m"])))
+        plan = plan_scoop(arm, q, T, R, Food(kept["height"], kept["floor_m"]))
+        precheck(arm, [("scoop", plan["path"]), ("lift", lift_path(arm, plan["path"][-1]))], "the scoop")
+        run_scoop(arm, plan)
         rise(arm, "lift")
         return 0
     from rammp_feeding import fork
