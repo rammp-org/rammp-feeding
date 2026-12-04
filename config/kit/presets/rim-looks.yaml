@@ -1,0 +1,9 @@
+title: "the put-back finds the empty holder from 3 looks, their median (utensil.pick.back_look.frames)"
+why: |
+  The blue finder's empty-holder centre spread 1.3-2.0 mm between frames on real frames (mostly depth noise along the
+  view axis; the seated block: 0.4 mm). Each look is a colour frame and its own depth median, so 3 looks cost about 3x
+  one look's time (logged: "the empty holder from 3 looks ... s", event rim_looks). Needs back_look.use (a top holder).
+test: put-fork
+set:
+  record.enabled: true
+  utensil.pick.back_look.frames: 3

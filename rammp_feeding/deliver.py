@@ -223,12 +223,15 @@ def observe_mouth(robot, arm: Arm, face, out: Path | None, wait_open: bool = Tru
 
 
 def present(robot, arm: Arm, face, out: Path | None, wait_open: bool = True, open_timeout_s: float | None = None,
-            pre_approach_wait_s: float | None = None) -> int:
+            pre_approach_wait_s: float | None = None, fingers=None) -> int:
+    """fingers: the gripper's position reader, for utensil.pick.held_check before the approach (fork.check_held)."""
+    from rammp_feeding import fork
     rc, mouth = observe_mouth(robot, arm, face, out, wait_open, open_timeout_s)
     if rc != 0 or mouth is None:
         return rc
     wait_s = float(DL.get("pre_approach_wait_s", 0.0) if pre_approach_wait_s is None else pre_approach_wait_s)
     wait_before_approach(robot, wait_s)
+    fork.check_held(fingers, "before the approach")
     approach(arm, mouth)
     return 0
 
@@ -327,9 +330,15 @@ def retract(robot, arm: Arm) -> None:
 
 def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start_at: str = "swing",
             wait_open: bool = True, open_timeout_s: float | None = None, bite_timeout_s: float | None = None,
-            settle_s: float | None = None, step=None) -> int:
+            settle_s: float | None = None, step=None, fingers=None) -> int:
     """swing -> look -> approach (alias: present) -> bite -> retract.
-    4: no bite (retracted); 7: declined (retracted); 8: the presentation refused (retracted)."""
+    4: no bite (retracted); 7: declined (retracted); 8: the presentation refused (retracted).
+    fingers: the gripper's position reader (None: the robot's gripper_position, where it has one), for
+    utensil.pick.held_check (fork.check_held) before the swing and before the approach -- the fork not in the fingers:
+    fork.ForkLost raised, before the swing with nothing moved, before the approach once retracted."""
+    from rammp_feeding import fork
+    if fingers is None:
+        fingers = getattr(robot, "gripper_position", None)
     stages = ["swing", "look", "approach", "bite", "retract"]
     norm_start = "look" if start_at == "present" else start_at
     norm_stop = "approach" if stop_after == "present" else stop_after
@@ -342,6 +351,7 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
             scene.measured_mouth(mouth, axis(arm.tool()[1]))
     if "swing" in run:
         step("swing")
+        fork.check_held(fingers, "before the swing")
         swing(arm)
         if norm_stop == "swing":
             return 0
@@ -349,7 +359,12 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
         # Classic combined present path (retracting on decline/refusal for safety)
         step("present")
         try:
-            rc = present(robot, arm, face, out, wait_open, open_timeout_s)
+            rc = present(robot, arm, face, out, wait_open, open_timeout_s, fingers=fingers)
+        except fork.ForkLost as e:                     # (not a refused presentation: the action fails, said so)
+            log.info("    %s -- retracting", e)
+            step("retract")
+            retract(robot, arm)
+            raise
         except MoveError as e:
             log.info("    the presentation stopped (%s) -- retracting", e)
             record.event("present_refused", why=str(e))
@@ -379,6 +394,7 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
             if mouth is None:
                 raise MoveError("no measured mouth yet -- run `rammp deliver --start-at look --stop-after look` first")
             wait_before_approach(robot, float(DL.get("pre_approach_wait_s", 0.0)))
+            fork.check_held(fingers, "before the approach")
             approach(arm, mouth)
             if norm_stop == "approach":
                 return 0

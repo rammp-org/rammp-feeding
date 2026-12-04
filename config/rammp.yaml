@@ -106,6 +106,10 @@ motion:
     timeout_s: 30
     replans: 4                  # a path that fails our check, or that the planner refuses for bending its hold: plan
                                 # again (cuRobo's paths differ), at most this often
+    validation_replans: 0       # the planner's own post-validation refusing its path for a joint's speed or acceleration
+                                # past its limit (LIBRARY_VALIDATION_FAILED, e.g. J2 on Snorlax; the same request then
+                                # planned): asked again at most this often, logged (event replan). Any other refusal
+                                # (collision, the hold, a position limit, a discontinuity): never. 0: none (as before)
     short_way_slack_deg: 30     # travel(short_way): the tool's bearing from the base turning within this of the short way
     retrace_onto_deg: 30        # Arm.retrace: from this far off a path's end (joints), a joint line onto it first
     check_step_deg: 0.5         # a planned path is checked as it will run: sampled this finely on the furthest joint

@@ -1465,6 +1465,140 @@ class ForkPick(unittest.TestCase):
         self.assertEqual(len(self.robot.goals), n)                  # (nothing moved: not risen)
         self.assertTrue(fork.state()["holding"])
 
+    def test_a_fork_lost_from_the_fingers_is_never_taken_to_the_face(self):
+        """utensil.pick.held_check: the fingers' position against where the firm hold put them after the pick. Off (the
+        default): not checked. On: held, the bite goes on; the block slid off the open fingers (they spring open),
+        refused before the swing with nothing moved, or before the approach once retracted -- the approach never run."""
+        from unittest import mock
+        from fake_robot import FakeFace
+        from rammp_feeding import deliver as dv, fork
+        fork.pick_up(self.robot, self.arm, self.g)
+        s = fork.state()
+        self.assertAlmostEqual(s["held_meal_at"], s["held_at"], places=6)    # (the firm hold: the block still on them)
+        arm = Arm(self.robot)
+        self.robot.raw = np.radians(scene.overlook_joints(arm))            # (where a bite's acquire leaves it)
+        fork.check_held(lambda: 0.0, "before the swing")                     # (off: nothing checked)
+        HC = cfg["utensil"]["pick"]["held_check"]
+        with mock.patch.dict(HC, {"use": True}):
+            fork.check_held(self.robot.gripper_position, "before the swing")   # (held: no error)
+            fork.check_held(lambda: None, "before the swing")                  # (no position served: not checked)
+            with self.assertRaisesRegex(fork.ForkLost, "at most 0.05 off"):
+                fork.check_held(lambda: s["held_meal_at"] + 0.08, "before the swing")
+            self.robot.drop_fork()
+            n = len(self.robot.goals)
+            with self.assertRaisesRegex(fork.ForkLost, "before the swing: the fingers are at 0.00.*open: nothing"):
+                dv.deliver(self.robot, arm, FakeFace(self.robot), None)
+            self.assertEqual(len(self.robot.goals), n)                       # (nothing moved)
+            self.assertTrue(fork.state()["holding"] and fork.state()["lost"]["where"] == "before the swing")
+            reads = iter([0.32, 0.0])                                         # (held at the swing, gone by the approach)
+            with mock.patch.object(dv, "approach") as approach, mock.patch.object(dv, "retract") as retract:
+                with self.assertRaisesRegex(fork.ForkLost, "before the approach"):
+                    dv.deliver(self.robot, arm, FakeFace(self.robot), None, fingers=lambda: next(reads))
+            approach.assert_not_called()
+            retract.assert_called_once()
+        with mock.patch.dict(HC, {"use": True}), mock.patch.dict(cfg["utensil"]["pick"], {"use": False}):
+            fork.check_held(lambda: 0.0, "before the swing")                 # (the fork put in by hand: not checked)
+
+    def test_a_rise_clear_of_the_holder_before_planning_home(self):
+        """utensil.pick.home_rise_m: held and clear of the holder, straight up that much more before the first planned
+        move, at home_rise_mps (null: lift_mps); 0 (the default): none, as before. The put-back still comes back down
+        from where the lift ended."""
+        from unittest import mock
+        from rammp_feeding import fork
+        for holder in ("side", "top"):
+            with mock.patch.dict(cfg["utensil"]["pick"], {"holder": holder, "open_side": None if holder == "top"
+                                                          else cfg.utensil.pick.open_side}):
+                with mock.patch.object(fork, "_straight", wraps=fork._straight) as st:
+                    fork.pick_up(self.robot, self.arm, self.g)
+                self.assertNotIn("rise clear of the holder", [c.args[4] for c in st.call_args_list])
+                fork.put_down(self.robot, self.arm, self.g)
+                with mock.patch.dict(cfg["utensil"]["pick"], {"home_rise_m": 0.05}), \
+                        mock.patch.object(fork, "_straight", wraps=fork._straight) as st:
+                    fork.pick_up(self.robot, self.arm, self.g)
+                labels = [c.args[4] for c in st.call_args_list]
+                self.assertEqual(labels.count("rise clear of the holder"), 1, holder)
+                i = labels.index("rise clear of the holder")
+                self.assertEqual(labels[i - 1], "lift the fork" if holder == "top" else "out of the holder's open side")
+                rise = st.call_args_list[i]
+                self.assertAlmostEqual(rise.args[3], float(self.P.lift_mps))
+                self.assertLess(g.max_step(self.arm.q(), scene.captured("home")), 0.1)
+                self.robot.grips.clear()
+                fork.put_down(self.robot, self.arm, self.g)
+                self.assertLess(np.linalg.norm(self.robot.grips[-1][1] - self.in_hole), 0.004, holder)
+
+    def test_the_fingers_way_round_toward_the_notch_when_set(self):
+        """utensil.pick.grip_notch_side: of insertion's two ways round, the one with that tool axis toward the block's
+        notch (as the blue finder sees it); null, or no notch seen: as before; the other way round only where the one
+        asked for has no way in; an axis along the fingers' opening refused."""
+        from unittest import mock
+        from rammp_feeding import fork
+        self._at_look()
+        R_look = self.arm.tool()[1]
+        h = fork.find(self.robot, self.arm)
+        before = fork.insertion(self.arm, R_look, h)[0]
+        notch = np.array([-h.long_axis[1], h.long_axis[0], 0.0])
+        with mock.patch.dict(cfg["utensil"]["pick"], {"grip_notch_side": "+y"}):
+            np.testing.assert_allclose(fork.insertion(self.arm, R_look, h)[0], before, atol=1e-9)   # (no notch seen)
+            h.notch = notch
+            self.assertGreater(float(fork.insertion(self.arm, R_look, h)[0][:, 1] @ notch), 0.9)
+            h.notch = -notch
+            self.assertGreater(float(fork.insertion(self.arm, R_look, h)[0][:, 1] @ -notch), 0.9)
+            with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True}):
+                self.assertGreater(float(fork.insertion(self.arm, R_look, h)[0][:, 1] @ -notch), 0.9)
+            real = fork._way_in                                    # (the way asked for has no way in: the other)
+            with mock.patch.object(fork, "_way_in", lambda arm, hh, R, over: None if float(R[:, 1] @ -notch) > 0
+                                   else real(arm, hh, R, over)):
+                self.assertLess(float(fork.insertion(self.arm, R_look, h)[0][:, 1] @ -notch), -0.9)
+        with mock.patch.dict(cfg["utensil"]["pick"], {"grip_notch_side": "-y"}):
+            self.assertGreater(float(fork.insertion(self.arm, R_look, h)[0][:, 1] @ notch), 0.9)
+        with mock.patch.dict(cfg["utensil"]["pick"], {"grip_notch_side": "+x"}):
+            with self.assertRaisesRegex(MoveError, "grip_notch_side"):
+                fork.insertion(self.arm, R_look, h)
+        np.testing.assert_allclose(fork.insertion(self.arm, R_look, h)[0], before, atol=1e-9)        # (null)
+        self.assertEqual(fork.Hole.from_json(h.to_json()).notch.tolist(), h.notch.tolist())
+
+    def test_the_empty_holder_from_several_looks(self):
+        """utensil.pick.back_look.frames: each look the lip found on its own frame; the centres' median (a stray depth
+        reading left out), the long sides averaged once turned the notch's way; refused where fewer than min_found (null:
+        more than half) find it. 1 (the default): one look, as before."""
+        from types import SimpleNamespace
+        from unittest import mock
+        from rammp_feeding import blue_rim, fork
+        looks = iter([])
+
+        def found(centre, axis, known=False):
+            return SimpleNamespace(ok=True, centre=np.array(centre, float), long_axis=np.array(axis, float),
+                                   direction_known=known, why="", tried=[], confidence=0.9, rms_mm=0.3, height_m=0.3,
+                                   height_from="depth", time_s=0.01, to_json=lambda: {})
+        gone = SimpleNamespace(ok=False, why="no blue", tried=[], to_json=lambda: {})
+        frame = (None, None, np.eye(3), (np.zeros(3), np.eye(3)), [0.0] * 7)
+        BL = cfg["utensil"]["pick"]["back_look"]
+        with mock.patch.object(fork, "_blue_frame", lambda *a, **k: frame), \
+                mock.patch.object(blue_rim, "find_rim", lambda *a, **k: next(looks)):
+            looks = iter([found([0.5, 0.1, 0.3], [1.0, 0.02, 0.0])])
+            E, a, known = fork.rim(self.robot, self.arm, like=[-1.0, 0.0, 0.0])
+            np.testing.assert_allclose(E, [0.5, 0.1, 0.3])
+            self.assertLess(float(a[0]), -0.99)                     # (one look, the notch not seen: like's way round)
+            self.assertFalse(known)
+            with mock.patch.dict(BL, {"frames": 5}):
+                looks = iter([found([0.500, 0.100, 0.300], [1.0, 0.0, 0.0]),
+                              found([0.501, 0.100, 0.302], [-1.0, 0.02, 0.0], known=True),
+                              gone,
+                              found([0.499, 0.101, 0.299], [1.0, -0.02, 0.0]),
+                              found([0.530, 0.100, 0.340], [0.0, 1.0, 0.0])])   # (a stray one)
+                E, a, known = fork.rim(self.robot, self.arm, like=[1.0, 0.0, 0.0])
+                np.testing.assert_allclose(E, [0.5005, 0.1, 0.301], atol=1e-6)
+                self.assertTrue(known)
+                self.assertLess(float(a[0]), -0.9)                  # (the notch's way round, seen in one look)
+                looks = iter([found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0]), gone, gone, gone,
+                              found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0])])
+                with self.assertRaisesRegex(MoveError, "found in 2 of 5 looks, at least 3"):
+                    fork.rim(self.robot, self.arm)
+                with mock.patch.dict(BL, {"min_found": 2}):
+                    looks = iter([found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0]), gone, gone, gone,
+                                  found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0])])
+                    fork.rim(self.robot, self.arm)
+
     def test_each_step_stops_and_the_next_goes_on_from_it(self):
         """--stop-after hover: over the opening, its place kept, not in it; then step by step (--start-at): in, closed;
         hold, opened in it; from lift on: lifted, out, home. A put-back stopped after release: on the seat, let go. A
@@ -2005,6 +2139,70 @@ class OurPathsChecked(unittest.TestCase):
         with mock.patch.object(self.robot, "plan_joints", lambda *a, **k: (np.array(swing), np.linspace(0, 3, 31))):
             with self.assertRaisesRegex(MoveError, "turns joint 7 260 deg in all"):
                 self.arm.travel(goal, "home", go=False)
+
+    ACCEL = ("cuRobo found no collision-free path: LIBRARY_VALIDATION_FAILED: plan rejected by post-validation: "
+             "joint_2 acceleration 13.512 > limit 12.000 rad/s^2")
+
+    def test_which_planner_refusals_are_asked_again(self):
+        """Only the planner's post-validation refusing its path for joints' speeds or accelerations (RAMMP-CuRobo's
+        LIBRARY_VALIDATION_FAILED messages, as its node words them): never a collision, a position limit, a
+        discontinuity, a constraint re-check or any other status."""
+        from rammp_feeding.arm import post_validation_limits as ok
+        self.assertTrue(ok(self.ACCEL))
+        self.assertTrue(ok(self.ACCEL + "; joint_4 velocity 1.400 > limit 1.390 rad/s (example robot)"))
+        self.assertFalse(ok(self.ACCEL + "; joint_2 exceeds position limits [-2.410, 2.410]: range [-2.500, 0.100]"))
+        self.assertFalse(ok(self.ACCEL + "; constraint re-check unavailable: no GPU"))
+        self.assertFalse(ok("cuRobo found no collision-free path: LIBRARY_VALIDATION_FAILED: plan rejected by "
+                            "post-validation: discontinuity: joint_1 jumps 0.300 rad between points 3->4"))
+        self.assertFalse(ok("cuRobo found no collision-free path: INVALID_START_STATE_WORLD_COLLISION: in collision"))
+        self.assertFalse(ok("cuRobo found no collision-free path: CONSTRAINT_VIOLATED: the hold bent 3 deg"))
+        self.assertFalse(ok("joint_2 acceleration 13.512 > limit 12.000 rad/s^2"))     # (not the planner's refusal)
+
+    def test_a_plan_refused_by_post_validation_is_asked_again_only_when_set(self):
+        """motion.free_space.validation_replans 0 (the default): the refusal is the move's, as before. 2: asked again
+        (logged, the event replan), and the second answer runs; never for another refusal; at most that often."""
+        from unittest import mock
+        from rammp_feeding import record
+        from rammp_feeding.ros import RobotError
+        q0 = np.array(scene.captured("home"))
+        self.robot.raw = np.radians(q0)
+        goal = list(q0 + [10.0, 0, 0, 0, 0, 0, 0])
+        real, calls = self.robot.plan_joints, []
+
+        def planner(refusals, message=self.ACCEL):
+            def plan(*a, **k):
+                calls.append(1)
+                if len(calls) <= refusals:
+                    raise RobotError(message)
+                return real(*a, **k)
+            return plan
+        from rammp_feeding import arm as arm_module
+        FS = arm_module.M["free_space"]                              # (what Arm.travel reads: a reload aside)
+        with mock.patch.object(self.robot, "plan_joints", planner(1)):
+            with self.assertRaisesRegex(MoveError, "post-validation"):
+                self.arm.travel(goal, "home", go=False)
+        self.assertEqual(len(calls), 1)                              # (default 0: not asked again)
+        calls.clear()
+        events = []
+        with mock.patch.dict(FS, {"validation_replans": 2}), mock.patch.object(self.robot, "plan_joints", planner(1)), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            self.arm.travel(goal, "home")
+        self.assertEqual(len(calls), 2)
+        self.assertLess(g.max_step(self.arm.q(), goal), 0.1)
+        self.assertEqual([(k, d["why"], d["attempt"]) for k, d in events if k == "replan"], [("replan", "post_validation", 1)])
+        calls.clear()
+        self.robot.raw = np.radians(q0)
+        with mock.patch.dict(FS, {"validation_replans": 2}), mock.patch.object(self.robot, "plan_joints", planner(5)):
+            with self.assertRaisesRegex(MoveError, "post-validation"):
+                self.arm.travel(goal, "home", go=False)
+        self.assertEqual(len(calls), 3)                              # (at most validation_replans more)
+        calls.clear()
+        coll = "cuRobo found no collision-free path: INVALID_START_STATE_WORLD_COLLISION: the arm in the table"
+        with mock.patch.dict(FS, {"validation_replans": 2}), mock.patch.object(self.robot, "plan_joints",
+                                                                                planner(1, coll)):
+            with self.assertRaisesRegex(MoveError, "WORLD_COLLISION"):
+                self.arm.travel(goal, "home", go=False)
+        self.assertEqual(len(calls), 1)                              # (a collision: never asked again)
 
 
 class Setup(unittest.TestCase):

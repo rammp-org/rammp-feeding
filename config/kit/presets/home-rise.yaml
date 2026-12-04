@@ -1,0 +1,9 @@
+title: "the fork held: straight up 5 cm more, clear of the holder, before planning home (utensil.pick.home_rise_m)"
+why: |
+  One pick's move home dragged / was refused on the robot with the plan starting with the block just over the holder.
+  The rise runs after the lift (a side holder: after the slide out) at lift_mps; it leaves lift_m, the put-back's way
+  down and the way-in check alone. rammp pick-fork, then rammp put-fork.
+test: pick-fork
+set:
+  record.enabled: true
+  utensil.pick.home_rise_m: 0.05

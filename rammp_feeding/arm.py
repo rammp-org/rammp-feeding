@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import statistics
 import time
 from collections import deque
@@ -623,8 +624,7 @@ class Arm:
         best, why = None, ""
         for k in range(int(FS.replans) + 1):
             try:                                      # to goal's tool pose (level: its tilt held on the way, a cup)
-                pos, times = (self.robot.plan_pose(q, *self.tool(goal), float(FS.timeout_s), hold=1 if level else 0)
-                              if level or pose else self.robot.plan_joints(q, goal, float(FS.timeout_s)))
+                pos, times = self._plan(q, goal, label, level, pose)
             except RuntimeError as e:
                 if "CONSTRAINT_VIOLATED" not in str(e):
                     raise PlanError("%s: %s" % (label, e))
@@ -676,6 +676,25 @@ class Arm:
             else:
                 self.settle(goal, label)
         return path
+
+    def _plan(self, q, goal, label: str, level: bool, pose: bool):
+        """One answer from the shared planner (to goal's tool pose with level or pose, else its joints): (positions,
+        times). Its post-validation refusing the path only for a joint's speed or acceleration past its limit
+        (post_validation_limits): asked again, at most motion.free_space.validation_replans times (0: never), each logged
+        and recorded (replan); any other refusal raised as it came."""
+        FS = M.free_space
+        n = int(FS.get("validation_replans", 0) or 0)
+        for k in range(n + 1):
+            try:
+                return (self.robot.plan_pose(q, *self.tool(goal), float(FS.timeout_s), hold=1 if level else 0)
+                        if level or pose else self.robot.plan_joints(q, goal, float(FS.timeout_s)))
+            except RuntimeError as e:
+                if k >= n or not post_validation_limits(str(e)):
+                    raise
+                log.info("    %-28s asked again (%d of %d): the planner's post-validation refused its path (%s)",
+                         label, k + 1, n, e)
+                record.event("replan", label=label, why="post_validation", attempt=k + 1, of=n, message=str(e))
+        raise AssertionError("unreachable")
 
     def time_path(self, pos, times, path, label: str, dps: float | None = None,
                   carrying: bool = False) -> tuple[list, list[float]]:
@@ -785,6 +804,22 @@ class Arm:
         tool frame, where Kortex's own estimate was, which delivery.bite_n is tuned against."""
         J = self.kin.jacobian(self.q() if q is None else q)[:3]
         return np.linalg.lstsq(J.T, np.asarray(tau, float), rcond=None)[0]
+
+
+LIMIT_PROBLEM = re.compile(r"^\S+ (velocity|acceleration) [-+0-9.e]+ > limit [-+0-9.e]+ rad/s(\^2)?$")
+
+
+def post_validation_limits(message: str) -> bool:
+    """Whether the planner refused its own path in post-validation (RAMMP-CuRobo's LIBRARY_VALIDATION_FAILED, "plan
+    rejected by post-validation: ...") for nothing but joints' speeds or accelerations past their limits (its resampled
+    timing; the same request is planned again) -- not for a position limit, a discontinuity, a constraint re-check or a
+    collision, nor any other refusal."""
+    head = "plan rejected by post-validation:"
+    if "LIBRARY_VALIDATION_FAILED" not in message or head not in message:
+        return False
+    rest = message.split(head, 1)[1].replace("(example robot)", "")      # (the planner node's example-mode tag)
+    problems = [p.strip() for p in rest.split(";")]
+    return bool(problems) and all(LIMIT_PROBLEM.match(p) for p in problems)
 
 
 def sweep(path) -> np.ndarray:

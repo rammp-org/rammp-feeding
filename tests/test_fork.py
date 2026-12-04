@@ -3,7 +3,8 @@ against tests/fake_robot.py (the level test site: its stand beside the bowl): ra
 food_detect_start, perceive, acquire, the presentation, retract, home: tests/test_bite.py's), the stand nudged,
 rammp put-fork (the stand found again by its strip).
 
-    python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion] [--blue [--move DX,DY,DEG] [--gone] [--cad]]
+    python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion] [--blue [--move DX,DY,DEG] [--gone] [--cad]
+                               [--looks N]] [--held [--lost]] [--rise M]
         --fakes: the stand, the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py), where the fake
         robot has them
         --top: a holder the fork leaves straight up (utensil.pick.holder top): put back where it was picked from, the
@@ -16,7 +17,10 @@ rammp put-fork (the stand found again by its strip).
         from a captured fork_back_look: fork_look's joints) -- the holder moved by --move (m, m, deg) before the
         put-back and the fork put where it is now; past back_look's limits, or the holder gone (--gone): refused,
         "REFUSED AS EXPECTED"; --cad: the empty holder not seen after the pick, the put-back's opening placed from the lip
-        by the CAD's offset
+        by the CAD's offset; --looks: the empty holder found from N looks (utensil.pick.back_look.frames)
+        --held: the fork's hold checked before the swing and the approach (utensil.pick.held_check); --lost: the block
+        slides off the fingers in the scoop -- the bite stopped before the swing, nothing moved, "REFUSED AS EXPECTED"
+        --rise: straight up M (m) clear of the holder before the first planned move (utensil.pick.home_rise_m)
 
 What it checks: the order of the gripper's commands and where the fingers are at each, the moves' refusals and
 geometry, the fork's state across the three. What it cannot: the opening's fit, contact (the block is rendered).
@@ -66,12 +70,17 @@ def main() -> int:
     faked, top, blue = "--fakes" in sys.argv, "--top" in sys.argv, "--blue" in sys.argv
     if top:
         cfg["utensil"]["pick"].update(holder="top", open_side=None)
+    held, lost, rise = "--held" in sys.argv, "--lost" in sys.argv, float(arg("--rise", "0"))
+    if held:
+        cfg["utensil"]["pick"]["held_check"].update(use=True)
+    cfg["utensil"]["pick"].update(home_rise_m=rise)
     move = [float(v) for v in arg("--move", "0,0,0").split(",")]
     gone = "--gone" in sys.argv
     if blue:
         sc.blue = True
         cfg["utensil"]["pick"].update(finder="blue", back_look=dict(use=True, pose="fork_back_look", occluded_rows=0,
                                                                      max_move_m=0.03, max_turn_deg=15.0))
+        cfg["utensil"]["pick"]["back_look"].update(frames=int(arg("--looks", "1")))
         (state_dir() / "fork_back_look.json").write_text((state_dir() / "fork_look.json").read_text())
         if "--cad" in sys.argv:                      # (the look after the pick sees nothing: the CAD's offset instead)
             looks = []
@@ -99,6 +108,11 @@ def main() -> int:
     off = float(np.linalg.norm(robot.grips[1][1] - in_hole))
     assert off < 0.004, "the fingers opened %.1f mm from the hole's depth" % (1000 * off)
     assert fork.holding() and arm.held.fork
+    if rise:                                         # (straight up past where the lift ended, before planning on)
+        ups = [e for e in events() if e.get("kind") == "home_rise"]
+        assert ups and abs(ups[-1]["m"] - rise) < 1e-9, "no rise clear of the holder"
+        assert any(e.get("kind") == "move" and e["label"] == "rise clear of the holder" and e["outcome"] == "done"
+                   for e in events()), "the rise did not run"
     picked = len(robot.moves)
     arm = Arm(robot)                                 # (the meal's arm: the fork's usual model)
     face = sensing.now().face(arm) if faked else FakeFace(robot)
@@ -112,10 +126,25 @@ def main() -> int:
     detect(robot, arm)                               # the bite, as rammp feed runs it (the bite's force aside)
     assert perceive(robot, arm) == 0, "perceive"
     acquire(robot, arm, _target(), record.stage("acquire"))
+    if lost:                                         # (the block slid off the open fingers in the scoop)
+        robot.drop_fork()
+        n = len(robot.goals)
+        try:
+            deliver(robot, arm, face, record.stage("deliver"), stop_after="present")
+        except fork.ForkLost as e:
+            assert len(robot.goals) == n, "the fork lost, yet the arm moved on"
+            assert [e_ for e_ in events() if e_.get("kind") == "fork_held"][-1]["ok"] is False
+            print("REFUSED AS EXPECTED (%s)" % e)
+            return 0
+        raise AssertionError("the fork lost in the scoop, yet the bite went on")
     assert deliver(robot, arm, face, record.stage("deliver"), stop_after="present") == 0, "present"
     assert deliver(robot, arm, face, record.stage("deliver"), start_at="retract") == 0, "retract"
     home(robot, arm)
     assert g_at(arm, scene.captured("home")), "the bite did not end home"
+    if held:                                         # (checked before the swing and before the approach, held)
+        checks = [e for e in events() if e.get("kind") == "fork_held"]
+        assert [c["where"] for c in checks] == ["before the swing", "before the approach"], checks
+        assert all(c["ok"] for c in checks), checks
     fed = len(robot.moves) - picked
 
     if not top:
@@ -147,8 +176,17 @@ def main() -> int:
           % (out["opening_m"], picked, fed, len(robot.moves) - picked - fed, time.time() - t0,
              "; fakes" if faked else "", "; a top holder" if top else "", "; every force switch on" if forced else "",
              "; both motion switches on" if motion else "",
-             ("; blue" + (", the holder moved %s" % move if top else "")) if blue else ""))
+             ("; blue" + (", the holder moved %s" % move if top else "")) if blue else "") +
+          ("; the hold checked" if held else "") + ("; a %.2f m rise" % rise if rise else "") +
+          ("; %s looks at the holder" % arg("--looks", "1") if "--looks" in sys.argv else ""))
     return 0
+
+
+def events() -> list[dict]:
+    """This run's events (record.event), as the record keeps them."""
+    s = record._dir["session"] if record.on() else None
+    f = None if s is None else s / "events.jsonl"
+    return [] if f is None or not f.exists() else [json.loads(x) for x in f.read_text().splitlines() if x.strip()]
 
 
 def arg(name: str, default: str) -> str:
