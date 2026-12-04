@@ -583,20 +583,27 @@ class Robot:
         token), back once they stop. The rammp CLI's: under the node, the engine's self.arm."""
         if self._scope is not None:
             raise RobotError("under the engine the gripper is its self.arm's")
+        g = self._gripper_arm()
+        if not g.gripper(float(position), force=force, speed=speed):
+            raise RobotError("the gripper: %s" % (g.last_error or "refused"))
+
+    def _gripper_arm(self):
+        """The engine library's ArmInterface for the gripper (standalone: the rammp CLI's), made on first use."""
         if self._gripper is None:
             from capability_engine.arm import ArmInterface
             from rclpy.callback_groups import ReentrantCallbackGroup
             self._gripper = ArmInterface(self.node, ReentrantCallbackGroup(), standalone=True)
             self._gripper.begin_action(_Ctx(), bytes(self.token))
-        if not self._gripper.gripper(float(position), force=force, speed=speed):
-            raise RobotError("the gripper: %s" % (self._gripper.last_error or "refused"))
+        return self._gripper
 
     def gripper_position(self) -> float | None:
-        """Where the fingers are (0 open .. 1 closed), from the arm node's /gripper_state; None when it serves none."""
-        if self._gripper is None:                    # (no command yet: nothing read)
+        """Where the fingers are (0 open .. 1 closed), from the arm node's /gripper_state (the first read waits for its
+        first sample: the library's ArmInterface); None when it serves none. Standalone only: under the engine the
+        fingers are its self.arm's, read by the reader it passes in (engine.Feeding._gripper)."""
+        if self._scope is not None:
             return None
         try:
-            s = self._gripper.gripper_state()
+            s = self._gripper_arm().gripper_state()
         except Exception:  # noqa: BLE001
             return None
         return float(s.position) if s.present else None

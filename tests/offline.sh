@@ -21,7 +21,7 @@ echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -
 echo "== the session kit (presets, evaluators, calculators, the dev overlay, certify)"; $PY -W ignore tests/unit_kit.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_kit.py; fail=1; }
 echo "== the check before the plunge (acquisition.precheck)"; $PY -W ignore tests/unit_precheck.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_precheck.py; fail=1; }
 echo "== Snorlax's scoop against its holder (RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py; fail=1; }
-echo "== the engine's action results logged as they go back"; $PY -W ignore tests/unit_engine.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_engine.py; fail=1; }
+echo "== the engine's action results logged as they go back, its fingers' reader in the pre-check"; $PY -W ignore tests/unit_engine.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_engine.py; fail=1; }
 echo "== the action server's replies re-sent until matched (node.reply_retry)"; $PY -W ignore tests/unit_reply_retry.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_reply_retry.py; fail=1; }
 echo "== the blue fjork finder (synthetic renders, three frames)"; $PY -W ignore tests/unit_blue_rim.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_blue_rim.py; fail=1; }
 echo "== the fork finder on real end-on frames"; $PY -W ignore tests/unit_fork_finder.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_finder.py; fail=1; }

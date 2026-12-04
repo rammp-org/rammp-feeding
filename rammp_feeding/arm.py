@@ -310,6 +310,8 @@ class Arm:
             raise RuntimeError("not measured on this robot yet: %s (docs/porting.md)" % ", ".join(unmeasured()))
         from rammp_feeding.scene import tip_in_tool       # (the tip model: the wrist camera's intrinsics and mount)
         self.robot, self.kin, self.held = robot, kin or chain(robot), held
+        self.fingers = None     # the gripper's position reader the run reads the fingers by (acquire's fingers): else
+        #                         the robot's gripper_position
         self.last_run = None                            # the last travel's timed path (points, durations): retrace
         self.last_travel = None                         # the same, kept past the settle that ends it (fork.py: the
                                                         # pick's way home, for utensil.pick.retrace_put_back)
@@ -589,10 +591,11 @@ class Arm:
 
     def fingers_unfit(self) -> str | None:
         """Why the gripper's spheres (planner.arm_spheres) do not stand for the fingers now: their positions outside
-        planner.arm_spheres_fingers (the fork held), read from the arm; None where they do. No position served: None,
-        logged (not checked against it)."""
+        planner.arm_spheres_fingers (the fork held), read by the run's reader (self.fingers: the one held_check reads,
+        under the engine its own arm's /gripper_state), else the robot's gripper_position; None where they do. A reader
+        that serves no position: None, logged (not checked against it)."""
         span = cfg.get("planner.arm_spheres_fingers", None)
-        read = getattr(self.robot, "gripper_position", None)
+        read = self.fingers or getattr(self.robot, "gripper_position", None)
         if not span:
             return None
         at = read() if callable(read) else None
