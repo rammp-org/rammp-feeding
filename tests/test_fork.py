@@ -5,6 +5,7 @@ rammp put-fork (the stand found again by its strip).
 
     python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion] [--blue [--move DX,DY,DEG] [--gone] [--cad]
                                [--looks N]] [--held [--lost]] [--rise M] [--precheck [--refused]] [--stand DX,DY] [--put-empty]
+                               [--outline]
         --fakes: the stand, the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py), where the fake
         robot has them
         --top: a holder the fork leaves straight up (utensil.pick.holder top): put back where it was picked from, the
@@ -28,6 +29,9 @@ rammp put-fork (the stand found again by its strip).
         the gripper or the wrist reaches the stand in the scoop -- the bite refused after OVER, before the plunge,
         nothing moved past OVER, "REFUSED AS EXPECTED"
         --stand: the stand moved (m, m) from the site's place before the pick
+        --outline: site-t18's utensil.pick.holder_outline_m (the stand's box as the holder's own outline, its long side
+        toward the notch where the blue finder saw it) and grip_notch_side; the pick and the put-back go into it as
+        into block_m's
 
 What it checks: the order of the gripper's commands and where the fingers are at each, the moves' refusals and
 geometry, the fork's state across the three. What it cannot: the opening's fit, contact (the block is rendered).
@@ -39,9 +43,11 @@ import json
 import math
 import sys
 import time
+from pathlib import Path
 
 import fixture  # noqa: F401  (the test site: before rammp_feeding is imported)
 import numpy as np  # noqa: E402
+import yaml  # noqa: E402
 
 from fake_robot import FakeFace, FakeRobot, Scene  # noqa: E402
 from rammp_feeding import fakes, fork, record, scene, scene_camera, sensing  # noqa: E402
@@ -85,6 +91,11 @@ def main() -> int:
     sc.move_stand(*[float(v) for v in arg("--stand", "0,0").split(",")], 0.0)
     if precheck:
         cfg["acquisition"]["precheck"].update(arm_links=True, joint_margin_deg=2.0)
+    outline = "--outline" in sys.argv
+    if outline:
+        t18 = yaml.safe_load((Path(__file__).resolve().parent.parent / "config/kit/presets/site-t18.yaml").read_text())
+        for k in ("utensil.pick.holder_outline_m", "utensil.pick.grip_notch_side"):
+            cfg["utensil"]["pick"][k.rsplit(".", 1)[1]] = t18["set"][k]
     move = [float(v) for v in arg("--move", "0,0,0").split(",")]
     gone = "--gone" in sys.argv
     if blue:
@@ -125,6 +136,7 @@ def main() -> int:
         assert any(e.get("kind") == "move" and e["label"] == "rise clear of the holder" and e["outcome"] == "done"
                    for e in events()), "the rise did not run"
     picked = len(robot.moves)
+    notch = fork.Hole.from_json(fork.state()["hole"]).notch is not None    # (the meal's stand: the pick's opening)
     arm = Arm(robot)                                 # (the meal's arm: the fork's usual model)
     face = sensing.now().face(arm) if faked else FakeFace(robot)
 
@@ -206,6 +218,11 @@ def main() -> int:
     if precheck:
         assert any(e["kind"] == "precheck" and e["outcome"] == "clear" and e.get("obstacle") == "fork_stand"
                    for e in events()), "no precheck against the stand"
+    if outline:                                      # (the world's stand the outline's, never the block's)
+        box = next(o for o in scene.world()["obstacles"] if o["name"] == "fork_stand")
+        assert box["dims"][1] > float(P.block_m[0]) + 0.03 and box["dims"][2] == 0.117, box
+        ways = [e for e in events() if e.get("kind") == "grip_way"]
+        assert not notch or (ways and ways[0]["notch_side"] == "-y"), ways
     print("THE FORK GOES THROUGH (picked up at %s, %d moves; a bite, %d moves; hung back, %d moves; %.1f s%s%s%s%s%s)"
           % (out["opening_m"], picked, fed, len(robot.moves) - picked - fed, time.time() - t0,
              "; fakes" if faked else "", "; a top holder" if top else "", "; every force switch on" if forced else "",
@@ -213,7 +230,11 @@ def main() -> int:
              ("; blue" + (", the holder moved %s" % move if top else "")) if blue else "") +
           ("; the hold checked" if held else "") + ("; a %.2f m rise" % rise if rise else "") +
           ("; %s looks at the holder" % arg("--looks", "1") if "--looks" in sys.argv else "") +
-          ("; the wrist checked off the stand before the plunge" if precheck else ""))
+          ("; the wrist checked off the stand before the plunge" if precheck else "") +
+          ("; the holder's outline (%s), grip_notch_side -y%s" % (
+              "turned by the notch" if notch else "the notch not seen: its envelope",
+              (" (%s)" % ("that way round" if ways[0]["preferred"] else "no way in that way: the other")) if notch else
+              " (no notch seen: as without it)") if outline else ""))
     return 0
 
 

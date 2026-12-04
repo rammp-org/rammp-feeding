@@ -89,6 +89,16 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   block_m: [0.045, 0.085, 0.10] # the block round the opening, [across, along its long side, down from the rim]: in
                                 # the collision world wherever the stand is known (the planner keeps the arm off it,
                                 # our check the utensil), but on the moves into and out of it
+  holder_outline_m: null        # the holder's own outline about the opening's centre, in place of block_m's box (null:
+                                # block_m, as before): {notch_side_m: across toward the block's notch, far_side_m:
+                                # across the other way, along_m: each way along the long side, down_m: from the rim}.
+                                # Its long side toward the notch where the blue finder saw it; else far_side_m as the
+                                # larger of the two. Never inside block_m's box. The stand's moves leave it out as
+                                # they leave block_m's
+  holder_padding_m: null        # our checks' margin round the stand's box (the utensil's, the arm's own with
+                                # acquisition.precheck.arm_links; the planner pads its own): null, as every box of ours
+                                # (motion.free_space.utensil_padding_m, 0.01) -- with the holder's own outline, its wall
+                                # is in the box and the padding stands in for nothing but the outline's own error
   gripper_closed: 1.0           # the fingers closed to go into the opening, and to let go of the fork (0 open .. 1 closed)
   gripper_open: 0.0             # the fingers opened inside the opening: the hold
   gripper_speed: 0.2            # the fingers' speed, a fraction of the 2F-85's fastest ...

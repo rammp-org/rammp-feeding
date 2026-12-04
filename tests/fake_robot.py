@@ -28,12 +28,15 @@ from rammp_feeding.config import cfg
 from rammp_feeding.geometry import fold, joint_delta
 from rammp_feeding.ros import Detection
 
-TILT = os.environ.get("RAMMP_TEST_SITE", "level") == "tilt30"
+SITE = os.environ.get("RAMMP_TEST_SITE", "level")
+SNORLAX = SITE == "snorlax"                         # (tilt30's camera and scene but Snorlax's own: below)
+TILT = SITE == "tilt30" or SNORLAX
 # the wrist camera's camera_info: an OAK-D Pro's 640x400 colour (tilt30), the D405's 848x480 (one sensor for both)
 INTR = (Intrinsics(398.443, 398.350, 337.992, 203.154, 640, 400) if TILT else
         Intrinsics(434.884, 434.330, 423.960, 237.798, 848, 480))
 CAM = CameraModel(INTR, INTR, np.eye(4))
-MODEL = open(os.path.join(os.path.dirname(__file__), "arm_tilt30.urdf" if TILT else "arm_level.urdf")).read()
+MODEL = open(os.path.join(os.path.dirname(__file__), "arm_flatbot.urdf" if SNORLAX else "arm_tilt30.urdf" if TILT else
+                          "arm_level.urdf")).read()
 
 
 @dataclass

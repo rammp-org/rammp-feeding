@@ -7,8 +7,8 @@
 # put-back (utensil.pick.back_look, and from several looks); the fork's hold checked through a bite, and a fork slid
 # off the fingers stopped before the swing (utensil.pick.held_check), the put-back refused with empty fingers; a rise
 # clear of the holder before planning on (utensil.pick.home_rise_m); the plunge, scoop and lift checked before the
-# plunge, the arm's wrist and gripper off the holder (acquisition.precheck: tests/unit_precheck.py); the session kit
-# (rammp kit: tests/unit_kit.py).
+# plunge, the arm's wrist and gripper off the holder (acquisition.precheck: tests/unit_precheck.py), the holder's own
+# outline (utensil.pick.holder_outline_m); the session kit (rammp kit: tests/unit_kit.py).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -19,6 +19,8 @@ echo "== the force switches (rammp_feeding/force.py)"; $PY -W ignore tests/unit_
 echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -W ignore tests/unit_motion.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_motion.py; fail=1; }
 echo "== the session kit (presets, evaluators, calculators, the dev overlay, certify)"; $PY -W ignore tests/unit_kit.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_kit.py; fail=1; }
 echo "== the check before the plunge (acquisition.precheck)"; $PY -W ignore tests/unit_precheck.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_precheck.py; fail=1; }
+echo "== Snorlax's scoop against its holder (RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py; fail=1; }
+echo "== the engine's action results logged as they go back"; $PY -W ignore tests/unit_engine.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_engine.py; fail=1; }
 echo "== the blue fjork finder (synthetic renders, three frames)"; $PY -W ignore tests/unit_blue_rim.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_blue_rim.py; fail=1; }
 echo "== the fork finder on real end-on frames"; $PY -W ignore tests/unit_fork_finder.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_finder.py; fail=1; }
 for a in "" "--piece 0.03,0" "--piece -0.03,0.02" "--piece 0,-0.035" "--user-offset 0.08,0,0" "--user-offset -0.06,0.04,0.04" \
@@ -50,6 +52,14 @@ printf "== the wrist kept off the stand, checked before the plunge " # acquisiti
 $PY tests/test_fork.py --precheck --stand 0.03,0 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30, top: the gripper reaches the holder in the scoop: refused before the plunge "
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --precheck --refused 2>&1 | tail -1 | tee /dev/stderr | grep -q "REFUSED AS EXPECTED" || fail=1
+printf "== the holder's outline (site-t18's), the way round not known "   # utensil.pick.holder_outline_m: its envelope
+$PY tests/test_fork.py --outline 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== the holder's outline, the wrist kept off it before the plunge "
+$PY tests/test_fork.py --outline --precheck --stand 0.05,0 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== tilt30, top, blue: site-t18's outline turned by its notch, grip_notch_side -y "
+RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --blue --outline 2>&1 | tail -1 | tee /dev/stderr | grep -q "turned by the notch.*that way round" || fail=1
+printf "== the same, the holder moved before the put-back "
+RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --blue --outline --move 0.008,-0.006,5 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30: the fork picked up, a bite, the fork hung back "   # the stand on the 30 deg arm, the user to its right
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30, a top holder (straight up, straight back down) "

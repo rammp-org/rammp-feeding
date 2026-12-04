@@ -210,6 +210,7 @@ in the fingers by hand, `rammp gripper open` (the CLI; the engine has no action 
 `utensil.pick.grip_notch_side` (null): `+y` / `-y` (the fingers opening along tool x; `+x` / `-x` along y) has the
 pick take the fingers' way round in the opening with that tool axis toward the block's notch, where the blue finder
 sees it (`opening.json` `notch_side`); the other way round only where that one has no way in (event `grip_way`).
+Null, or no notch seen: as before.
 
 `acquisition.precheck` (`feed`, `rammp acquire`): before the plunge starts, the plunge, the scoop and the lift are
 planned as one motion and checked as they will run, so a refusal comes with nothing in the food: `feed` fails before
@@ -221,7 +222,19 @@ not yet tried on the robot: `joint_margin_deg` (0): every limited joint at least
 whole motion; `arm_links` (false): the arm's links, the 2F-85 and the fork's block (`planner.arm_spheres`, RAMMP-CuRobo's
 spheres) kept out of our boxes (the fork's stand where the pick left it, the user) on OVER, the plunge, the scoop and
 the lift -- the planner checks the arm's links only on its own paths. Preset `scoop-precheck`.
-Null, or no notch seen: as before.
+
+`utensil.pick.holder_outline_m` (null: `block_m`'s box about the opening, as before): the fork's stand in both worlds
+(the planner's and ours: the scoop's check, the pre-check) as the holder's own outline about the opening's centre,
+`{notch_side_m, far_side_m, along_m, down_m}`: across toward the block's notch, across the other way, each way along
+the long side, down from the rim. Where the blue finder saw the notch (the pick's opening in `utensil_state.json`)
+the long side goes toward it; elsewhere (no notch seen, the SAM3 finder, the stand after a put-back) both sides take
+the larger. Never smaller than `block_m`'s box. The pick and the put-back leave it out as they leave `block_m`'s (the
+stand routine's world has no stand). `utensil.pick.holder_padding_m` (null: `motion.free_space.utensil_padding_m`,
+0.01): our checks' margin round the stand's box alone (the planner pads its own); with the outline the wall is in the
+box, so `site-t18` sets 0. `site-t18` carries the Fjork holder's.
+
+Each action's result is logged as it goes back to the engine library (`[feed] result to the engine library after N
+s: returned ... / raised ...`) and recorded (event `action_result`), on success and on failure.
 
 ## Parameters
 

@@ -1,0 +1,68 @@
+"""The engine's action results, offline: Feeding.execute logs one line (and the event action_result) as each action's
+result goes back to the engine library, on success and on failure, with how long it took -- nothing else changed. The
+engine library, its UI and the orchestrator's messages are stubbed (the image has them: tests/test_ros.sh).
+(python3 tests/unit_engine.py)"""
+
+from __future__ import annotations
+
+import sys
+import types
+import unittest
+from unittest import mock
+
+import fixture  # noqa: F401  (the test site: before rammp_feeding is imported)
+
+
+class _Error(Exception):
+    def __init__(self, code="", message="", recoverable=False):
+        super().__init__(message)
+        self.code = code
+
+
+for name, attrs in (("capability_engine", dict(Action=lambda *a, **k: types.SimpleNamespace(action_id=a[0]),
+                                                 Cancelled=type("Cancelled", (Exception,), {}),
+                                                 CapabilityEngine=object, EngineError=_Error, run=None)),
+                    ("capability_ui", dict(RunUI=None, cancel_own_run=None)),
+                    ("rammp_orchestrator_interfaces", {}),
+                    ("rammp_orchestrator_interfaces.msg", dict(ActionAvailability=None))):
+    sys.modules.setdefault(name, types.ModuleType(name)).__dict__.update(attrs)
+
+from rammp_feeding import engine, record  # noqa: E402
+
+
+class ActionResult(unittest.TestCase):
+    def setUp(self):
+        self.e = engine.Feeding.__new__(engine.Feeding)
+        record.event = mock.MagicMock(wraps=record.event)
+        self.addCleanup(setattr, record, "event", record.event._mock_wraps)
+
+    def results(self):
+        return [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == "action_result"]
+
+    def test_a_result_is_logged_as_it_is_returned(self):
+        with mock.patch.object(engine.Feeding, "_execute", return_value={"bite_taken": True}), \
+                self.assertLogs("rammp", "INFO") as logs:
+            self.assertEqual(self.e.execute("feed", {}, None), {"bite_taken": True})
+        self.assertTrue(any("[feed] result to the engine library after" in m and "bite_taken" in m for m in logs.output))
+        got = self.results()[-1]
+        self.assertEqual(got["action"], "feed")
+        self.assertIn("returned", got["outcome"])
+        self.assertGreaterEqual(got["seconds"], 0.0)
+
+    def test_a_failure_is_logged_and_raised_unchanged(self):
+        err = _Error("pickup_failed", "acquire REFUSED before the plunge starts")
+        with mock.patch.object(engine.Feeding, "_execute", side_effect=err), self.assertLogs("rammp", "INFO") as logs:
+            with self.assertRaises(_Error) as e:
+                self.e.execute("feed", {}, None)
+        self.assertIs(e.exception, err)
+        self.assertTrue(any("[feed] result" in m and "raised _Error" in m for m in logs.output))
+        self.assertIn("REFUSED", self.results()[-1]["outcome"])
+
+    def test_a_record_that_fails_never_hides_the_result(self):
+        with mock.patch.object(engine.Feeding, "_execute", return_value={"home": True}), \
+                mock.patch.object(record, "event", side_effect=OSError("disk full")):
+            self.assertEqual(self.e.execute("finish_meal", {}, None), {"home": True})
+
+
+if __name__ == "__main__":
+    unittest.main()

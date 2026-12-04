@@ -81,6 +81,28 @@ class Feeding(CapabilityEngine):
         self._meal = False
 
     def execute(self, action_id, params, ctx):
+        """The action, its result returned to the engine library (which sends it to the client): one log line and the
+        event action_result at that point, the result or the error going back, and how long it took."""
+        t0 = time.time()
+        try:
+            result = self._execute(action_id, params, ctx)
+        except BaseException as e:
+            self._returned(action_id, t0, "raised %s: %s" % (type(e).__name__, e))
+            raise
+        self._returned(action_id, t0, "returned %s" % (result,))
+        return result
+
+    @staticmethod
+    def _returned(action_id: str, t0: float, outcome: str) -> None:
+        from rammp_feeding import record
+        s = round(time.time() - t0, 1)
+        log.info("[%s] result to the engine library after %.1f s: %s", action_id, s, outcome)
+        try:
+            record.event("action_result", action=action_id, outcome=outcome[:500], seconds=s)
+        except Exception:  # noqa: BLE001  (never in the way of the result)
+            pass
+
+    def _execute(self, action_id, params, ctx):
         if self.mock:                                        # (no hardware: the actions' results, nothing moves)
             return self._mock(action_id, ctx)
         from rammp_feeding import record, scene
