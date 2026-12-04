@@ -1131,10 +1131,17 @@ def hold_step(r: Run) -> None:
     save_state(dict(state(), holding=True, held_at=at))
 
 
+class LiftRecovered(MoveError):
+    """The lift stopped with the block still in its stand, and the engine let go by itself: back down onto the seat,
+    the fingers closed, out of the opening (utensil.pick.lift_recover). The fork is on its stand: a pick may retry."""
+
+
 def lift_step(r: Run) -> None:
-    """Straight up lift_m from where the fingers held it: the block off its seat."""
+    """Straight up lift_m from where the fingers held it: the block off its seat. A stop (the drag guard,
+    force.stand.lift_n, or the joint-torque guard) under lift_recover.max_risen_m up: _lift_back."""
     p = P()
     r.arm.hold(_fork(r.arm, r.h.centre))
+    T_hold = r.arm.tool()[0]
     lim = cfg.force.stand.get("lift_n", None)
     g = None if lim is None else force.ForceGuard(r.arm.robot, "lift the fork", limit_n=float(lim),   # (a change:
                                                   baseline_s=cfg.force.touch.get("baseline_s", None)).start()   # drift)
@@ -1142,7 +1149,12 @@ def lift_step(r: Run) -> None:
         _straight(r.arm, tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m)), r.R, float(p.lift_mps),
                   "lift the fork", "the block snug in the stand, or the lift dragging the stand: check it", guard=g)
     except MoveError as e:
-        if g is None or g.hit is None:
+        drag = g is not None and g.hit is not None
+        if g is not None:
+            g.save()
+            g = None
+        _lift_back(r, T_hold, e)                       # (raises LiftRecovered once let go; returns where it could not)
+        if not drag:
             raise
         raise MoveError("%s -- the block snug in the stand, dragging it? Stopped, the fingers still in the block: check "
                         "the stand" % e) from e
@@ -1150,6 +1162,40 @@ def lift_step(r: Run) -> None:
         if g is not None:
             g.save()
     save_state(dict(state(), holding=True, in_holder=False, lifted_joints=[float(v) for v in r.arm.q()]))
+
+
+def _lift_back(r: Run, T_hold, why: MoveError) -> None:
+    """utensil.pick.lift_recover (on): the lift stopped -- the drag guard or the joint-torque guard -- under
+    max_risen_m above the hold, the block still in its stand: back down to where the fingers held it (the put-back's
+    seat move, _into), the fingers closed and checked let go (the put-back's release_step), out of the opening (its
+    up_step); then LiftRecovered (a pick may retry). Returns (today's stop and message) when off, risen further, or
+    the recovery itself stopped or the fingers did not read as let go -- the arm where that left it."""
+    L = P().get("lift_recover", None)
+    if L is None or not bool(L.get("use", False)):
+        return
+    if "torque" not in str(why) and "STOPPED" not in str(why):
+        return                                         # (a planner or driver failure: not a stop on the stand)
+    risen = float(r.arm.tool()[0][2] - T_hold[2])
+    if risen > float(L.max_risen_m):
+        log.info("    the lift stopped %.0f mm up: past lift_recover.max_risen_m (%.0f) -- not let go by itself",
+                 1000 * risen, 1000 * float(L.max_risen_m))
+        return
+    log.info("    the lift stopped %.1f mm up, the block in its stand: back down, let go, out (utensil.pick.lift_recover)",
+             1000 * risen)
+    try:
+        r.arm.hold(_fork(r.arm, r.h.centre))
+        _into(r.arm, np.asarray(T_hold, float), r.R, "back onto the seat", "the block met the stand on the way back "
+              "down", float(P().seat_tol_m), "seated")
+        release_step(r)
+        up_step(r)
+    except MoveError as e2:
+        log.warning("    the lift's recovery stopped: %s", e2)
+        record.event("lift_recovered", ok=False, risen_m=risen, why=str(why)[:300], stopped=str(e2)[:300])
+        return
+    record.event("lift_recovered", ok=True, risen_m=risen, why=str(why)[:300])
+    raise LiftRecovered("the lift stopped %.0f mm up (%s); the fork was put back on its stand and let go, the fingers "
+                        "out of the opening -- retry pick_up_fork (check the stand first if it stops again)"
+                        % (1000 * risen, str(why)[:160]))
 
 
 def out_step(r: Run) -> None:

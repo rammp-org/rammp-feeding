@@ -49,9 +49,15 @@ set:
   drinking.handle.inlier_m: 0.12
   # 25 px was set for a camera with 3.26x the px/mm: here (fx 398.44, look 0.347 m when this was measured; now 0.367 m, 5 % fewer px) a 20 mm cube is 22.6-25 px; 15 = ~13 mm
   perception.min_box_side_px: 15
-  # demo cup's grasp depth: the printed fingertips end 130 mm from the camera glass (ruler, Snorlax): 21.6 mm past the
-  # tool frame by fingertips_in_tool (the twin's model: ~40). z 0.048 stops them 6-36 mm short of the handle's front
-  # face (the hold opens fully: "missed the handle"); 0.008 puts them 16-35 mm past it, the ridges in its 14 mm frame
+  # demo cup's grasp depth. z is in the handle's frame: with drinking.handle.window_m set (below), the tool frame's
+  # origin this far off the plane of the handle's FRONT face, out toward the camera (rammp_drinking handle.py:
+  # front_face, window, grasp_pose = h.p + h.R @ offset). The printed tips end 47.9 mm past the URDF tool frame
+  # (Snorlax touch-off, 2026-12-04; the earlier 21.6 mm came from a ruler at the camera's face, not its optical
+  # origin, and is superseded). So z 0.048 leaves the tips about at the front face, and z 0.008 puts them about 40 mm
+  # past it, through the 37 mm handle. 0.008 carried the cup in the twin with 47.9 mm tips. UNTRIED ON THE ROBOT:
+  # check where the tips end in the handle before the first cup pick. config/machines/snorlax.yaml's 0.048 and
+  # mug.tip_in_tool_m z 0.175 are the 2026-11-30 CAD/flatbot values for a 54 mm tip, never measured on Snorlax either.
+  # mug.tip_in_tool_m's z moves with the grasp z: 0.175 - 0.040 = 0.135.
   drinking.grasp.inside_bottom_m: [0.005, 0.0, 0.008]
   drinking.grasp.inside_top_m: [0.032, 0.0, 0.008]
   drinking.grasp.lifted_m: [0.185, 0.0, 0.008]

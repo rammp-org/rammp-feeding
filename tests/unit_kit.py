@@ -128,6 +128,60 @@ class Presets(unittest.TestCase):
             self.assertEqual(C.cfg.get(k, None), d if d is not kit.UNSET else v, k)
         self.assertTrue(kit.in_force(kit.load_preset("all-new-off")))
 
+    BASE = ("site-t18", "force-stand", "record-on", "quick-way-in", "pick-speed")    # (the robot's kit layer, 12-04)
+
+    def site_keys(self) -> dict:
+        """Every key the Snorlax base sets: the site and base presets, and config/machines/snorlax.yaml (its local.yaml)."""
+        import yaml
+        keys = {}
+        for n in self.BASE:
+            keys.update({k: n for k in kit.load_preset(n)["set"]})
+        keys.update({k: "snorlax.yaml" for k in C.flat(yaml.safe_load((ROOT / "config" / "machines" /
+                                                                     "snorlax.yaml").read_text()))})
+        return keys
+
+    def test_all_new_off_never_writes_a_site_value(self):
+        """all-new-off had set utensil.pick.finder sam3 (snorlax.yaml: blue, with site-t18's blue-tuned look offset),
+        force.stand.use and quick_way_in false (the robot's base presets: on) and grip_notch_side null (site-t18: -y).
+        It writes only the presets' opt-in switches, never a key the site sets: checked for every key, so the next one
+        added cannot bring it back."""
+        site = self.site_keys()
+        clash = {k: site[k] for k in kit.load_preset("all-new-off")["set"] if k in site}
+        self.assertEqual(clash, {}, "all-new-off writes site values")
+        quiet(kit.apply_change, kit.resolve(list(self.BASE), ["E=0.52"], []), "base")
+        before = {k: json.dumps(C.cfg.get(k, None)) for k in site}
+        quiet(kit.apply_change, kit.resolve(["all-new-off"], [], []), "all-new-off")
+        self.assertEqual({k: json.dumps(C.cfg.get(k, None)) for k in site}, before)
+
+    def test_each_preset_after_all_new_off_has_what_its_test_needs(self):
+        """On the Snorlax base, all-new-off then each preset: its own test row can run -- a force test needs a guard
+        on and the record (force-moving brings no guard of its own: the base's force.stand.use), a touch test the
+        record."""
+        quiet(kit.apply_change, kit.resolve(list(self.BASE), ["E=0.52"], []), "base")
+        for n in kit.presets():
+            p = kit.load_preset(n)
+            if n in self.BASE or n == "all-new-off" or not p.get("test"):
+                continue
+            quiet(kit.apply_change, kit.resolve(["all-new-off", n], ["rows=60"], []), n)
+            if p["test"] in ("force", "touch", "drink"):
+                self.assertTrue(C.cfg.record.enabled, n)
+            if p["test"] == "force":
+                self.assertTrue(any(C.cfg.get(k, False) for k in kit_eval.GUARDS), "%s: no guard on" % n)
+            quiet(kit.revert)
+
+    def test_a_preset_parameter_without_a_terminal(self):
+        """Scripted (no terminal): a parameter the preset gives a default for takes it and says so; one without is
+        refused naming --with NAME=VALUE, never a silent exit."""
+        from unittest import mock
+        with mock.patch.object(sys.stdin, "isatty", return_value=False):
+            ch, out = quiet(kit.resolve, ["back-look"], [], [])
+            self.assertEqual(ch["set"]["utensil.pick.back_look.occluded_rows"], 60)
+            self.assertIn("{rows} = 60", out)
+            with self.assertRaises(SystemExit) as e:
+                kit.resolve(["site-t18"], [], [])
+            self.assertIn("--with E=VALUE", str(e.exception.code))
+            self.assertEqual(kit.resolve(["site-t18"], ["E=0.5"], [])["set"]["workspace.table_extent_m.x"], [0.5, 1.0])
+
     def test_refusals(self):
         before = files(STATE)
         for extra in (["delivery.guard_aproach=true"], ["delivery.guard_approach=yes please"],
@@ -602,6 +656,13 @@ class Expected(unittest.TestCase):
                  base=np.zeros(6), limits=np.array([np.nan, 1.5, 3.0]), axis=np.array([0.0, 0, -1]))
         return d
 
+    def test_no_force_trace_names_the_switch(self):
+        """force-moving after the old all-new-off: no guard on, so no trace -- kit eval says which switch is off."""
+        cfg = {"record": {"enabled": True}, "force": {"moving": {"use": True}, "stand": {"use": False}}}
+        c, ok = self.ev(mkrun("pick-fork", [dict(kind="done", command="pick-fork", rc=0)], cfg=cfg), "force")
+        self.assertIn("every force guard is off", c["guarded moves"].value)
+        self.assertIn("force.moving.use is on", c["guarded moves"].value)
+
     def test_the_seat_reached_by_contact_is_not_a_failed_move(self):
         """Snorlax 12-04 (runs 065228): the one guarded seat stop read 5.4 N against a 3 N limit; the twin 2.9 N against
         1.5. The stop is the move's end: the move row passes and the stop is judged by its peak
@@ -615,6 +676,35 @@ class Expected(unittest.TestCase):
         self.assertFalse(c["into_the_stand"].ok)
         c, ok = self.ev(self.seat_run(2.9, meant=False), "force")           # (a stop the engine did not call its end)
         self.assertFalse(c["move into the stand"].ok)
+
+    FLOOR = dict(kind="touch", label="onto the opening's floor", met="along", tip_at=[0.42, 0.02, 0.17],
+                 tool_at=[0.42, 0.02, 0.21], stop_tool=[0.42, 0.02, 0.21], travelled_m=0.0302, overtravel_m=0.000003,
+                 latency_s=0.0372, force_n=[0, 0, 1.2], expect="contact", min_travel_m=0.0)
+
+    def test_the_datums_fast_leg_meeting_nothing_is_the_pass(self):
+        """The twin on 6df2ef4: force.stand.datum's fast leg "into the opening" (min_travel past its end: meant to meet
+        nothing) recorded met None, and kit eval touch FAILED every datum pick and put-back on it."""
+        fast = dict(kind="touch", label="into the opening", met=None, travelled_m=0.0753, expect="nothing")
+        c, ok = self.ev(mkrun("pick-fork", [fast, self.FLOOR, dict(kind="done", command="pick-fork", rc=0)]), "touch")
+        self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
+        self.assertTrue(c["touch into the opening"].ok)
+        self.assertIn("pass-through", c["touch into the opening"].value)
+        hit = dict(fast, met="along", tip_at=[0.42, 0.02, 0.2], tool_at=[0.42, 0.02, 0.24], stop_tool=[0.42, 0.02, 0.24],
+                   travelled_m=0.031, overtravel_m=0.0004, latency_s=0.05, force_n=[0, 0, 1.4], min_travel_m=1.0753)
+        c, ok = self.ev(mkrun("pick-fork", [hit, dict(kind="stopped", reason="into the opening STOPPED: met something"),
+                                            dict(kind="done", command="pick-fork", rc=1)]), "touch")
+        self.assertFalse(c["touch into the opening"].ok)                 # (a contact on the fast leg: the fault)
+        self.assertIn("EARLY", c["touch into the opening"].value)
+        self.assertFalse(ok)
+
+    def test_a_touch_meant_to_meet_that_met_nothing_still_fails(self):
+        for e in (dict(kind="touch", label="onto the table", met=None, travelled_m=0.06, expect="contact"),
+                  dict(kind="touch", label="onto the table", met=None, travelled_m=0.06)):   # (records from before)
+            c, ok = self.ev(mkrun("touch-table", [e, dict(kind="done", command="touch-table", rc=0)]), "touch")
+            self.assertFalse(c["touch onto the table"].ok)
+        early = dict(self.FLOOR, travelled_m=0.005, min_travel_m=0.020)
+        c, ok = self.ev(mkrun("pick-fork", [early, dict(kind="done", command="pick-fork", rc=1)]), "touch")
+        self.assertFalse(c["touch onto the opening's floor"].ok)
 
     def test_rc8_without_a_guard_stop_is_not_excused(self):
         d = mkrun("deliver", [dict(kind="present_refused", why="no face"), dict(kind="done", command="deliver", rc=8)],
@@ -656,11 +746,15 @@ class ForceNoise(unittest.TestCase):
         self.assertIn("4.0 s recorded", c["rest noise (std) approach"].value)
 
     def test_the_3_n_is_the_zero_offset_not_noise(self):
-        c = self.ev(self.run_of(0.1, base=(2.0, 2.0, 0, 0, 0, 0)))      # a 2.8 N offset passes the 3 N ...
-        self.assertTrue(c["zero offset approach"].ok)
+        """Printed, not judged: Snorlax 12-04's stand moves started at 0.9-5.7 N with nothing touching (the estimate's
+        standing bias), the twin's 3.6 N with the block held; past force.bias_max_n it is flagged in the text."""
+        c = self.ev(self.run_of(0.1, base=(2.0, 2.0, 0, 0, 0, 0)))      # 2.8 N: under the 3 N
+        self.assertIsNone(c["zero offset approach"].ok)
         self.assertIn("offset, not noise", c["zero offset approach"].value)
-        c = self.ev(self.run_of(0.1, base=(3.0, 2.0, 0, 0, 0, 0)))
-        self.assertFalse(c["zero offset approach"].ok)
+        self.assertNotIn("over 3.0 N", c["zero offset approach"].value)
+        c = self.ev(self.run_of(0.1, base=(5.53, 1.26, 0, 0, 0, 0)))    # (the robot's 065228 put-back: 5.67 N)
+        self.assertIsNone(c["zero offset approach"].ok)
+        self.assertIn("over 3.0 N", c["zero offset approach"].value)
         self.assertNotIn("zero approach", c)                            # (the old, misleading name)
 
 

@@ -582,6 +582,19 @@ class StandDatum(unittest.TestCase):
         self.assertAlmostEqual(s["held_tool_z"], arm.tool()[0][2], delta=1e-4)
         self.assertTrue(s["holding"])
 
+    def test_the_fast_leg_is_recorded_as_meant_to_meet_nothing(self):
+        """kit eval touch reads the record: the fast leg (min_travel past its end) says expect "nothing", the floor's
+        touch expect "contact"."""
+        from unittest import mock
+        from rammp_feeding import fork
+        with mock.patch.object(fork.record, "event", wraps=fork.record.event) as ev:
+            self._pick(0.004)
+        touches = {c.kwargs["label"]: c.kwargs for c in ev.call_args_list if c.args[:1] == ("touch",)}
+        self.assertIsNone(touches["into the opening"]["met"])
+        self.assertEqual(touches["into the opening"]["expect"], "nothing")
+        self.assertEqual(touches["onto the opening's floor"]["met"], "along")
+        self.assertEqual(touches["onto the opening's floor"]["expect"], "contact")
+
     def test_the_put_back_seats_the_block_where_it_was_held(self):
         from rammp_feeding import fork
         sc, robot, arm, g, floor, out = self._pick(0.004, stop_after="")
@@ -638,12 +651,72 @@ class StandDatum(unittest.TestCase):
         z = arm.tool()[0][2]
         robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, -4.0, 0, 0, 0]
                                                                  if r.kin.fk(r.joints())[0][2] > z + 0.01 else 0)
-        with setting({"force.stand.lift_n": 3.0}):
+        with setting({"force.stand.lift_n": 3.0, "utensil.pick.lift_recover.use": False}):
             with self.assertRaisesRegex(MoveError, "lift the fork STOPPED: .* dragging it"):
                 fork.pick_up(robot, arm, g, out=None, start_at="lift", stop_after="lift")
         robot.wrench_fn = lambda r: FORK_N + observer_noise()
         with setting({"force.stand.lift_n": 3.0}):
             fork.pick_up(robot, Arm(robot), g, out=None, start_at="lift", stop_after="lift")
+
+    def _dragging_lift(self, up=0.001):
+        from rammp_feeding import fork
+        sc, robot, arm, g, floor, out = self._pick(0.004)
+        z = arm.tool()[0][2]
+        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, -4.0, 0, 0, 0]
+                                                                 if r.kin.fk(r.joints())[0][2] > z + up else 0)
+        return robot, arm, g, z
+
+    def test_a_lift_stopped_in_the_stand_lets_go_by_itself(self):
+        """The twin (6df2ef4): the drag guard stopped the lift 1.1 mm up -- the fingers left in the block, the action
+        not recoverable. lift_recover (on): back down to the hold, the put-back's release, out of the opening, and
+        LiftRecovered (the engine: recoverable, retry pick_up_fork)."""
+        from unittest import mock
+        from rammp_feeding import fork
+        for up in (0.001, 0.005):                       # (1 mm: within motion.arrived_m, let go there; 5: back down)
+            robot, arm, g, z = self._dragging_lift(up)
+            n = len(robot.goals)
+            with setting({"force.stand.lift_n": 3.0}), \
+                    mock.patch.object(fork.record, "event", wraps=fork.record.event) as ev:
+                with self.assertRaisesRegex(fork.LiftRecovered, "retry pick_up_fork"):
+                    fork.pick_up(robot, arm, g, out=None, start_at="lift")
+            s = fork.state()
+            self.assertFalse(s["holding"])
+            self.assertGreater(robot.gripper_position(), float(fork.P().gripper_open) + float(fork.P().lock_margin))
+            self.assertGreater(arm.tool()[0][2], z + 0.02)                   # (out of the opening)
+            got = [c.kwargs for c in ev.call_args_list if c.args[:1] == ("lift_recovered",)]
+            self.assertTrue(got and got[-1]["ok"], got)
+            if up > 0.002:                                                   # (it went back down to the hold first)
+                lows = [robot.kin.fk(np.degrees(m["positions"][-1]))[0][2] for m in robot.goals[n:]]
+                self.assertLess(min(lows), z + 0.001, lows)
+
+    def test_a_lift_stopped_by_the_torque_guard_lets_go_too(self):
+        """Snorlax 12-04, twice: the joint-torque guard stopped the lift (J2 stepped 3.82 and 4.02 N.m after a 5 N
+        bottomed entry), no drag guard on."""
+        from rammp_feeding import fork
+        sc, robot, arm, g, floor, out = self._pick(0.004)
+        z = arm.tool()[0][2]
+        robot.wrench_fn = lambda r: FORK_N + observer_noise()
+        robot.effort_fn = lambda t: np.r_[0, 4.0 if robot.kin.fk(robot.joints())[0][2] > z + 0.001 else 0.0,
+                                          0, 0, 0, 0, 0]                    # (J2 steps 4 N.m once 1 mm up)
+        with self.assertRaisesRegex(fork.LiftRecovered, "torque"):
+            fork.pick_up(robot, arm, g, out=None, start_at="lift")
+        self.assertFalse(fork.state()["holding"])
+
+    def test_a_lift_risen_too_far_or_not_let_go_stays_as_before(self):
+        from rammp_feeding import fork
+        robot, arm, g, z = self._dragging_lift()
+        with setting({"force.stand.lift_n": 3.0, "utensil.pick.lift_recover.max_risen_m": 0.0}):
+            with self.assertRaisesRegex(MoveError, "lift the fork STOPPED: .* fingers still in the block") as e:
+                fork.pick_up(robot, arm, g, out=None, start_at="lift")
+        self.assertNotIsInstance(e.exception, fork.LiftRecovered)
+        self.assertTrue(fork.state()["holding"])
+        robot, arm, g, z = self._dragging_lift()
+        held = fork.state()["held_at"]
+        g2 = fork.Gripper(lambda *a: None, lambda: held)                    # (closing commanded: they stay where held)
+        with setting({"force.stand.lift_n": 3.0}):
+            with self.assertRaisesRegex(MoveError, "lift the fork STOPPED: .* fingers still in the block") as e:
+                fork.pick_up(robot, arm, g2, out=None, start_at="lift")
+        self.assertNotIsInstance(e.exception, fork.LiftRecovered)
 
 
 class RimFromTable(unittest.TestCase):

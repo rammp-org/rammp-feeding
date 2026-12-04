@@ -318,6 +318,9 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
     place of force.touch.baseline_s (a contact that builds more slowly than hi; its drift grows with it)."""
     MoveError, _ = _err()
     TC = cfg.force.touch
+    # (min_travel_m past max_travel_m: any contact is early -- a pass-through meant to meet nothing, as the fork's fast
+    # leg into the opening; its record says so, and kit eval touch passes its "nothing met" and fails a contact)
+    expect = "nothing" if float(min_travel_m) > float(max_travel_m) else "contact"
     d = np.asarray(direction, float)
     d = d / np.linalg.norm(d)
     mps = float(TC.mps if mps is None else mps)
@@ -356,7 +359,8 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
         t = Touch(arm.tip(q_on), T_on, T_st, list(q_on), list(q_stop), float((T_on - T0) @ d),
                   float((T_st - T_on) @ d), t_stop - float(g.hit["t_onset"]), list(g.hit["force_n"]), g.hit["kind"])
         record.event("touch", label=label, met=t.kind, tip_at=t.tip_at, tool_at=t.tool_at, stop_tool=t.stop_tool,
-                     travelled_m=t.travelled_m, overtravel_m=t.overtravel_m, latency_s=t.latency_s, force_n=t.force_n)
+                     travelled_m=t.travelled_m, overtravel_m=t.overtravel_m, latency_s=t.latency_s, force_n=t.force_n,
+                     expect=expect, min_travel_m=float(min_travel_m))
         log.info("    %-28s met %.0f mm along (%s), stopped %.1f mm further, %.0f ms after", label,
                  1000 * t.travelled_m, "the joint torques" if t.kind == "torque" else "%.1f N %s" % (
                      g.hit["along_n"] if t.kind == "along" else g.hit["across_n"],
@@ -375,7 +379,7 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
         return t
     finally:
         g.save()
-    record.event("touch", label=label, met=None, travelled_m=float(max_travel_m))
+    record.event("touch", label=label, met=None, travelled_m=float(max_travel_m), expect=expect)
     log.info("    %-28s nothing met in %.0f mm", label, 1000 * float(max_travel_m))
     return None
 
