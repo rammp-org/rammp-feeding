@@ -58,9 +58,12 @@ jobs:
             docker logs ci 2>&1 | grep -q "feeding up" && { ok=1; break; }
             sleep 1
           done
-          docker logs ci || true
+          logs=$(docker logs ci 2>&1 || true)
+          echo "$logs"
           docker rm -f ci >/dev/null 2>&1 || true
           [ -n "$ok" ] || { echo "::error::the node never logged 'feeding up'"; exit 1; }
+          # node.reply_retry: its guard passes on this image's rclpy (rammp_feeding/reply_retry.py)
+          echo "$logs" | grep -q "reply retry installed" || { echo "::error::reply retry not installed on this rclpy"; exit 1; }
 
       - name: Integration smoke test against a simulated arm (tests/test_ros.sh)
         run: IMG=rammp_feeding:ci bash tests/test_ros.sh
