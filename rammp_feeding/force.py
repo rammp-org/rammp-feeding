@@ -95,8 +95,8 @@ class ForceGuard:
     the force across it passes across_n. hit: what was felt ({kind: contact / along / across, force_n [3], along_n,
     across_n, magnitude_n}), None until it trips.
     baseline_s (lo, hi): a moving baseline -- the force judged against its own mean from hi to lo seconds earlier, not
-    against the zero: a change, not a level. The estimate drifts with the arm's pose (Snorlax, free air: ~0.1 N per mm
-    of travel), so a fixed zero false-trips over a long move; a short lag sees only the drift of its own few mm. The
+    against the zero: a change, not a level. The estimate's bias moves with the arm's pose (Snorlax: ~0.1 N per mm
+    on one free-air descent, 0.008-0.017 N per mm between holds in a bag fit; the cause not settled), so a fixed zero false-trips over a long move; a short lag sees only the drift of its own few mm. The
     present is the mean of the last now_samples readings (Snorlax's script: 3); the first blank_s of the move judge
     nothing (the observer's 25-40 ms lag makes the start of motion a spike: "3.1 N across" in free air at the start).
     None: force.moving.use's (baseline_s, now_samples, blank_s) where that switch is on, else the zero, as before."""

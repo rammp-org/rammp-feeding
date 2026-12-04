@@ -70,11 +70,21 @@ the plunge's, the approach's and back-off's, drinking's set-down) judges the mea
 against its mean `baseline_s` ([0.2, 0.5] s) before, and nothing for the first `blank_s` (0.4 s) of the move nor until
 that baseline has readings. Off, each zeroes once at its start and judges the level from it, as merged: on Snorlax
 (12-03) the stand's guard tripped "3.1 N across, 70 mm above its depth" and "6.1 N across, 121 mm above" in free air
-(the estimate drifts ~0.1 N per mm with pose, 2-5 N between poses, and lags 25-40 ms). The robot's presets turn it on
+(the estimate's bias changes with pose, 2-5 N between poses, and it lags 25-40 ms; see "The estimate's bias" below).
+The robot's presets turn it on
 (`rammp kit apply force-moving`: with the stand's `along_n` 1.5 N, `across_n` 3 N). Replayed through that night's
 stand traces (`tests/data/snorlax_20261203`, `unit_force.RobotTraces`): no trip where the fixed zero tripped in free air;
 free air reached 0.75 N along and 2.2 N across (the fork held, back into the stand); the floor 3.2-6 N along, met
 where the fixed zero met it or up to 0.1 s sooner.
+
+The estimate's bias (Snorlax, 12-03/04; the cause not settled): a standalone vertical descent in free air read about
+0.1 N per mm of travel; a fit of the `cycle-pick-2` bag finds the bias mostly horizontal (6.3 N before the pick, 8.4 N
+after) and changing 0.008-0.017 N per mm between holds; payload missing from the driver's URDF explains about 4 % of
+it, per-joint torque offsets fit better (one run: an inference). Either way a guard's zero taken once goes stale over a
+long move, and a short-baseline change does not.
+
+Without the datum, the fork's way in at `insert_m` 0.040 bottoms on the socket's floor (Snorlax: 4.3-5.4 N at the
+stop, the floor ~41 mm under the found rim): the case `force.stand.datum` replaces.
 
 Calibration still to redo on Snorlax: `wrist_mount.json`'s `tip_px` / `image_region_px` and `local.yaml`'s
 `utensil.glass_to_tip_m` (0.285) are the 2026-11-13 values for the old 28.5 cm fork; redo them with the fjork
@@ -94,7 +104,7 @@ for keeps its own (most straight moves: `default`).
 `force.touch` (`rammp_feeding/force.py`) is the primitive these use: a straight move of the tool at `force.touch.mps`
 (10 mm/s) that stops when the force back against the way changes by `along_n` (1 N) from its own mean 0.5 to 0.2 s
 before (`baseline_s`: a moving baseline; the present the mean of the last `now_samples` 3, the first `blank_s` 0.4 s
-not judged, since the estimate drifts with the arm's pose, ~0.1 N per mm of travel on
+not judged, since the estimate's bias changes with the arm's pose (below); one vertical descent read ~0.1 N per mm on
 Snorlax in free air; null: from a zero taken at the start), returning where the force first
 passed (the datum: the reading's arrival, from the joints at that sample) and where the arm came to rest, then backs off
 the way it came. It is refused before moving where the driver's estimate sees a force along the way poorly: its damped

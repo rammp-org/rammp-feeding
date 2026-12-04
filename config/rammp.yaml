@@ -174,8 +174,9 @@ force:                          # the arm driver's own estimate of the force on 
     use: false                  # true: every ForceGuard that names no baseline of its own (the stand's, the plunge's,
     baseline_s: [0.2, 0.5]      # the approach's and back-off's, drinking's set-down) judges the mean of its last
     now_samples: 3              # now_samples readings against its mean baseline_s before, and nothing for the first
-    blank_s: 0.4                # blank_s of the move. Snorlax 12-03: /ee_state drifts ~0.1 N per mm with pose (2-5 N
-                                # between poses) and the observer lags 25-40 ms -- the stand's guard tripped "3.1 N
+    blank_s: 0.4                # blank_s of the move. Snorlax 12-03/04: /ee_state's bias moves with pose (2-5 N
+                                # between poses: ~0.1 N/mm on one vertical descent, 0.008-0.017 N/mm between holds in a
+                                # bag fit, mostly horizontal; the cause not settled) and the observer lags 25-40 ms -- the stand's guard tripped "3.1 N
                                 # across, 70 mm above its depth" in free air at the start of motion. The robot's
                                 # presets turn it on (rammp kit apply force-moving: the stand's along_n 1.5, across_n
                                 # 3 -- its traces that night reached 0.75 along, 2.2 across in free air on this rule)
@@ -201,8 +202,8 @@ force:                          # the arm driver's own estimate of the force on 
                                 # hover (met higher than slow_last_m above the floor: a miss). The fast part's guard
                                 # against its force 0.1-0.05 s before (25 mm/s: 1.25-2.5 mm of drift-free travel)
     lift_n: null                # the lift off the stand stops when the force on the tool changes by more than this (N,
-                                # against force.touch.baseline_s' moving baseline: the estimate drifts ~0.1 N per mm,
-                                # 10 N over the 100 mm lift from a fixed zero): the block snug, dragging the stand.
+                                # against force.touch.baseline_s' moving baseline: the estimate's bias moves with pose,
+                                # up to several N over the 100 mm lift from a fixed zero): the block snug, dragging the stand.
                                 # null: off
   plunge:                       # the plunge into the bowl: the force back up the fork (along it)
     use: false
@@ -219,8 +220,8 @@ force:                          # the arm driver's own estimate of the force on 
     mps: 0.010                  # and overtravel are measured (docs/session-kit.md): the speed (Snorlax at 5 mm/s: four
     along_n: 1.0                # touches within 0.02 mm, overtravel 0-0.1 mm) and the change in the force back against
     baseline_s: [0.2, 0.5]      # the way that is contact -- against its own mean 0.5 to 0.2 s before (a moving
-                                # baseline: the estimate drifts ~0.1 N per mm of travel; a fixed zero false-trips over
-                                # 30 mm). null: from the zero at the start
+                                # baseline: the estimate's bias moves with pose, 0.008-0.1 N per mm on Snorlax; a fixed zero
+                                # can false-trip over a long move). null: from the zero at the start
     now_samples: 3              # ... the present the mean of the last this many readings (Snorlax's script: 3)
     blank_s: 0.4                # ... and nothing judged for the first this long of the move (the start of motion's
                                 # spike), nor until baseline_s has readings after it: 0.6 s, 6 mm at 10 mm/s
