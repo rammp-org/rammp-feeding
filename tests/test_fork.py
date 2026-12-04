@@ -91,6 +91,9 @@ def main() -> int:
     sc.move_stand(*[float(v) for v in arg("--stand", "0,0").split(",")], 0.0)
     if precheck:
         cfg["acquisition"]["precheck"].update(arm_links=True, joint_margin_deg=2.0)
+        # (the fake's lab block stops the fingers at 0.32, across its 58 mm side; Snorlax's at 0.60, where the gripper's
+        # spheres are fitted: here they stand in as they are, the check's plumbing tested, not their fit)
+        cfg["planner"]["arm_spheres_fingers"] = [0.3, 1.0]
     outline = "--outline" in sys.argv
     if outline:
         t18 = yaml.safe_load((Path(__file__).resolve().parent.parent / "config/kit/presets/site-t18.yaml").read_text())

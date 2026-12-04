@@ -233,9 +233,16 @@ every clear check logs the nearest joint margin and, with `arm_links`, the neare
 (true): the checks the scoop and the lift already got only once the plunge (and the scoop) had moved -- our tip floor,
 the utensil against our boxes, joint limits -- run before it; a clear bite moves exactly as before. Off by default and
 not yet tried on the robot: `joint_margin_deg` (0): every limited joint at least this far from its limit over the
-whole motion; `arm_links` (false): the arm's links, the 2F-85 and the fork's block (`planner.arm_spheres`, RAMMP-CuRobo's
-spheres) kept out of our boxes (the fork's stand where the pick left it, the user) on OVER, the plunge, the scoop and
-the lift -- the planner checks the arm's links only on its own paths. Preset `scoop-precheck`.
+whole motion; `arm_links` (false): the arm's links, the 2F-85 and the fork's block (`planner.arm_spheres`) kept out of
+our boxes (the fork's stand where the pick left it, the user) on OVER, the plunge, the scoop and the lift -- the
+planner checks the arm's links only on its own paths. The links above the wrist are RAMMP-CuRobo's spheres; the
+bracelet and the 2F-85 are fitted to the meshes (reading about 8 mm nearer than the meshes at the twin's holder),
+Snorlax's bracelet without the vision module, its OAK-D (by its datasheet's size, where `wrist_mount.json` puts it)
+and its mount (the deployment's planner spheres). The gripper's spheres are for the fingers at
+`planner.arm_spheres_fingers` (0.5..1.0, the fork held near 0.6): fingers served elsewhere are refused, not checked as
+if held. `holder_padding_m` (0): the arm kept this much further off the stand than its box, on top of
+`utensil.pick.holder_padding_m` (which the utensil's check keeps too, so `site-t18`'s 0 there and this preset's
+0.010 add). Preset `scoop-precheck` (`holder_padding_m` 0.010: about 18 mm of real clearance passes).
 
 `utensil.pick.holder_outline_m` (null: `block_m`'s box about the opening, as before): the fork's stand in both worlds
 (the planner's and ours: the scoop's check, the pre-check) as the holder's own outline about the opening's centre,

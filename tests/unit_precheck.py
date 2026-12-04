@@ -23,6 +23,17 @@ from unit_motion import setting  # noqa: E402
 from unit_test import site  # noqa: E402
 
 LINKS = {"acquisition.precheck.arm_links": True}
+# RAMMP-CuRobo's wrist and gripper (planner.arm_spheres before the fitted ones): the outline's turn tested on the
+# spheres its case was built round, the bracelet wider and the gripper rounder than the fitted ones
+CUROBO_WRIST = {"planner.arm_spheres.bracelet_link": [[0.0, 0.0, -0.045, 0.050], [0.0, -0.05, -0.045, 0.050],
+                                                      [0.045, 0.0, -0.05, 0.041]],
+                "planner.arm_spheres.robotiq_85_base_link": [
+                    [0.0, 0.0, 0.04, 0.045], [0.0, 0.0, 0.055, 0.047], [0.0, 0.04, 0.06, 0.037], [0.0, -0.04, 0.06, 0.037],
+                    [-0.04, 0.0, 0.06, 0.037], [0.04, 0.0, 0.06, 0.037], [0.0, 0.0, 0.078, 0.040],
+                    [0.0, 0.045, 0.1, 0.031], [0.0, -0.045, 0.1, 0.031], [-0.045, 0.0, 0.1, 0.031],
+                    [0.045, 0.0, 0.1, 0.031], [0.0, 0.045, 0.13, 0.027], [0.0, -0.045, 0.13, 0.027],
+                    [-0.045, 0.0, 0.13, 0.027], [0.045, 0.0, 0.13, 0.027], [0.0, 0.045, 0.145, 0.023],
+                    [0.0, -0.045, 0.145, 0.023], [-0.045, 0.0, 0.145, 0.023], [0.045, 0.0, 0.145, 0.023]]}
 
 
 def at_over():
@@ -31,6 +42,7 @@ def at_over():
     sc = Scene()
     site(sc)
     robot = FakeRobot(sc, scene.captured("home"))
+    robot.fingers = 0.6                                 # (the fork held, as Snorlax holds it: planner.arm_spheres_fingers)
     scene.measured_mouth(None)
     arm = Arm(robot)
     robot.raw = np.radians(scene.overlook_joints(arm))
@@ -274,6 +286,10 @@ class HolderOutline(unittest.TestCase):
         """The stand beside where the bracelet ends the scoop, its notch side toward it: the bracelet 45 mm across from
         the opening -- clear of block_m's box (22.5 + 10 mm padding), 16 mm into the outline's (51.1 + 10). (Of the
         sides round the bracelet, one the rest of the arm keeps clear of the old box.)"""
+        with setting(CUROBO_WRIST):
+            self._wrist_inside_the_outline()
+
+    def _wrist_inside_the_outline(self):
         from rammp_feeding.fork import Hole
         robot, arm, u = at_over()
         scoop = planned(arm, u)[1]

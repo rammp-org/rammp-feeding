@@ -324,6 +324,9 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
                 refuse(str(e).replace(" -- not moving", ""), part=name)
     # the arm's wrist and gripper against our boxes (the fork's stand), each part as it runs
     if links_on():
+        why = arm.fingers_unfit()
+        if why:
+            refuse(why, part=dense[0][0])
         nearest = (math.inf, "", "", "")
         for i, (name, path) in enumerate(parts):
             boxes = arm.world_boxes(("bowl",), carrying=name != "plunge")

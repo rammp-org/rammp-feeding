@@ -7,6 +7,9 @@ notch toward -x). The engine's own plan from food_detect_start over the bowl's c
   - where the scoop does reach (lift_m 0 and 0.02): its lift does not, joint 6 again -- refused before the plunge
     (#22's pre-check; before it, after the scoop with food on the fork); and the plunge and the scoop with
     acquisition.precheck.arm_links and site-t18's outline and holder padding: the wrist or the gripper in the holder
+  - from the twin's overlook (the saved one's tool pose, the other arm shape; test-only) with the twin's fjork tip: the
+    fitted wrist and gripper's nearest to the stand at lift_m 0.04 / 0.06 / 0.07 / 0.08 as the twin's table has them,
+    the scoop-precheck preset refusing 0.04 naming the holder and passing 0.08, and fingers open past the spheres refused
 The wrist mount's tip pixel is the 28.5 cm fork's (calibrated 2026-11-13), the fjork's tip is not calibrated: the
 scoop's end, and joint 6's margin there, may differ by a few degrees on the robot.
 (RAMMP_TEST_SITE=snorlax python3 tests/unit_snorlax.py)"""
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 import unittest
 
@@ -44,17 +48,27 @@ def holder() -> Hole:
     return h
 
 
-def over_the_bowl():
-    """The arm at OVER above the bowl's centre (a 20 mm piece there), and the depth under the tip."""
+def over_the_bowl(overlook=None, tip=None):
+    """The arm at OVER above the bowl's centre (a 20 mm piece there), and the depth under the tip. overlook: joints
+    (deg) standing in for the captured overlook's (the same tool pose, another arm shape), else the saved ones; tip:
+    the tines in the tool frame, else the wrist mount's (the 28.5 cm fork's tip_px)."""
     sc = Scene(table_z=0.145, bowl_xy=(0.60, -0.15), bowl_radius=0.045, rim_height=0.08, piece_xy=(0.60, -0.15),
                hole_at=(0.6255, 0.0633, 0.261), hole_yaw_deg=81.0)
     (state_dir() / "scene_state.json").write_text(json.dumps(dict(
         bowl_xy=list(sc.bowl_xy), table_z=sc.table_z, bowl_top_z=sc.table_z + sc.rim_height, rim_radius_m=sc.bowl_radius,
         t=time.time(), source="site", refined_by="wrist")))
     robot = FakeRobot(sc, scene.captured("home"))
+    robot.fingers = 0.6                                               # (the fork held: the block's opening stops them)
     scene.measured_mouth(None)
     arm = Arm(robot)
-    robot.raw = np.radians(scene.overlook_joints(arm))
+    if tip is not None:
+        arm.tip_tool = np.asarray(tip, float)
+    if overlook is not None:
+        real = scene.captured
+        with mock.patch.object(scene, "captured", lambda name: list(overlook) if name == "overlook" else real(name)):
+            robot.raw = np.radians(scene.overlook_joints(arm))
+    else:
+        robot.raw = np.radians(scene.overlook_joints(arm))
     T, tip = arm.tool()[0], arm.tip()
     acq.over(arm, dict(tool_goal=[float(T[0] + sc.piece_xy[0] - tip[0]), float(T[1] + sc.piece_xy[1] - tip[1]),
                                   float(T[2])]))
@@ -104,6 +118,86 @@ class SnorlaxScoop(unittest.TestCase):
             with self.assertRaisesRegex(MoveError, r"before the plunge starts: the arm's arm_(bracelet|robotiq_85_base)"
                                                    r"_link \d+ mm into fork_stand, the scoop"):
                 acq.precheck(arm, [("plunge", path), ("scoop", scoop)], "the plunge")
+
+# TEST ONLY (not config/machines/snorlax/overlook.json): the twin's overlook, the saved one's tool pose on the other arm
+# shape (joint 1 near 60 deg, not 179), from which the -90 deg scoop and its lift stay clear of joint 6's limit; and the
+# fjork's tip as the twin has it (on the tool's axis), not the 28.5 cm fork's tip_px
+TWIN_OVERLOOK = [59.702, 2.689, 154.039, -48.173, -15.888, -103.064, 26.769]
+TWIN_TIP = [-0.0005, 0.0030, 0.1222]
+PRESET = yaml.safe_load((fixture.ROOT / "config" / "kit" / "presets" / "scoop-precheck.yaml").read_text())["set"]
+
+
+def scoop_parts(lift: float):
+    """From the twin's overlook: the plunge, the scoop and the lift at lift_m, as plunge plans them."""
+    robot, arm, u = over_the_bowl(TWIN_OVERLOOK, TWIN_TIP)
+    q0 = arm.q()
+    T0, R0 = arm.tool(q0)
+    with setting({"acquisition.scoop.lift_m": lift}):
+        down, food = acq.plunge_depth(u, float((T0 + R0 @ arm.tip_tool)[2]))
+        path, _ = arm.homotopy(q0, lambda s: (T0 - np.array([0, 0, down * s]), R0), int(np.ceil(down / 0.006)))
+        scoop = acq.plan_scoop(arm, path[-1], T0 - np.array([0, 0, down]), R0, food)["path"]
+        lift_path = acq.lift_path(arm, scoop[-1])
+    return robot, arm, [("plunge", path), ("scoop", scoop), ("lift", lift_path)]
+
+
+def nearest_stand(arm, parts, padding: float = 0.0):
+    """The arm's links' nearest to the fork's stand over the parts (m, link), site-t18's outline, padding the arm's."""
+    with setting(dict(OUTLINE, **{"acquisition.precheck.holder_padding_m": padding})), \
+            mock.patch.object(scene, "stand_box", lambda: scene.stand_outline(holder())):
+        out = (math.inf, "")
+        for name, path in parts:
+            boxes = arm.world_boxes(("bowl",), carrying=name != "plunge")
+            gap, names, _ = arm.link_gaps(path, boxes)
+            g = gap[:, :, list(boxes[3]).index("fork_stand")]
+            k, s = np.unravel_index(int(np.argmin(g)), g.shape)
+            out = min(out, (float(g[k, s]), names[s]))
+        return out
+
+
+class SnorlaxWristSpheres(unittest.TestCase):
+    """planner.arm_spheres' fitted wrist and gripper at the twin's fixture (the bowl at (0.60, -0.15), the holder as
+    holder() has it, the fork held): the engine's nearest gap to the stand at each lift against the twin's table for the
+    same spheres (-18.4, +1.6, +11.6, +21.6 mm; its true distances -10.8, +9.2, +19.2, +29.2), padding 0."""
+    TWIN = {0.04: -0.0184, 0.06: 0.0016, 0.07: 0.0116, 0.08: 0.0216}
+
+    def test_the_gaps_match_the_twins(self):
+        for lift, want in self.TWIN.items():
+            robot, arm, parts = scoop_parts(lift)
+            g, link = nearest_stand(arm, parts)
+            print("  lift_m %.2f: nearest the stand %+.1f mm (%s; the twin's %+.1f)" % (lift, 1000 * g, link, 1000 * want),
+                  file=sys.stderr, flush=True)
+            self.assertAlmostEqual(g, want, delta=0.001)
+            self.assertIn(link, ("arm_robotiq_85_base_link", "arm_bracelet_link"))
+
+    def test_scoop_precheck_refuses_lift_004_naming_the_holder_and_passes_008(self):
+        pad = PRESET["acquisition.precheck.holder_padding_m"]
+        self.assertGreaterEqual(pad, 0.010)
+        self.assertLessEqual(pad, 0.012)
+        on = dict(OUTLINE, **{k: v for k, v in PRESET.items() if k.startswith("acquisition.precheck")})
+        for lift, ok in ((0.04, False), (0.08, True)):
+            robot, arm, parts = scoop_parts(lift)
+            n = len(robot.moves)
+            with setting(on), mock.patch.object(scene, "stand_box", lambda: scene.stand_outline(holder())):
+                if ok:
+                    acq.precheck(arm, parts, "the plunge")
+                else:
+                    with self.assertRaisesRegex(MoveError, r"REFUSED before the plunge starts: the arm's "
+                                                           r"arm_(robotiq_85_base|bracelet)_link \d+ mm into fork_stand"):
+                        acq.precheck(arm, parts, "the plunge")
+            self.assertEqual(len(robot.moves), n)
+
+    def test_fingers_open_past_the_spheres_refused_not_checked_as_if_held(self):
+        robot, arm, parts = scoop_parts(0.08)
+        robot.fingers = 0.0                                           # (the fork lost: the fingers sprang open)
+        with setting(dict(OUTLINE, **{"acquisition.precheck.arm_links": True})), \
+                mock.patch.object(scene, "stand_box", lambda: scene.stand_outline(holder())):
+            with self.assertRaisesRegex(MoveError, r"REFUSED .*the fingers at 0.00, outside 0.50..1.00"):
+                acq.precheck(arm, parts, "the plunge")
+            with self.assertRaisesRegex(MoveError, r"the fingers at 0.00"):
+                arm.check_links(parts[2][1], arm.world_boxes(("bowl",), carrying=True))
+            robot.fingers = None                                      # (no position served: checked, logged)
+            acq.precheck(arm, parts, "the plunge")
+
 
 if __name__ == "__main__":
     unittest.main()

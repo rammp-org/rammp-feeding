@@ -49,26 +49,46 @@ planner:                         # the shared planner: the arm's paths; the uten
     food_back_m: 0.010          # ... centred this far back from it along the tool's z
   arm_spheres:                   # the arm's own links on our own paths (acquisition.precheck.arm_links): spheres
                                  # [x, y, z, r] in each link's frame (a link named by the end of its name in the arm's
-                                 # model), as RAMMP-CuRobo's robot_gen3_2f85.yaml has them for the wrist and the 2F-85,
-                                 # each r + its 5 mm collision_sphere_buffer (every link but the base's, which does
-                                 # not move); `tool`: the tool frame
+                                 # model), each r + 5 mm (cuRobo's collision_sphere_buffer); every link but the base's,
+                                 # which does not move; `tool`: the tool frame. The arm's links above the wrist: as
+                                 # RAMMP-CuRobo's robot_gen3_2f85.yaml has them
     shoulder_link: [[0.0, 0.0, -0.04, 0.075], [0.0, 0.0, -0.1, 0.077], [0.0, 0.0, -0.16, 0.067]]
     half_arm_1_link: [[0.0, 0.0, 0.0, 0.067], [0.0, -0.06, 0.0, 0.067], [0.0, -0.12, 0.0, 0.067], [0.0, -0.17, 0.0, 0.065]]
     half_arm_2_link: [[0.0, 0.0, 0.0, 0.063], [0.0, 0.0, -0.07, 0.061], [0.0, 0.0, -0.15, 0.061], [0.0, 0.0, -0.21, 0.061]]
     forearm_link: [[0.0, 0.0, 0.0, 0.065], [0.0, -0.06, 0.0, 0.063], [0.0, -0.12, 0.0, 0.063], [0.0, -0.17, 0.0, 0.060]]
     spherical_wrist_1_link: [[0.0, 0.0, 0.0, 0.065], [0.0, 0.0, -0.085, 0.065]]
     spherical_wrist_2_link: [[0.0, 0.0, 0.0, 0.060], [0.0, -0.085, 0.0, 0.060]]
-    bracelet_link: [[0.0, 0.0, -0.045, 0.050], [0.0, -0.05, -0.045, 0.050], [0.045, 0.0, -0.05, 0.041]]
-    robotiq_85_base_link: [[0.0, 0.0, 0.04, 0.045], [0.0, 0.0, 0.055, 0.047], [0.0, 0.04, 0.06, 0.037],
-                           [0.0, -0.04, 0.06, 0.037], [-0.04, 0.0, 0.06, 0.037], [0.04, 0.0, 0.06, 0.037],
-                           [0.0, 0.0, 0.078, 0.040], [0.0, 0.045, 0.1, 0.031], [0.0, -0.045, 0.1, 0.031],
-                           [-0.045, 0.0, 0.1, 0.031], [0.045, 0.0, 0.1, 0.031], [0.0, 0.045, 0.13, 0.027],
-                           [0.0, -0.045, 0.13, 0.027], [-0.045, 0.0, 0.13, 0.027], [0.045, 0.0, 0.13, 0.027],
-                           [0.0, 0.045, 0.145, 0.023], [0.0, -0.045, 0.145, 0.023], [-0.045, 0.0, 0.145, 0.023],
-                           [0.045, 0.0, 0.145, 0.023]]
+    # The wrist and the 2F-85: fitted to the meshes (2026-12-04, the twin's: every mesh point inside a sphere at its
+    # radius less the 5 mm). The bracelet: Snorlax's has no vision module (its model's bracelet_no_vision_link, a
+    # 37.5 mm cylinder), so only the column is kept; neither its model nor these docs put anything at its +x
+    bracelet_link: [[0.0, 0.0, -0.0155, 0.0420], [0.0, 0.0, -0.0315, 0.0435], [0.0, 0.0, -0.0475, 0.0435],
+                    [0.0, 0.0, -0.0635, 0.0435]]
+    # The gripper's body, its linkage and its pads, for the fingers at planner.arm_spheres_fingers (the fork held)
+    robotiq_85_base_link: [[0.0, 0.0, 0.004, 0.0435], [0.0, 0.0, 0.019, 0.0435], [0.0, 0.0, 0.030, 0.045],
+                           [0.020, 0.0, 0.064, 0.0345], [-0.020, 0.0, 0.064, 0.0345],
+                           [0.048, 0.0, 0.066, 0.032], [-0.048, 0.0, 0.066, 0.032],
+                           [0.024, 0.0, 0.096, 0.0345], [-0.024, 0.0, 0.096, 0.0345],
+                           [0.046, 0.0, 0.098, 0.0315], [-0.046, 0.0, 0.098, 0.0315],
+                           [0.026, 0.0, 0.131, 0.0265], [-0.026, 0.0, 0.131, 0.0265],
+                           [0.026, 0.0, 0.156, 0.027], [-0.026, 0.0, 0.156, 0.027],
+                           [0.0, 0.0, 0.128, 0.0265], [0.0, 0.0, 0.153, 0.027],
+                           # the wrist camera (an OAK-D Pro, 97 x 29.5 x 22.8 mm by its datasheet, not a mesh) where
+                           # Snorlax's mount puts it (config/machines/snorlax/wrist_mount.json camera_in_tool_m: the
+                           # lens at the front face, the body 3 mm deeper to spare), long side along x
+                           [-0.0332, 0.0731, 0.0062, 0.028], [-0.0138, 0.0731, 0.0062, 0.028],
+                           [0.0056, 0.0731, 0.0062, 0.028], [0.0250, 0.0731, 0.0062, 0.028],
+                           [0.0444, 0.0731, 0.0062, 0.028],
+                           # its mount, as the planner has it (rammp-deployments december_2026 flatbot cuRobo
+                           # robot.yaml + 5 mm; placed by hand there, no model of the mount here to check it by)
+                           [-0.029, 0.0615, -0.0095, 0.029], [0.0, 0.0615, -0.0095, 0.029],
+                           [0.029, 0.0615, -0.0095, 0.029]]
     tool: [[0.0, 0.0, 0.01, 0.049], [0.0, 0.0, 0.05, 0.049], [0.0, 0.0, 0.09, 0.049]]   # the fork's block in the
                                  # fingers (utensil.pick: its 45 x 85 mm section, about 0.1 m down from the fingertips'
                                  # level; approximate, [] for a fork put in by hand without one)
+  arm_spheres_fingers: [0.5, 1.0]   # the fingers' positions (0 open .. 1 closed) the gripper's spheres cover: the fork
+                                 # held (its block's opening stops them near 0.6). Elsewhere (opened past 0.5, the fork
+                                 # lost or none), the arm's links are refused rather than checked as if (logged where
+                                 # the arm serves no position: not checked against it)
   world_file: /config/planner_world.yaml   # our collision world (scene.world), pushed before each planned move ...
   world_file_in_planner: /feeding/planner_world.yaml   # ... where the planner's container reads it: the deployment
                                            # mounts this state directory into the planner at /feeding
@@ -300,6 +320,9 @@ acquisition:
     arm_links: false            # OFF by default; not yet tried on the robot. true: the arm's own wrist and gripper
                                 # (planner.arm_spheres) kept out of our boxes (the fork's stand, the user) on OVER, the
                                 # plunge, the scoop and the lift -- the planner checks the links only on its own paths
+    holder_padding_m: 0.0       # with arm_links, the wrist and the gripper kept this much further off the fork's stand
+                                # than its box (utensil.pick.holder_padding_m, which the utensil's check keeps too): the
+                                # arm's spheres' own error there. 0: the box as it is
   stepped:                      # the hover route, for aim checks (tip_px: rammp acquire --stop-after hover10, rise)
     hover_m: {hover30: 0.030, hover10: 0.010}
     descend_mps: 0.040          # one straight move down from the OVER pose, starting and stopping smoothly
