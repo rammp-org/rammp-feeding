@@ -331,8 +331,8 @@ class Feeding(CapabilityEngine):
             if rc != 0:
                 raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
             step("acquire", 0.25, "Picking up the food")
-            acquire(robot, arm, target, record.stage("acquire"),
-                    fingers=self._gripper().position if fork.held_check_on() else None)
+            acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
+                    fingers=self._gripper().position)                # pre-check's arm_links; each checks its switch)
             self._holding = True
         stages = {"swing": (0.5, "Bringing the food over"), "present": (0.6, "Waiting for an open mouth"),
                   "bite": (0.8, "Waiting for the bite"), "retract": (0.9, "Going back to the bowl")}
