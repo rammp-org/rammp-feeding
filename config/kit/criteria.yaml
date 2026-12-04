@@ -48,6 +48,10 @@ force:                        # feeding #5, drinking #4 (with --expect trip / cl
   overtravel_max_mm: 1.5      # ... and the tool on along the way after the onset at most this -- judged at a touch's
   touch_speed_max_mps: 0.012  # speed only (at most this at the onset: force.touch.mps 10 mm/s); faster, printed only
   touch_repeat_mm: 1.5        # rammp kit eval touch: the touches' datum heights (where the force rose) within this
+  end_contact_max_n: 6.0      # a guarded move whose end is contact (the put-back's seat, the way in bottoming): not a
+                              # stop to avoid (the move row passes) but its peak back along at most this. Snorlax 12-04:
+                              # the one guarded seat stop 5.4 N (10 mm/s, a 3 N limit: 2 readings over, then the halt);
+                              # the way in's floor 4.3-5.4 N; the twin 2.9-3.6 N
 
 drink:                        # drinking #4 (the cup's put-down, drinking.set_down.use on)
   landed_within_mm: 15.0      # the cup set down at most this far above where it stood (drinking.set_down.landed_within_m)

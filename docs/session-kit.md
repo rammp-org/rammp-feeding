@@ -93,7 +93,7 @@ Also measured: the fingertips end 47.9 mm past the URDF tool frame; the holder l
 Open: the CAD says the socket is 38.0 mm deep (`blue_rim.SOCKET_DEPTH`), the robot touched its floor at about 41 mm. The
 insert check uses `opening_m[2]` when set, else `SOCKET_DEPTH`, so `site-t18` passes only because of the 0.046 there.
 `force.stand.across_n: 12` (default 3 false-trips in free air) is interim, until the moving-baseline guard (`rammp kit apply force-moving`: along 1.5 N, across 3 N on the
-sliding reference; apply it after the site layer so its `across_n` wins).
+sliding reference; the kit layer sits over `local.yaml`, so its `across_n` replaces the 12).
 
 ## Judging a test: evaluators
 
@@ -113,6 +113,10 @@ rammp kit eval touch                        a run with touches (rammp touch-tabl
 ```
 
 Without `--expect`, a stop, a refusal or an rc other than 0 is a FAIL, as before.
+A guarded move whose end is contact is the exception: the put-back's way onto the seat and the way in bottoming
+within their tolerance (`fork.py`'s `_into` records `stop_meant`). Its move row passes, and the stop is judged by its
+peak back along the way, at most `force.end_contact_max_n` (6.0 N), with or without `--expect`. On Snorlax (12-04) the
+one guarded seat stop read 5.4 N at 10 mm/s against a 3 N limit; the way in's floor read 4.3-5.4 N; the twin 2.9-3.6 N.
 
 Each prints PASS or FAIL with the deciding numbers, plus every move's planned time, actual time and joint margin.
 Results are kept in the run folder as `kit_eval.json`. The criteria are in `config/kit/criteria.yaml`.

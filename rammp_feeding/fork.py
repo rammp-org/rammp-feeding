@@ -948,6 +948,8 @@ def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) ->
         short = float((arm.tool()[0] - np.asarray(T, float)) @ -g.axis)       # (still to go, along the way in)
         if g.hit["kind"] == "along" and short <= within_m:
             log.info("    %s %.0f mm above its depth (%.1f N back up the way in)", done, 1000 * short, g.hit["along_n"])
+            record.event("stop_meant", label=label, done=done, short_m=short,
+                         along_n=float(g.hit["along_n"]))     # (the move's end by contact: kit eval's move row passes)
             return
         raise MoveError("%s STOPPED: %.1f N %s the way in, %.0f mm above its depth -- %s; stopped, nothing pushed" % (
             label, g.hit["along_n"] if g.hit["kind"] == "along" else g.hit["across_n"],
@@ -1229,6 +1231,7 @@ def lower_step(r: Run) -> None:
         if "torque" not in str(e) or short > float(p.seat_tol_m):
             raise
         log.info("    seated %.0f mm above the seat's depth (the holder took the fork's weight)", 1000 * short)
+        record.event("stop_meant", label="into the stand", done="seated (torque)", short_m=short)
 
 
 def release_step(r: Run) -> None:
