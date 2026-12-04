@@ -787,6 +787,51 @@ class Pick(unittest.TestCase):
         self.assertTrue({x.name: x for x in checks}["J6 at the lift's top"].ok)
 
 
+class WristMountFrame(unittest.TestCase):
+    """wrist_mount.json and the tool frame it was calibrated in: doctor says when the file does not say, or differs."""
+    FILE = STATE / "wrist_mount.json"
+
+    def setUp(self):
+        self.had = self.FILE.read_bytes() if self.FILE.exists() else None
+
+    def tearDown(self):
+        os.environ["RAMMP_SET"] = "deployment.runs_dir=%s" % RUNS
+        if self.had is None:
+            self.FILE.unlink(missing_ok=True)
+        else:
+            self.FILE.write_bytes(self.had)
+        C.reload()
+
+    def write(self, **extra):
+        m = json.loads(self.had) if self.had else dict(camera=str(C.cfg.profiles.camera), utensil=str(C.cfg.profiles.utensil),
+                                                       camera_in_tool_m=[0.0, 0.07, -0.12], rotation_quat_xyzw=[0, 0, 1, 0],
+                                                       tip_px=[1, 2], image_region_px=[1, 2, 3, 4])
+        m.pop("tool_from_flange_m", None)
+        self.FILE.write_text(json.dumps(dict(m, **extra)))
+        C.reload()
+
+    def test_doctor_warns_when_the_file_has_no_tool_frame(self):
+        self.write()
+        rc, out = quiet(kit.doctor)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARN", out)
+        self.assertIn("does not record which tool frame", out)
+        self.assertIn("touch-off", out)
+
+    def test_doctor_is_quiet_when_the_file_says_its_tool_frame(self):
+        self.write(tool_from_flange_m=[0, 0, 0.134])
+        rc, out = quiet(kit.doctor)
+        self.assertNotIn("tool_from_flange_m", out)
+
+    def test_doctor_warns_when_the_file_differs_from_the_arm_override(self):
+        self.write(tool_from_flange_m=[0, 0, 0.12])
+        os.environ["RAMMP_SET"] += ",arm.tool_from_flange_m=[0, 0, 0.134]"
+        C.reload()
+        rc, out = quiet(kit.doctor)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARN wrist_mount.json records tool_from_flange_m", out)
+
+
 class Drinking(unittest.TestCase):
     def tearDown(self):
         (STATE / C.KIT_FILE).unlink(missing_ok=True)

@@ -190,7 +190,9 @@ If the setup was calibrated elsewhere, write the two files instead of running th
 
 ## Entering an existing calibration
 `<state_dir>/wrist_mount.json`. The pose is of the colour optical frame in the tool frame, which is the flange plus
-0.12 m along z. The quaternion is (x, y, z, w). The pixels are in the image as the driver publishes it.
+0.12 m along z (a file written by `rammp calibrate-wrist` also has `tool_from_flange_m`, the tool frame it was solved in; a file
+without it is read in the arm's tool frame and warns, as does `rammp kit doctor`, since the frame of an old file cannot be
+checked: verify with `rammp kit calc touch-off`, then add the field). The quaternion is (x, y, z, w). The pixels are in the image as the driver publishes it.
 ```json
 {"camera": "<profiles.camera>", "utensil": "<profiles.utensil>", "camera_in_tool_m": [x, y, z],
  "rotation_quat_xyzw": [qx, qy, qz, qw], "tip_px": [u, v], "image_region_px": [x1, y1, x2, y2]}

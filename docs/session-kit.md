@@ -25,7 +25,8 @@ rammp kit apply --set delivery.approach_n=3.5   one value, the same way
 rammp kit revert                    undo the last apply; --all undoes every one
 rammp kit apply all-new-off         every new switch back to its default (the known-good fallback)
 rammp kit status                    what the layer sets, which presets are in force, development code on or off
-rammp kit doctor                    typos, wrong types, missing poses, RAMMP_SET shadows
+rammp kit doctor                    typos, wrong types, missing poses, RAMMP_SET shadows,
+                                    a wrist_mount.json without tool_from_flange_m or unlike arm.tool_from_flange_m (WARN)
                                     (drinking.* keys are checked only where drinking's defaults are loaded; else a WARN says so)
 rammp kit clear                     remove the layer: local.yaml alone again (revertible)
 ```

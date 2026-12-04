@@ -497,6 +497,15 @@ def doctor() -> int:
         warn.append("RAMMP_SET sets %s=%s over every file in this process" % (k, _fmt(v)))
     for u in C.UNREADABLE:
         bad.append("unreadable, ignored as missing: %s" % u)
+    arm_tff = C.cfg.get("arm.tool_from_flange_m", None)          # (the URDF's tool frame is not known without a robot)
+    for f in C.NO_TOOL_FRAME:
+        warn.append("%s does not record which tool frame it was calibrated in (no tool_from_flange_m); verify with a "
+                    "touch-off (rammp kit calc touch-off) or re-run rammp calibrate-wrist, then add the field to silence "
+                    "this. Doctor cannot read the URDF's tool frame offline, so it checks only for the field" % f)
+    mine = C.cfg.camera.mount.get("tool_from_flange_m", None)
+    if arm_tff is not None and mine is not None and max(abs(float(a) - float(b)) for a, b in zip(arm_tff, mine)) > 1e-3:
+        warn.append("wrist_mount.json records tool_from_flange_m=%s but arm.tool_from_flange_m is %s: verify with a "
+                    "touch-off (rammp kit calc touch-off) or re-run rammp calibrate-wrist" % (_fmt(list(mine)), _fmt(list(arm_tff))))
     for b in bad:
         print("  FAIL %s" % b)
     for w in warn:
