@@ -406,10 +406,13 @@ def restore_world(robot) -> None:
 def utensil_boxes() -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
     """Our boxes as the utensil check takes them (centres, rotations base <- box, half extents, names): world() but the
     pedestal and the table (raised for the planner, which does not see the utensil; the tip floor keeps the utensil
-    above the real one), the bowl's pieces exact, the user grown by utensil_padding_m per side."""
+    above the real one), the bowl's pieces exact, the fork's stand grown by utensil.pick.holder_padding_m (null:
+    utensil_padding_m) and the user by utensil_padding_m per side."""
     pad = float(cfg.motion.free_space.utensil_padding_m)
+    hp = cfg.get("utensil.pick.holder_padding_m", None)       # (the stand's own: null, the same)
     boxes = [o for o in world()["obstacles"] if o["name"] not in ("pedestal", "table")]
-    grow = [0.0 if o["name"].startswith("bowl_") else pad for o in boxes]
+    grow = [0.0 if o["name"].startswith("bowl_") else float(hp) if hp is not None and o["name"] == "fork_stand" else pad
+            for o in boxes]
     return (np.array([o["position"] for o in boxes]),
             np.array([rpy_matrix(*np.radians(o["rpy_deg"])) for o in boxes]),
             np.array([np.asarray(o["dims"]) / 2 + g for o, g in zip(boxes, grow)]),

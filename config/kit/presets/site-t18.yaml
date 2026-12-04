@@ -31,6 +31,10 @@ set:
   # table): the twin's CAD colliders, 2026-12-04, computed, not touched on the robot. Its long side is the block's
   # notch side (+Y in the fjork CAD; blue_rim.RIM_Y puts the lip 12 mm that way); along -52.0 / +51.6, taken as 52 each way
   utensil.pick.holder_outline_m: {along_m: 0.052, down_m: 0.117, far_side_m: 0.0282, notch_side_m: 0.0511}
+  # the outline is the holder's wall, so no padding stands in for it. Not enough on its own: in the twin the wrist check
+  # (acquisition.precheck.arm_links) gave -47.1 mm at lift_m 0.04 (truly 10.8 into the holder) and -20.3 at 0.08 (truly
+  # 27.5 clear) with 10 mm; without it about -37 and -10 -- both still refused, the 2F-85's spheres are the rest
+  utensil.pick.holder_padding_m: 0.0
   # the way round of the 2026-12-04 cycle picks on Snorlax (wrist images matched to CAD renders); keeps the fork out of
   # the food view; the tine sits 4 to 8 mm differently the other way round, so the tip calibration holds for this way only
   utensil.pick.grip_notch_side: "-y"

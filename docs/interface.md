@@ -229,7 +229,12 @@ the lift -- the planner checks the arm's links only on its own paths. Preset `sc
 the long side, down from the rim. Where the blue finder saw the notch (the pick's opening in `utensil_state.json`)
 the long side goes toward it; elsewhere (no notch seen, the SAM3 finder, the stand after a put-back) both sides take
 the larger. Never smaller than `block_m`'s box. The pick and the put-back leave it out as they leave `block_m`'s (the
-stand routine's world has no stand). `site-t18` carries the Fjork holder's.
+stand routine's world has no stand). `utensil.pick.holder_padding_m` (null: `motion.free_space.utensil_padding_m`,
+0.01): our checks' margin round the stand's box alone (the planner pads its own); with the outline the wall is in the
+box, so `site-t18` sets 0. `site-t18` carries the Fjork holder's.
+
+Each action's result is logged as it goes back to the engine library (`[feed] result to the engine library after N
+s: returned ... / raised ...`) and recorded (event `action_result`), on success and on failure.
 
 ## Parameters
 

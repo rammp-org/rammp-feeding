@@ -101,6 +101,7 @@ from 45.8 s to about 29 s). With them on the robot: 8 of 8 fork picks, 6 of 6 pu
 | `utensil.pick.opening_m` | [0.024, 0.058, 0.046] | size by ruler; the third value is the depth the engine uses |
 | `utensil.pick.insert_m` | 0.04 | the socket floor touched at about 41 mm under the found rim (force, 4.3-5.4 N) |
 | `utensil.pick.holder_outline_m` | notch side 0.0511, far side 0.0282, along 0.052, down 0.117 | **computed, not touched on the robot**: the twin's CAD colliders (walls and lead-ins, the top 40 mm) about the opening; down: the lip about 117 mm over the table (below) |
+| `utensil.pick.holder_padding_m` | 0.0 | **the twin's arithmetic, not measured**: the outline is the holder's wall, so no padding stands in for it |
 | `utensil.pick.grip_notch_side` | -y | the way round of the 2026-12-04 cycle picks (wrist images matched to CAD renders); the tip calibration holds for this way only |
 | `utensil.pick.lift_m` | 0.14 | 0.07 was too low for the new home, 0.22 is not reachable pointing down |
 | `workspace.overlook_camera_height_m` | 0.367 | **simulation only, not run on the robot**: with the lower table and the glass offset 0.347 makes `start_meal` refuse on the tip floor rule |
