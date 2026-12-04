@@ -43,7 +43,8 @@
         use_orchestrator: true
         state_dir: /config
         runs_dir: /runs
-        record: false                       # the run record: a debug setting, off
+        record: false                       # the run record: true turns it on; false leaves it to record.enabled (off
+                                            # unless a kit preset or local.yaml sets it)
         camera_profile: oak_d_pro
         scene_camera_profile: oak_d_pro_w
         config: ""                          # any other setting, "a.b=1,c=[1, 2]"

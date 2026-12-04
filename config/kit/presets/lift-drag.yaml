@@ -1,4 +1,4 @@
-title: "the fork's lift off its stand stops at 3 N on the tool (the block dragging the stand: force.stand.lift_n)"
+title: "the fork's lift off its stand stops at a 3 N change on the tool (the block dragging the stand: force.stand.lift_n)"
 why: |
   rammp pick-fork --start-at lift --stop-after lift (the fingers holding the block). The zero is taken with the fork
   held, so its own weight is not felt; a stand dragged up with it is. 3 N is a placeholder: set it from the lift's

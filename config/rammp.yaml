@@ -178,14 +178,23 @@ force:                          # the arm driver's own estimate of the force on 
     bottomed_within_m: 0.008    # the fingers going in: stopped along the way in this close to their depth = on the
                                 # opening's floor (its depth read a little short: floor_clear_m is 4-8 mm); higher =
                                 # on the block's top, a miss
-    datum: false                # the fingers into the opening by touch (force.touch): aimed extra_m past the floor the
-    extra_m: 0.020              # finder implies (its rim - the opening's depth), stopped on it -- met higher than
-    back_off_m: 0.003           # halfway up the opening: the block's top, a miss -- then back off back_off_m before
-                                # the fingers open (not pressing on the floor). The floor kept in utensil_state.json
-                                # (socket_floor) and the hold's height (held_tool_z): the put-back seats the block
-                                # there, not at the finder's rim. Nothing met: in as far as extra_m past, reported
-    lift_n: null                # the lift off the stand stops when the force on the tool passes this (N, from its zero
-                                # with the fork held): the block snug, dragging the stand. null: off
+    datum: false                # the fingers into the opening by touch (force.touch, a 1 N change against its moving
+    extra_m: 0.020              # baseline) onto its floor: fast at datum_fast_mps to slow_last_m above the floor the
+    slow_last_m: 0.010          # finder implies (its rim - the opening's depth; met there: the block's top or its walls,
+    datum_fast_mps: 0.025       # a miss), then at datum_mps to extra_m past it. The floor where the force first rose;
+    datum_mps: 0.010            # up floor_gap_m from it, then the fingers open there (their tips floor_gap_m over the
+                                # floor: the CAD's SOCK_FLOOR_GAP, 2 mm, the tips 36 mm under the block's top, where
+                                # their ridge seats in the socket's groove; at 32 mm it bears on its roof). Kept in
+    fast_baseline_s: [0.05, 0.1]  # utensil_state.json (socket_floor) with the hold's height (held_tool_z): the put-back
+    floor_gap_m: 0.002          # seats the block there. The opening's insert_m + floor_clear_m check is off with it (the
+    datum_fallback: false       # floor is the target). Nothing met by extra_m past: refused; datum_fallback: back up to
+                                # insert_m under the rim instead, reported. datum_fast_mps null: one slow segment from
+                                # hover (met higher than slow_last_m above the floor: a miss). The fast part's guard
+                                # against its force 0.1-0.05 s before (25 mm/s: 1.25-2.5 mm of drift-free travel)
+    lift_n: null                # the lift off the stand stops when the force on the tool changes by more than this (N,
+                                # against force.touch.baseline_s' moving baseline: the estimate drifts ~0.1 N per mm,
+                                # 10 N over the 100 mm lift from a fixed zero): the block snug, dragging the stand.
+                                # null: off
   plunge:                       # the plunge into the bowl: the force back up the fork (along it)
     use: false
     above_food_n: 3.0           # above the food: the rim, or a wrong reading -- stopped, as the torque guard's stop there
@@ -198,8 +207,11 @@ force:                          # the arm driver's own estimate of the force on 
                                 # utensil.punch_floor_margin_m, in place of bowl.floor_above_table_m over the table
   touch:                        # force.touch(): a straight move that stops on contact and gives where the force first
                                 # rose (the datum). Every number here is a placeholder until the robot's noise in motion
-    mps: 0.010                  # and overtravel are measured (docs/session-kit.md): the speed (10 mm/s: ~1 mm overtravel
-    along_n: 3.0                # at ~100 ms to stop) and the force back against the way that is contact
+    mps: 0.010                  # and overtravel are measured (docs/session-kit.md): the speed (Snorlax at 5 mm/s: four
+    along_n: 1.0                # touches within 0.02 mm, overtravel 0-0.1 mm) and the change in the force back against
+    baseline_s: [0.2, 0.5]      # the way that is contact -- against its own mean 0.5 to 0.2 s before (a moving
+                                # baseline: the estimate drifts ~0.1 N per mm of travel; a fixed zero false-trips over
+                                # 30 mm). null: from the zero at the start
     torque_limit_nm: 6.0        # the joint-torque step guard during a touch (a backstop over the force)
     min_gain: 0.7               # refused where the driver's estimate reports less than this share of a force along the
     min_lever_m: 0.10           # way (its damped inverse near a singularity), or a newton along it makes less than this

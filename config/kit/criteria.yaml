@@ -8,7 +8,9 @@ move_overrun_s: 0.3           # a move's run time at most this over its planned 
                               # within 0.3 s of plan)
 
 find_fork:                    # sheet ORDER 2 (rammp find-fork from fork_look)
-  rim_z_m: 0.296              # the opening's rim height, base frame ...
+  rim_z_m: null               # the opening's rim height, base frame (a number: this, as before) ... null: the run's
+  rim_above_table_m: 0.116    # workspace.table_height_m (a touch-off) + this: the Fjork holder's lip by its CAD (the
+                              # sheet's 0.296 was a 0.18 m table + 0.116; Snorlax 12-03: 0.2636 on 0.145 by touch, 0.1186)
   rim_z_tol_m: 0.010
   mark_xy_m: [0.600, 0.040]   # ... its centre within mark_tol_m of the stand's tape mark
   mark_tol_m: 0.050

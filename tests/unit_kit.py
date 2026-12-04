@@ -530,13 +530,28 @@ class Expected(unittest.TestCase):
         self.assertTrue(self.ev(fine, "find-fork")[1])                 # (and without it, a found opening passes)
 
     def test_rim_height_hint_names_the_way_to_pass_a_shimmed_holder(self):
+        """The rim judged against the run's table + the lip's CAD height (0.18 + 0.116 = 0.296 here)."""
         shimmed = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)],
-                        opening=dict(self.FOUND, centre=[0.6, 0.04, 0.316]))
+                        opening=dict(self.FOUND, centre=[0.6, 0.04, 0.316]), cfg={"workspace": {"table_height_m": 0.18}})
         c, ok = self.ev(shimmed, "find-fork")
         self.assertFalse(c["rim height"].ok)
-        self.assertIn("--with find_fork.rim_z_m=0.316", c["rim height"].criterion)
-        c, ok = self.ev(shimmed, "find-fork", withs=["find_fork.rim_z_m=0.316"])
+        self.assertIn("--with find_fork.rim_above_table_m=0.136", c["rim height"].criterion)
+        c, ok = self.ev(shimmed, "find-fork", withs=["find_fork.rim_above_table_m=0.136"])
         self.assertTrue(ok)
+        c, ok = self.ev(shimmed, "find-fork", withs=["find_fork.rim_z_m=0.316"])     # (a fixed height, as before)
+        self.assertTrue(ok)
+
+    def test_rim_height_from_the_robots_table(self):
+        """Snorlax 12-03: the table 0.145 by touch, the finder's rim 0.2636: within 10 mm of 0.145 + 0.116; with no
+        table in the run's config, not judged."""
+        run = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)],
+                    opening=dict(self.FOUND, centre=[0.6, 0.04, 0.2636]), cfg={"workspace": {"table_height_m": 0.145}})
+        c, ok = self.ev(run, "find-fork")
+        self.assertTrue(c["rim height"].ok, c["rim height"])
+        run = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)],
+                    opening=dict(self.FOUND, centre=[0.6, 0.04, 0.2636]))
+        c, ok = self.ev(run, "find-fork")
+        self.assertIsNone(c["rim height"].ok)
 
     def guard_run(self, stopped=True):
         tr = np.array([[0.0, 0, 0, 0.1], [0.5, 0, 0, 4.5]] if stopped else [[0.0, 0, 0, 0.1], [0.5, 0, 0, 0.2]])
@@ -660,7 +675,7 @@ class DrinkRuns(unittest.TestCase):
     def test_cup_landing_not_judged_says_why(self):
         c = self.put_down(set_down=False)
         self.assertIsNone(c.ok)
-        self.assertTrue(c.value.startswith("not judged: drinking.set_down.use is off"), c.value)
+        self.assertTrue(c.value.startswith("not judged: drinking.set_down.use and .touch are off"), c.value)
         d = mkrun("drink_pick", [dict(kind="done", command="pick", rc=0)])
         t, checks, run = kit_eval.evaluate(d, "drink")
         c = {x.name: x for x in checks}["cup landing"]

@@ -184,6 +184,26 @@ class Gripper:
     position: Callable[[], Optional[float]]
 
 
+def settled_fingers(read: Callable[[], Optional[float]], window_s: float, band: float, timeout_s: float,
+                    poll_s: float = 0.05) -> tuple[Optional[float], bool]:
+    """Where the fingers came to rest: (position, True) once read() has stayed within band for window_s; (the last
+    reading, False) when it still moves at timeout_s -- the engine library's gripper loop ends on 0.3 s without a 0.002
+    step, so fingers creeping open in stick-slip (a cup pivoting off them) can end it mid-way. (None, True): not served."""
+    t0, got = time.time(), []
+    while True:
+        p = read()
+        if p is None:
+            return None, True
+        now = time.time()
+        got.append((now, float(p)))
+        recent = [v for t, v in got if t >= now - float(window_s)]
+        if now - got[0][0] >= float(window_s) and max(recent) - min(recent) <= float(band):
+            return float(p), True
+        if now - t0 > float(timeout_s):
+            return float(p), False
+        time.sleep(poll_s)
+
+
 def _grip(g: Gripper, position: float, force: float | None = None) -> Optional[float]:
     """The fingers to position, slow and soft (gripper_speed, gripper_force: the stand is light; force: another
     ceiling), settle_s for the block to settle round them; where they stopped (None: not served)."""
@@ -354,7 +374,7 @@ def find_blue(robot, arm: Arm, out: Path | None = None) -> Hole:
              math.degrees(math.atan2(h.long_axis[1], h.long_axis[0])), f.confidence, f.rms_mm, 1000 * f.height_m,
              f.height_from, 1000 * f.height_depth_m, 1000 * f.height_size_m, 1000 * f.time_s)
     need = float(p.insert_m) + float(p.floor_clear_m)
-    if not h.depth_m >= need:
+    if not h.depth_m >= need and not bool(cfg.force.stand.get("datum", False)):   # (datum: the floor is the target)
         raise MoveError("the opening reads %.0f mm deep: the finger ends would reach %.0f mm under the rim, and need "
                         "%.0f mm clear of its floor (utensil.pick.insert_m, floor_clear_m)"
                         % (1000 * h.depth_m, 1000 * float(p.insert_m), 1000 * float(p.floor_clear_m)))
@@ -411,7 +431,7 @@ def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
                    % (*(1000 * np.array(h.size_m)), *(1000 * lo_m), *(1000 * hi_m)))
             continue                                    # (a mask of the whole block: the next one)
         need = float(p.insert_m) + float(p.floor_clear_m)
-        if not h.depth_m >= need:
+        if not h.depth_m >= need and not bool(cfg.force.stand.get("datum", False)):   # (datum: the floor, the target)
             deep = "no depth inside it: not known how" if math.isnan(h.depth_m) else "%.0f mm" % (1000 * h.depth_m)
             raise MoveError("the opening reads %s deep: the finger ends would reach %.0f mm under the rim, and need "
                             "%.0f mm clear of its floor (utensil.pick.insert_m, floor_clear_m)"
@@ -950,31 +970,59 @@ def in_step(r: Run) -> None:
 
 
 def _onto_floor(r: Run, miss: str) -> None:
-    """force.stand.datum: straight down at insert_mps by touch (force.touch) to extra_m past the floor the finder
-    implies (its rim less the opening's depth), stopped where the force back up passes force.stand.along_n -- the
-    floor, unless met higher than halfway down the opening (the block's top: a miss) -- then back off back_off_m, so
-    the fingers open clear of it. The floor (the fingertips where the force rose) and the hold's height kept in
-    utensil_state.json: socket_floor, held_tool_z (the put-back seats the block there). Nothing met: in extra_m past,
-    reported, nothing kept."""
+    """force.stand.datum: down into the opening by touch (force.touch, its moving baseline) onto its floor. Fast
+    (datum_fast_mps, against a short baseline) to slow_last_m above the floor the finder implies (its rim less the
+    opening's depth), then slow (datum_mps) to extra_m past it: the floor where the force back up first changes by
+    force.touch.along_n. Met in the fast part (more than slow_last_m above the floor: the block's top, or the walls),
+    or across the way (jammed): a miss, backed off, refused. Then up floor_gap_m from where the force first rose: the
+    fingers open there, their tips floor_gap_m over the floor (the CAD's SOCK_FLOOR_GAP, 2 mm: 36 mm under the block's
+    top, where the tips' ridge seats in the socket's groove).
+    The floor (the fingertips where the force first rose, not where the arm stopped) and the hold's height kept in
+    utensil_state.json: socket_floor, held_tool_z (the put-back seats the block there). Nothing met by extra_m past:
+    refused (datum_fallback: back up to insert_m under the rim, as without the datum, reported)."""
     S, p = cfg.force.stand, P()
     z0 = float(r.arm.tool()[0][2])
-    floor = float(tool_at(r.h, r.R, -float(r.h.depth_m))[2])
-    half = z0 - float(tool_at(r.h, r.R, -0.5 * float(r.h.depth_m))[2])
+    depth = float(r.h.depth_m)
+    if not math.isfinite(depth):                        # (SAM3 with no depth inside: the ruler's, else the CAD's)
+        from rammp_feeding.blue_rim import SOCKET_DEPTH
+        known = p.get("opening_m", None)
+        depth = float(known[2]) if known is not None else SOCKET_DEPTH
+    floor = float(tool_at(r.h, r.R, -depth)[2])
+    to_floor = z0 - floor
+    slow = min(float(S.slow_last_m), to_floor)
+    fast_mps = S.get("datum_fast_mps", None)
+    kw = dict(across_n=float(S.across_n), inside=("stand",), impedance=p.get("impedance", None),
+              torque_limit=float(cfg.guards.torque_step_nm.fork))
     try:
-        t = force.touch(r.arm, DOWN, z0 - floor + float(S.extra_m), "into the opening", mps=float(p.insert_mps),
-                        along_n=float(S.along_n), across_n=float(S.across_n), min_travel_m=half,
-                        back_off_m=float(S.back_off_m), inside=("stand",), impedance=p.get("impedance", None),
-                        torque_limit=float(cfg.guards.torque_step_nm.fork))
+        if fast_mps is not None and to_floor - slow > 0.001:
+            far = to_floor - slow                       # (any contact here is early: min_travel past its end)
+            force.touch(r.arm, DOWN, far, "into the opening", mps=float(fast_mps), along_n=float(cfg.force.touch.along_n),
+                        min_travel_m=far + 1.0, back_off_m=float(S.floor_gap_m), baseline_s=S.get("fast_baseline_s"),
+                        **kw)
+            go, least = slow + float(S.extra_m), 0.0
+        else:
+            go, least = to_floor + float(S.extra_m), to_floor - slow
+        t = force.touch(r.arm, DOWN, go, "onto the opening's floor", mps=float(S.get("datum_mps", None) or
+                                                                              p.insert_mps),
+                        along_n=float(cfg.force.touch.along_n), min_travel_m=least, back_off_m=float(S.floor_gap_m),
+                        **kw)
     except MoveError as e:
         raise MoveError("%s -- %s; nothing pushed" % (e, miss)) from e
     if t is None:
-        log.warning("    the fingers met no floor %.0f mm past where the finder puts it (its rim reads high?): in that "
-                    "far, nothing kept", 1000 * float(S.extra_m))
+        if not bool(S.get("datum_fallback", False)):
+            raise MoveError("the fingers met no floor %.0f mm past where the finder puts it (z %.4f): the rim read high, "
+                            "or the opening deeper than %.0f mm -- stopped there, nothing pushed; check the stand "
+                            "(force.stand.datum_fallback: the computed depth instead)" % (
+                                1000 * float(S.extra_m), floor, 1000 * depth))
+        log.warning("    the fingers met no floor %.0f mm past where the finder puts it: back up to insert_m under "
+                    "the rim (force.stand.datum_fallback), nothing kept", 1000 * float(S.extra_m))
+        _straight(r.arm, tool_at(r.h, r.R, -float(p.insert_m)), r.R, float(p.insert_mps), "up to the computed depth",
+                  miss, away=True)
         return
-    finder = float(r.h.centre[2] - r.h.depth_m)
+    finder = float(r.h.centre[2] - depth)
     log.info("    the opening's floor at z %.4f, %+.1f mm from the finder's (its rim %.4f less %.0f mm); backed off "
-             "%.0f mm", t.tip_at[2], 1000 * (t.tip_at[2] - finder), r.h.centre[2], 1000 * r.h.depth_m,
-             1000 * float(S.back_off_m))
+             "%.1f mm", t.tip_at[2], 1000 * (t.tip_at[2] - finder), r.h.centre[2], 1000 * depth,
+             1000 * float(S.floor_gap_m))
     from rammp_feeding.config import persist
     persist("utensil_state.json", socket_floor=dict(z=round(float(t.tip_at[2]), 5), xy=[round(float(v), 5) for v in
                                                     t.tip_at[:2]], finder_z=round(finder, 5),
@@ -988,6 +1036,15 @@ def hold_step(r: Run) -> None:
     refused unless they stopped lock_margin short of open: else nothing held them, closed again first)."""
     p = P()
     at = _grip(r.g, float(p.gripper_open))
+    S = p.get("hold_settle", None)
+    if at is not None and S is not None and float(S.window_s) > 0:
+        first = at
+        at, still = settled_fingers(r.g.position, float(S.window_s), float(S.band), float(S.timeout_s))
+        at = first if at is None else at                     # (no re-read served: the one reading, as before)
+        if not still:
+            _grip(r.g, float(p.gripper_closed))
+            raise MoveError("the fingers still moving %.1f s after they first stopped (%.2f, now %.2f): not held by the "
+                            "opening's walls; closed again, the arm where it is" % (float(S.timeout_s), first, at))
     if at is None:
         log.info("    the arm node serves no gripper position: the hold is not checked")
     elif at < float(p.gripper_open) + float(p.lock_margin):
@@ -1004,7 +1061,8 @@ def lift_step(r: Run) -> None:
     p = P()
     r.arm.hold(_fork(r.arm, r.h.centre))
     lim = cfg.force.stand.get("lift_n", None)
-    g = None if lim is None else force.ForceGuard(r.arm.robot, "lift the fork", limit_n=float(lim)).start()
+    g = None if lim is None else force.ForceGuard(r.arm.robot, "lift the fork", limit_n=float(lim),   # (a change:
+                                                  baseline_s=cfg.force.touch.get("baseline_s", None)).start()   # drift)
     try:
         _straight(r.arm, tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m)), r.R, float(p.lift_mps),
                   "lift the fork", "the block snug in the stand, or the lift dragging the stand: check it", guard=g)
@@ -1175,6 +1233,14 @@ def release_step(r: Run) -> None:
     them (held_at; or from open): in some blocks the fork's handle between them stops them short of closed."""
     p = P()
     at = _grip(r.g, float(p.gripper_closed))
+    S = p.get("hold_settle", None)
+    if at is not None and S is not None and float(S.window_s) > 0:   # (closed and still before the arm rises: closing
+        first = at                                                   # yet, the tips' ridge lifts the block with them)
+        at, still = settled_fingers(r.g.position, float(S.window_s), float(S.band), float(S.timeout_s))
+        at = first if at is None else at
+        if not still:
+            raise MoveError("the fingers still closing %.1f s after the gripper stopped (%.2f, now %.2f): not risen, "
+                            "the ridge would lift the block -- the arm where it is" % (float(S.timeout_s), first, at))
     held_at = state().get("held_at")
     least = (float(p.gripper_open) if held_at is None else float(held_at)) + float(p.lock_margin)
     if at is None:

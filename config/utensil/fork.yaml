@@ -92,6 +92,12 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # this short of fully open (its end walls hold them; else they are not in it), and closed
                                 # to let go they move at least this from where the walls held them
   settle_s: 0.5                 # after the fingers open or close, before the arm moves
+  hold_settle:                  # the hold judged where the fingers came to rest, not where the gripper's loop ended:
+    window_s: 0.5               # their position within band for window_s, else still moving after timeout_s -- not held
+    band: 0.01                  # (fingers creeping open as what they hold slips: the twin's cup crept 1.0 -> 0.59 over
+    timeout_s: 3.0              # 9 s, its loop ending at 0.64). The put-back's release too: the fingers closed and
+                                # still before the arm rises (closing yet, the tips' ridge lifts the block). window_s
+                                # 0: judged on the one reading, as before
   impedance: null               # a motion.impedance entry: the moves into the opening and down onto the seat run
                                 # compliant (the arm gives a little to the walls); null: position control
   opening_m: null               # [short, long, deep] by ruler, where the wrist camera's depth cannot read the block

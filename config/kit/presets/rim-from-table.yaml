@@ -1,9 +1,9 @@
 title: "the fork holder's rim height from the table + a ruler, for both finders (utensil.pick.rim_z_from_table)"
 why: |
-  0.116 is the session sheet's rim (z 0.296, the find-fork criterion) less its table (0.18): measure the block's top
-  above the table with a ruler and give it with --set utensil.pick.rim_above_table_m=... if it differs. The table's own
-  height is workspace.table_height_m: take it by touch first (touch-table, kit calc touch-off). rammp find-fork, then
-  rammp kit eval find-fork: the rim within 10 mm of 0.296.
+  0.116 is the holder's lip above the table by its CAD (Snorlax 12-03: the finder's 0.2636 on a 0.145 table by touch,
+  0.1186): give a ruler's with --set utensil.pick.rim_above_table_m=... if it differs. The table's own height is
+  workspace.table_height_m: take it by touch first (touch-table, kit calc touch-off). rammp find-fork, then rammp kit
+  eval find-fork: the rim within 10 mm of the table + 0.116.
 test: find-fork
 set:
   record.enabled: true

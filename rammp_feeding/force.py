@@ -93,11 +93,18 @@ class ForceGuard:
     """A move's check on the tool's force, from its zero (start(), before the move): stops it when the force passes
     limit_n in any direction, or, given the way the move goes (axis), when the force back against it passes along_n or
     the force across it passes across_n. hit: what was felt ({kind: contact / along / across, force_n [3], along_n,
-    across_n, magnitude_n}), None until it trips."""
+    across_n, magnitude_n}), None until it trips.
+    baseline_s (lo, hi): a moving baseline -- the force judged against its own mean from hi to lo seconds earlier, not
+    against the zero: a change, not a level. The estimate drifts with the arm's pose (Snorlax, free air: ~0.1 N per mm
+    of travel), so a fixed zero false-trips over a long move; a short lag sees only the drift of its own few mm. Until
+    lo seconds have passed, the zero. None (the default): the zero, as every guard but touch()."""
 
     def __init__(self, robot, label: str, limit_n: float | None = None, axis: Sequence[float] | None = None,
-                 along_n: float | None = None, across_n: float | None = None):
+                 along_n: float | None = None, across_n: float | None = None,
+                 baseline_s: Sequence[float] | None = None):
         self.robot, self.label = robot, label
+        self.baseline_s = None if baseline_s is None else (float(baseline_s[0]), float(baseline_s[1]))
+        self._hist: list[tuple[float, np.ndarray]] = []
         self.limit_n, self.along_n, self.across_n = limit_n, along_n, across_n
         a = None if axis is None else np.asarray(axis, float)
         self.axis = None if a is None or np.linalg.norm(a) < 1e-9 else a / np.linalg.norm(a)
@@ -135,6 +142,12 @@ class ForceGuard:
             return None
         self._last = ts
         self.trace.append([ts - self.t0, *f])
+        if self.baseline_s is not None:               # the change from hi..lo seconds ago, not the level from the zero
+            lo, hi = self.baseline_s
+            self._hist = [h for h in self._hist if h[0] >= ts - hi] + [(ts, f)]
+            ref = [v for t_, v in self._hist if t_ <= ts - lo]
+            if ref:
+                f = f - np.mean(ref, axis=0)
         n = int(cfg.force.get("smooth_samples", 1) or 1)
         if n > 1:                                     # the mean of the last n readings judged (noise in motion)
             self._recent = (self._recent + [f])[-n:]
@@ -168,6 +181,7 @@ class ForceGuard:
                                                 (self.limit_n, self.along_n, self.across_n)]),
                                axis=np.zeros(3) if self.axis is None else self.axis,   # (rammp kit eval force)
                                t0=self.t0,                       # (absolute: the trace's t is from here, as the arm's)
+                               baseline_s=np.array(self.baseline_s or (np.nan, np.nan), float),
                                onset_t=hit.get("t_onset", np.nan), trip_t=hit.get("t_trip", np.nan))
 
 
@@ -264,23 +278,26 @@ class Touch:
     overtravel_m: float             # from the onset to the stop, along the way
     latency_s: float                # the onset reading's arrival to the arm stopped (the observer's own lag not in it)
     force_n: list                   # the force from the zero at the trip
-    kind: str                       # along (met), across
+    kind: str                       # along (met), across; torque: the joint-torque guard stopped it first (a contact)
 
 
 def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None = None,
           along_n: float | None = None, across_n: float | None = None, min_travel_m: float = 0.0,
           back_off_m: float = 0.0, inside=(), carrying: bool = False, torque_limit: float | None = None,
-          impedance: str | None = None) -> Touch | None:
+          impedance: str | None = None, baseline_s=None) -> Touch | None:
     """A straight move of the tool, its orientation kept, along `direction` (base frame) for at most max_travel_m at mps
     (force.touch.mps), that stops when the force back against the way passes along_n (force.touch.along_n) -- the
-    contact -- from a zero taken here, the arm still, with whatever it holds (ForceGuard). Returns where the force
+    contact -- against the force a moment before (force.touch.baseline_s: the estimate drifts with pose; null: from a
+    zero taken here, the arm still, with whatever it holds) (ForceGuard). Returns where the force
     first passed (Touch: the datum, the reading's lag aside), then backs off back_off_m from there, back the way it came
     (never further than its start). None: nothing met within max_travel_m (the arm is there). MoveError: refused before
     moving where the estimate sees a force along the way poorly (observability: under force.touch.min_gain or
     min_lever_m, at the start or the end), or stopped by a force across the way past across_n (jammed, against a wall),
     or by contact before min_travel_m (met something early: not what it was meant to meet) -- backed off back_off_m
-    first in both; or by anything else Arm.run stops on (the joint-torque guard at torque_limit, force.touch's own
-    by default; the tilt; the e-stop)."""
+    first in both; or by anything else Arm.run stops on (the tilt; the e-stop). The joint-torque guard (torque_limit,
+    force.touch's own by default; Arm.run checks it before the force) stopping it first is a contact too: kind torque,
+    its onset the force's first reading over along_n if one came, else where the arm stopped. baseline_s: (lo, hi) in
+    place of force.touch.baseline_s (a contact that builds more slowly than hi; its drift grows with it)."""
     MoveError, _ = _err()
     TC = cfg.force.touch
     d = np.asarray(direction, float)
@@ -298,13 +315,20 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
             raise MoveError("%s REFUSED: the arm's force estimate sees a force along the way poorly %s (gain %.2f, at "
                             "least %.2f; %.2f N.m per N, at least %.2f: near a singularity) -- not moving" % (
                                 label, where, gain, float(TC.min_gain), lever, float(TC.min_lever_m)))
-    g = ForceGuard(arm.robot, label, axis=d, along_n=along_n, across_n=across_n).start()
+    g = ForceGuard(arm.robot, label, axis=d, along_n=along_n, across_n=across_n,
+                   baseline_s=TC.get("baseline_s", None) if baseline_s is None else baseline_s).start()
     try:
         arm.straight(end, R0, mps, label, inside=inside, carrying=carrying, impedance=impedance, check=g,
                      torque_limit=float(TC.torque_limit_nm if torque_limit is None else torque_limit))
     except MoveError as e:
         if g.hit is None:
-            raise
+            if "torque stepped" not in str(e):
+                raise
+            on = g._onset if g._over > 0 else None          # (the force on its way over: its first reading)
+            last = g.trace[-1][1:4] if g.trace else [math.nan] * 3
+            g.hit = dict(kind="torque", force_n=[round(float(v), 2) for v in last], along_n=None, across_n=None,
+                         t_onset=on[0] if on else time.time(), q_onset=on[1] if on else None)
+            log.info("    %-28s the joint-torque guard stopped it before the force did: a contact (%s)", label, e)
         t_stop = time.time()
         q_stop = arm.q()
         q_on = g.hit.get("q_onset") or q_stop
@@ -313,9 +337,10 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
                   float((T_st - T_on) @ d), t_stop - float(g.hit["t_onset"]), list(g.hit["force_n"]), g.hit["kind"])
         record.event("touch", label=label, met=t.kind, tip_at=t.tip_at, tool_at=t.tool_at, stop_tool=t.stop_tool,
                      travelled_m=t.travelled_m, overtravel_m=t.overtravel_m, latency_s=t.latency_s, force_n=t.force_n)
-        log.info("    %-28s met %.0f mm along (%.1f N %s), stopped %.1f mm further, %.0f ms after", label,
-                 1000 * t.travelled_m, g.hit["along_n"] if t.kind == "along" else g.hit["across_n"],
-                 "back against the way" if t.kind == "along" else "across it", 1000 * t.overtravel_m,
+        log.info("    %-28s met %.0f mm along (%s), stopped %.1f mm further, %.0f ms after", label,
+                 1000 * t.travelled_m, "the joint torques" if t.kind == "torque" else "%.1f N %s" % (
+                     g.hit["along_n"] if t.kind == "along" else g.hit["across_n"],
+                     "back against the way" if t.kind == "along" else "across it"), 1000 * t.overtravel_m,
                  1000 * t.latency_s)
         bad = ("%.1f N across the way it goes (at most %.1f): jammed, or against a wall" % (g.hit["across_n"], across_n)
                if t.kind == "across" else

@@ -532,7 +532,7 @@ class StandDatum(unittest.TestCase):
         sc, robot, arm, g, floor, out = self._pick(0.004)
         s = fork.state()
         self.assertAlmostEqual(s["socket_floor"]["z"], floor, delta=0.0006)
-        self.assertAlmostEqual(Stand.tips_z(robot), s["socket_floor"]["z"] + float(cfg.force.stand.back_off_m),
+        self.assertAlmostEqual(Stand.tips_z(robot), s["socket_floor"]["z"] + float(cfg.force.stand.floor_gap_m),
                                delta=0.0006)                       # (the fingers opened clear of the floor)
         self.assertAlmostEqual(s["held_tool_z"], arm.tool()[0][2], delta=1e-4)
         self.assertTrue(s["holding"])
@@ -555,12 +555,33 @@ class StandDatum(unittest.TestCase):
                                                "met the block"):
             self._pick(0.030)                                        # (met 30 mm up a 40 mm opening: past halfway)
 
-    def test_no_floor_goes_in_and_keeps_nothing(self):
+    def test_no_floor_is_refused_where_it_stopped(self):
         from rammp_feeding import fork
-        sc, robot, arm, g, floor, out = self._pick(-0.05, stop_after="in")
+        with self.assertRaisesRegex(MoveError, "the fingers met no floor 20 mm past where the finder puts it"):
+            self._pick(-0.05, stop_after="in")
         self.assertNotIn("socket_floor", fork.state())
-        expected = sc.hole_at[2] - fork.Hole.from_json(fork.state()["hole"]).depth_m - float(cfg.force.stand.extra_m)
-        self.assertAlmostEqual(Stand.tips_z(robot), expected, delta=0.001)   # (in extra_m past, nothing pressed)
+        self.assertTrue(fork.state()["in_holder"])                     # (a later pick comes straight back up first)
+
+    def test_no_floor_with_the_fallback_goes_to_the_computed_depth(self):
+        from rammp_feeding import fork
+        sc, robot, arm, g, floor, out = self._pick(-0.05, {"force.stand.datum_fallback": True}, stop_after="in")
+        self.assertNotIn("socket_floor", fork.state())
+        h = fork.Hole.from_json(fork.state()["hole"])
+        self.assertAlmostEqual(Stand.tips_z(robot), h.centre[2] - float(cfg.utensil.pick.insert_m), delta=0.001)
+
+    def test_one_slow_segment_and_the_depth_check_off(self):
+        """datum_fast_mps null: one slow touch from hover. The finder's insert_m + floor_clear_m check (here 36 + 8
+        over a 38 mm opening: refused without the datum) is off in datum mode: the floor is the target."""
+        from rammp_feeding import fork
+        more = {"force.stand.datum_fast_mps": None, "utensil.pick.insert_m": 0.036}
+        sc, robot, arm, g, floor, out = self._pick(0.004, more)
+        self.assertAlmostEqual(fork.state()["socket_floor"]["z"], floor, delta=0.0006)
+        fork.save_state(dict(holding=False))
+        robot = FakeRobot(Scene(), scene.captured("home"))
+        with setting({"utensil.pick.insert_m": 0.036}):
+            with self.assertRaisesRegex(MoveError, "clear of its floor"):
+                fork.pick_up(robot, Arm(robot), fork.Gripper(robot.gripper, robot.gripper_position), out=None,
+                             stop_after="in")
 
     def test_the_lift_dragging_the_stand_stops(self):
         from rammp_feeding import fork
@@ -683,6 +704,46 @@ class Touch(unittest.TestCase):
         self.assertAlmostEqual(t.travelled_m, z0 - t.tool_at[2], delta=1e-6)
         self.assertAlmostEqual(arm.tip(t.q_onset)[2], t.tip_at[2], delta=1e-9)
         self.assertAlmostEqual(arm.tool()[0][2], t.stop_tool[2], delta=1e-6)   # (no back-off asked)
+
+    def drifting(self, robot, arm, wall=None, n_per_mm=0.1):
+        """Snorlax's free-air drift: the estimate's force back up the way down grows 0.1 N per mm of travel; a wall
+        (tool z) adds 6 N under it. In real time (the fake's effort_fn paces it at 100 Hz): the baseline's lag is in s."""
+        z0 = float(arm.tool()[0][2])
+        robot.effort_fn = lambda t: np.zeros(7)
+        return lambda r: FORK_N + observer_noise() + np.r_[0, 0, n_per_mm * 1000 * (z0 - arm.tool(r.joints())[0][2]) +
+                                                            (6.0 if wall is not None and arm.tool(r.joints())[0][2]
+                                                             < wall else 0), 0, 0, 0]
+
+    def test_a_fixed_zero_false_trips_on_the_drift_the_moving_baseline_does_not(self):
+        robot, arm = self._arm()
+        robot.wrench_fn = self.drifting(robot, arm)
+        with setting({"force.touch.baseline_s": None}):
+            t = force.touch(arm, [0, 0, -1], 0.030, "touch test", inside=("table",))
+        self.assertLess(t.travelled_m, 0.015)                           # 1 N of drift at ~10 mm: a false contact
+        robot, arm = self._arm()
+        robot.wrench_fn = self.drifting(robot, arm)
+        self.assertIsNone(force.touch(arm, [0, 0, -1], 0.030, "touch test", inside=("table",)))   # 3 N over 30 mm
+
+    def test_the_moving_baseline_still_meets_the_wall(self):
+        robot, arm = self._arm()
+        wall = float(arm.tool()[0][2]) - 0.020
+        robot.wrench_fn = self.drifting(robot, arm, wall)
+        t = force.touch(arm, [0, 0, -1], 0.030, "touch test", inside=("table",))
+        self.assertEqual(t.kind, "along")
+        self.assertAlmostEqual(t.tool_at[2], wall, delta=0.0006)
+
+    def test_the_torque_guard_first_is_a_contact_at_its_stop(self):
+        """Arm.run checks the joint-torque guard before the force: a touch it stops is a contact (kind torque), not a
+        miss -- its onset where the arm stopped when the force had not yet passed its limit."""
+        robot, arm = self._arm()
+        z0 = float(arm.tool()[0][2])
+        wall = z0 - 0.012
+        robot.wrench_fn = lambda r: FORK_N + observer_noise()                  # (the force never rises)
+        robot.effort_fn = lambda t: np.r_[0, 12.0 if arm.tool(robot.joints())[0][2] < wall else 0.0, 0, 0, 0, 0, 0]
+        t = force.touch(arm, [0, 0, -1], 0.030, "touch test", back_off_m=0.002, inside=("table",))
+        self.assertEqual(t.kind, "torque")
+        self.assertAlmostEqual(t.tool_at[2], wall, delta=0.001)
+        self.assertAlmostEqual(arm.tool()[0][2], t.tool_at[2] + 0.002, delta=0.0006)
 
     def test_back_off_from_the_onset(self):
         robot, arm = self._arm(lag=8)

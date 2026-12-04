@@ -218,7 +218,7 @@ def general(run: Run, c: dict, o=None) -> list[Check]:
     stops = run.kind("force_stop")
     guarded = bool(stops) and getattr(o, "expect", None) == "trip"
     stopped_labels = {s.get("label") for s in stops} if guarded else set()
-    touched = {e.get("label") for e in run.kind("touch") if e.get("met") == "along"}   # (force.touch: met on purpose)
+    touched = {e.get("label") for e in run.kind("touch") if e.get("met") in ("along", "torque")}   # (force.touch: met on purpose)
     refuses = getattr(o, "expect", None) == "refuse"      # (find-fork --expect refuse: the command's refusal is the pass)
     done = run.kind("done")
     if done:
@@ -339,10 +339,20 @@ def ev_find_fork(run: Run, c: dict, o) -> list[Check]:
     out.append(Check("opening found", True, "%s at (%.3f %.3f %.3f), %s" % (
         finder, *cen, "%.1f x %.1f mm, %.0f mm deep" % (1000 * op["size_m"][0], 1000 * op["size_m"][1],
                                                          1000 * op.get("depth_m", float("nan"))))))
-    ok_z = abs(cen[2] - float(f["rim_z_m"])) <= float(f["rim_z_tol_m"])
-    out.append(Check("rim height", ok_z, "z %.3f m" % cen[2], "%.3f +- %.3f%s" % (
-        float(f["rim_z_m"]), float(f["rim_z_tol_m"]), "" if ok_z else "; holder on shims? --with find_fork.rim_z_m=%.3f"
-        % cen[2])))
+    want, src = f.get("rim_z_m"), "find_fork.rim_z_m"
+    if want is None:                                    # the table (the run's config: a touch-off) + the lip's height
+        table = run.cfg("workspace.table_height_m")
+        want = None if table is None else float(table) + float(f["rim_above_table_m"])
+        src = "workspace.table_height_m %s + %.4f" % (table, float(f["rim_above_table_m"]))
+    if want is None:
+        out.append(Check("rim height", None, "z %.3f m" % cen[2], "not judged: no workspace.table_height_m in the run's "
+                         "config (or set find_fork.rim_z_m)"))
+    else:
+        ok_z = abs(cen[2] - float(want)) <= float(f["rim_z_tol_m"])
+        out.append(Check("rim height", ok_z, "z %.3f m (%+.0f mm)" % (cen[2], 1000 * (cen[2] - float(want))),
+                         "%.3f +- %.3f (%s)%s" % (float(want), float(f["rim_z_tol_m"]), src, "" if ok_z else
+                                                 "; holder on shims? --with find_fork.rim_above_table_m=%.3f"
+                                                 % (cen[2] - float(want) + float(f["rim_above_table_m"])))))
     d = float(np.hypot(*(cen[:2] - np.asarray(f["mark_xy_m"], float))))
     out.append(Check("centre to mark", d <= float(f["mark_tol_m"]), "%.0f mm" % (1000 * d),
                      "<= %.0f mm of (%.3f, %.3f)" % (1000 * float(f["mark_tol_m"]), *f["mark_xy_m"])))
@@ -535,7 +545,7 @@ def ev_touch(run: Run, c: dict, o) -> list[Check]:
             out.append(Check("touch " + e["label"], False, "nothing met in %.0f mm" % (1000 * e["travelled_m"]),
                              "met"))
             continue
-        out.append(Check("touch " + e["label"], e["met"] == "along", "met %s at tip z %.4f, %.1f mm along; %.1f mm on, "
+        out.append(Check("touch " + e["label"], e["met"] in ("along", "torque"), "met %s at tip z %.4f, %.1f mm along; %.1f mm on, "
                          "%.0f ms to rest" % (e["met"], e["tip_at"][2], 1000 * e["travelled_m"],
                                               1000 * e["overtravel_m"], 1000 * e["latency_s"]), "along the way"))
         if key in traces:
@@ -543,7 +553,7 @@ def ev_touch(run: Run, c: dict, o) -> list[Check]:
     if run.what.endswith("touch-table"):
         zs = []
         for p in [q for q in all_runs(run.dir.parent) if q.name.endswith("_touch-table") and q.name <= run.dir.name][-5:]:
-            got = [e for e in Run.load(p).kind("touch") if e.get("met") == "along"]
+            got = [e for e in Run.load(p).kind("touch") if e.get("met") in ("along", "torque")]
             if got:
                 zs.append(float(got[-1]["tip_at"][2]))
         spread = 1000 * (max(zs) - min(zs)) if zs else 0.0
@@ -771,8 +781,8 @@ def cup_landing(run: Run, c: dict) -> Check:
     lowered = [m for m in moves(run) if m["label"] == "set the cup down"]
     if not lowered:
         return Check(name, None, "not judged: no 'set the cup down' move in this run (no put-down, or it stopped before)")
-    if not run.cfg("drinking.set_down.use"):
-        return Check(name, None, "not judged: drinking.set_down.use is off, so where the cup landed is not measured "
+    if not run.cfg("drinking.set_down.use") and not run.cfg("drinking.set_down.touch"):
+        return Check(name, None, "not judged: drinking.set_down.use and .touch are off, so where the cup landed is not measured "
                      "(rammp kit apply drink-set-down)")
     mm = None
     text = "\n".join(run.log + [str(e.get("reason", "")) for e in run.kind("stopped")] +

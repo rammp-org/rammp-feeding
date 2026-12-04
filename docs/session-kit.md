@@ -11,8 +11,8 @@ wrapper (porting.md), so it reads and writes the same state folder (`/srv/rammp_
   `docker run --rm ghcr.io/rammp-org/rammp-feeding:latest cat /module_ws/install/rammp_feeding/share/rammp_feeding/tools/rammp-dev | sudo tee /usr/local/bin/rammp-dev >/dev/null && sudo chmod 755 /usr/local/bin/rammp-dev`
 - On the Mac: `cp tools/mac/rammp-kit.conf.example ~/.config/rammp-kit.conf`, then set `ROBOT=` to the robot's
   address. The address lives only in that file.
-- `rammp kit apply record-on`. Evaluators read the run record. For the node's own runs, also set its `record`
-  parameter to true in the sheppy TUI: the parameter wins over every file.
+- `rammp kit apply record-on`. Evaluators read the run record. The node's own runs follow it too: its `record`
+  parameter at `false` (the default) leaves the record to the config layers; `true` turns it on whatever they say.
 
 ## Settings: presets
 
@@ -74,8 +74,8 @@ The drinking presets need drinking's image built on this feeding (drinking #11's
 rammp kit eval                      the latest run, the test picked from its command
 rammp kit eval pick-fork            the latest pick-fork run
 rammp kit eval force --expect trip --gauge 5.1   force tests take the gauge reading (it is asked if not given)
-rammp kit eval find-fork --with find_fork.rim_z_m=0.30   override one criterion for this run
-rammp kit eval find-fork --with find_fork.rim_z_m=0.316  holder raised on 20 mm shims (0.306 for 10 mm): the default 0.296 fails it
+rammp kit eval find-fork --with find_fork.rim_z_m=0.30   override one criterion for this run (a fixed rim height)
+rammp kit eval find-fork --with find_fork.rim_above_table_m=0.136  holder raised on 20 mm shims (0.126 for 10 mm)
 rammp kit eval find-fork --expect refuse    the finder is meant to refuse (fork block removed, opening turned past max_turn_deg)
 rammp kit eval force --expect trip          guard test, contact expected: the stop, rc 8 and the refused presentation are the PASS
 rammp kit eval force --expect clear         guard test, no contact: still no stop, no refusal, peak under 0.7 of the limit
@@ -93,7 +93,7 @@ Results are kept in the run folder as `kit_eval.json`. The criteria are in `conf
 | test | passes when |
 |---|---|
 | every test | command rc 0, no stop or refusal, each move done and at most 0.3 s over plan, least joint margin at least 10 deg, no re-timing fallback |
-| find-fork | opening found (`--expect refuse`: refused instead), rim at z 0.296 ± 0.010 m, within 50 mm of the tape mark; blue: depth and size heights agree within 8 mm; `--compare`: blue and SAM3 within 3 mm and 5 deg |
+| find-fork | opening found (`--expect refuse`: refused instead), rim at the run's `workspace.table_height_m` + 0.116 (the holder's lip by CAD) ± 0.010 m (`find_fork.rim_z_m`: a fixed height instead), within 50 mm of the tape mark; blue: depth and size heights agree within 8 mm; `--compare`: blue and SAM3 within 3 mm and 5 deg |
 | pick-fork | J6 at the lift's top -110 deg or higher (less negative; its limit is -119.75, so at least 9.75 deg of margin; designed -103.8); with quick-way-in, find to grasp at most 3 s |
 | put-fork | the way back ends within 1 deg of fork_look; seated; back-look: the empty holder's lip above image row 340 |
 | retime | every re-timed path within 2 deg of the sent path at a lag of at most 0.25 s; asks whether the food stayed on |

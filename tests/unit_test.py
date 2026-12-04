@@ -1393,6 +1393,32 @@ class ForkPick(unittest.TestCase):
         from rammp_feeding import fork
         np.testing.assert_allclose(fork.fingertips_in_tool(), [0.0, 0.0, 0.040], atol=1e-9)
 
+    def test_fingers_creeping_open_are_not_a_hold(self):
+        """The twin's cup pick: the gripper loop ended at 0.64 while the fingers crept open (stick-slip). The hold is
+        judged where they come to rest: still moving after hold_settle.timeout_s, or at rest past open: refused."""
+        from rammp_feeding import fork
+        t0 = [None]
+
+        def creeping():
+            t0[0] = t0[0] or time.time()
+            return max(0.0, 0.64 - 0.15 * (time.time() - t0[0]))   # 0.15 per s: open in ~4 s
+        self.g.position = creeping
+        from unittest import mock
+        with mock.patch.dict(cfg["utensil"]["pick"]["hold_settle"], {"timeout_s": 1.0}):
+            with self.assertRaisesRegex(MoveError, "the fingers still moving 1.0 s after they first stopped"):
+                fork.pick_up(self.robot, self.arm, self.g)
+        self.assertEqual([p for p, _ in self.robot.grips][-1], float(self.P.gripper_closed))
+        self.assertFalse(fork.state()["holding"])
+
+    def test_settled_fingers(self):
+        from rammp_feeding.fork import settled_fingers
+        self.assertEqual(settled_fingers(lambda: 0.64, 0.2, 0.01, 1.0), (0.64, True))
+        self.assertEqual(settled_fingers(lambda: None, 0.2, 0.01, 1.0), (None, True))
+        t0 = time.time()
+        at, still = settled_fingers(lambda: max(0.3, 0.64 - 0.5 * (time.time() - t0)), 0.2, 0.01, 2.0)
+        self.assertTrue(still)
+        self.assertAlmostEqual(at, 0.3, places=6)                 # (crept, then came to rest: its rest judged)
+
     def test_the_fingers_must_be_held_by_the_opening(self):
         """Opened fully in it (nothing held them): refused, closed again, the arm where it is (the next pick comes
         back up first); no position served: not checked. Closing to let go and still held open: refused."""
@@ -1416,6 +1442,24 @@ class ForkPick(unittest.TestCase):
         self.assertTrue(fork.state()["holding"] and fork.state()["in_holder"])
         fork.put_down(self.robot, self.arm, fork.Gripper(self.robot.gripper, lambda: 0.8), start_at="release")
         self.assertFalse(fork.holding())                            # (stopped short of closed, but let go: moved)
+
+    def test_the_put_back_waits_for_the_fingers_to_close_before_rising(self):
+        """Released, the fingers must be closed and still before the arm rises (closing yet, the tips' ridge lifts the
+        block): still closing after hold_settle.timeout_s, refused there, the arm not risen."""
+        from unittest import mock
+        from rammp_feeding import fork
+        fork.pick_up(self.robot, self.arm, self.g)
+        t0 = [None]
+
+        def closing():
+            t0[0] = t0[0] or time.time()
+            return min(1.0, 0.70 + 0.05 * (time.time() - t0[0]))
+        n = len(self.robot.goals)
+        with mock.patch.dict(cfg["utensil"]["pick"]["hold_settle"], {"timeout_s": 1.0}):
+            with self.assertRaisesRegex(MoveError, "the fingers still closing 1.0 s after the gripper stopped"):
+                fork.put_down(self.robot, self.arm, fork.Gripper(self.robot.gripper, closing), start_at="release")
+        self.assertEqual(len(self.robot.goals), n)                  # (nothing moved: not risen)
+        self.assertTrue(fork.state()["holding"])
 
     def test_each_step_stops_and_the_next_goes_on_from_it(self):
         """--stop-after hover: over the opening, its place kept, not in it; then step by step (--start-at): in, closed;
@@ -2364,6 +2408,21 @@ class Node(unittest.TestCase):
             os.environ.update(env)
             config.reload()
         self.assertEqual(cfg.profiles.camera, "realsense_d405")
+
+    def test_record_false_leaves_the_record_to_the_config_layers(self):
+        """The node's record parameter at false (its default) does not override a kit preset's record.enabled."""
+        from rammp_feeding import config
+        env = dict(os.environ)
+        try:
+            os.environ["RAMMP_SET"] = "record.enabled=true"            # (as a config layer would)
+            config.apply_parameters(dict(state_dir=str(state_dir()), runs_dir=str(WORK / "runs"), record=False,
+                                         camera_profile="", scene_camera_profile="", config=""))
+            self.assertNotIn("record.enabled=false", os.environ["RAMMP_SET"])
+            self.assertIs(cfg.record.enabled, True)
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+            config.reload()
 
     def test_the_robots_own_tf_places_the_scene_camera(self):
         from rammp_feeding import scene_camera as sc_

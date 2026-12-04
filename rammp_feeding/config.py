@@ -190,7 +190,8 @@ cfg = load()
 PARAMS = {
     "state_dir": ("/config", None),                          # the site's state folder (deployment.state_dir)
     "runs_dir": ("/runs", "deployment.runs_dir"),
-    "record": (False, "record.enabled"),                     # the run record: a debug setting
+    "record": (False, "record.enabled"),                     # the run record: true turns it on; false leaves it to the
+                                                             # config layers (default off; a kit preset's record.enabled)
     "camera_profile": ("", "profiles.camera"),               # config/camera/<name>.yaml: the wrist camera
     "scene_camera_profile": ("", "profiles.scene_camera"),   # config/camera/<name>.yaml: the scene camera
     "config": ("", None),                                    # any other key: "a.b=1,c=[1, 2]" (RAMMP_SET's syntax)
@@ -201,7 +202,8 @@ def apply_parameters(values: dict) -> None:
     """The parameters into RAMMP_STATE_DIR / RAMMP_SET, then config/ loaded again with them."""
     os.environ["RAMMP_STATE_DIR"] = str(values["state_dir"])
     sets = ["%s=%s" % (key, str(values[name]).lower() if isinstance(values[name], bool) else values[name])
-            for name, (_, key) in PARAMS.items() if key and values[name] != ""]
+            for name, (_, key) in PARAMS.items() if key and values[name] != "" and not (name == "record" and
+                                                                                        values[name] is False)]
     if values["config"]:
         sets.append(str(values["config"]))
     if os.environ.get("RAMMP_SET"):
