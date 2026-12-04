@@ -14,7 +14,8 @@ set:
   utensil.pick.use: true
   utensil.pick.holder: top
   utensil.pick.lift_m: 0.12
-  utensil.pick.insert_m: 0.034
+  # 0.034 + the 4 mm floor_clear_m = the holder socket's 38.0 mm CAD depth exactly, and fork.py refuses unless insert + clearance < depth (ruler 38.1 passed by 0.1 mm); 0.032 leaves 2 mm
+  utensil.pick.insert_m: 0.032
   workspace.overlook_camera_height_m: 0.347
   workspace.bowl_centre_m: [0.60, -0.15]
   # demo cup's handle: a C ~203 mm tall, its median in the hole: 0.03 keeps 16 of ~5300 points; 0.12 found it in 15/15 views
