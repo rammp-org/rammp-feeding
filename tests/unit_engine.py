@@ -64,5 +64,16 @@ class ActionResult(unittest.TestCase):
             self.assertEqual(self.e.execute("finish_meal", {}, None), {"home": True})
 
 
+class ErrorCode(unittest.TestCase):
+    def test_a_lift_let_go_by_the_engine_is_recoverable(self):
+        """fork.LiftRecovered (utensil.pick.lift_recover): the fork back on its stand -- recoverable, retry; any other
+        failure in the grasp as before (not recoverable)."""
+        from rammp_feeding.arm import MoveError
+        from rammp_feeding.fork import LiftRecovered
+        self.assertEqual(engine.error_code("grasp", LiftRecovered("retry pick_up_fork")), ("fork_pickup_failed", True))
+        self.assertEqual(engine.error_code("grasp", MoveError("lift the fork STOPPED")), ("fork_pickup_failed", False))
+        self.assertEqual(engine.error_code("place", MoveError("x")), ("fork_putdown_failed", False))
+        self.assertEqual(engine.error_code("grasp", FileNotFoundError("x")), ("not_set_up", False))
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,9 @@ why: |
   block hides at the bottom of the image from that pose (the design: the lip above row 340 of 400).
 test: put-fork
 ask:
-  rows: "rows the held block hides at the image's bottom from fork_back_look (design: 60)"
+  rows:
+    prompt: "rows the held block hides at the image's bottom from fork_back_look (design: 60)"
+    default: 60               # (the design's; used, and said, when kit apply runs without a terminal)
 set:
   record.enabled: true
   utensil.pick.finder: blue

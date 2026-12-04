@@ -114,6 +114,13 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
     timeout_s: 3.0              # 9 s, its loop ending at 0.64). The put-back's release too: the fingers closed and
                                 # still before the arm rises (closing yet, the tips' ridge lifts the block). window_s
                                 # 0: judged on the one reading, as before
+  lift_recover:                 # the lift stopped (force.stand.lift_n's drag guard, or the joint-torque guard) with the
+    use: true                   # block still in its stand -- under max_risen_m up: back down to where the fingers held
+    max_risen_m: 0.010          # it (guarded as the put-back's seat), the fingers closed and checked let go (the
+                                # put-back's release), out of the opening; the pick then fails recoverable ("retry
+                                # pick_up_fork"). Its own stop, or fingers not read as let go: as before (stopped, the
+                                # fingers in the block). Snorlax 12-04: twice by the torque guard after a 5 N bottomed
+                                # entry; the twin: 4.3 N on the drag guard, 1.1 mm up
   impedance: null               # a motion.impedance entry: the moves into the opening and down onto the seat run
                                 # compliant (the arm gives a little to the walls); null: position control
   opening_m: null               # [short, long, deep] by ruler, where the wrist camera's depth cannot read the block

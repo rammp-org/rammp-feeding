@@ -32,6 +32,11 @@ ros:                            # the RAMMP stack's interfaces this module uses 
   ee_state: /ee_state                                # kinova-gen3-ros2: its estimate of the force on the tool (force.*;
                                                      # subscribed only with one of those switches on)
   contact_thresholds: /set_contact_thresholds        # kinova-gen3-ros2: its contact thresholds (delivery.sensitive_contact)
+  first_sample_s: 10.0                               # the first /joint_states (or /ee_state) a new node reads waits up to
+                                                     # this from its making (DDS discovery: 0.4-1.7 s in the twin over 10
+                                                     # fresh processes, once 2.4 s; logged over 2 s); later reads 2 s, and
+                                                     # fresh means under 0.5 s old. (Gripper commands: the engine's
+                                                     # ArmInterface, its own STATE_WAIT_S 10 s.)
 
 planner:                         # the shared planner: the arm's paths; the utensil is ours to check (Arm.check_path)
   utensil_spheres:               # the utensil as our check of each planned path takes it: spheres from the gripper's

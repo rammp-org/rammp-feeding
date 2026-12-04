@@ -218,7 +218,8 @@ def general(run: Run, c: dict, o=None) -> list[Check]:
     stops = run.kind("force_stop")
     guarded = bool(stops) and getattr(o, "expect", None) == "trip"
     stopped_labels = {s.get("label") for s in stops} if guarded else set()
-    touched = {e.get("label") for e in run.kind("touch") if e.get("met") in ("along", "torque")}   # (force.touch: met on purpose)
+    touched = {e.get("label") for e in run.kind("touch") if e.get("met") in ("along", "torque")   # (force.touch: met on
+               and e.get("expect") != "nothing"}                                                 # purpose; a pass-through not)
     meant = {e.get("label"): e for e in run.kind("stop_meant")}   # (a guarded move whose end is contact: seated, bottomed)
     refuses = getattr(o, "expect", None) == "refuse"      # (find-fork --expect refuse: the command's refusal is the pass)
     done = run.kind("done")
@@ -547,13 +548,19 @@ def ev_touch(run: Run, c: dict, o) -> list[Check]:
     traces = dict(force_traces(run))
     for e in ev:
         key = "".join(ch if ch.isalnum() else "_" for ch in e["label"])[:40]
+        clear = e.get("expect") == "nothing"      # (a pass-through: min_travel_m past its end, any contact early)
         if e.get("met") is None:
-            out.append(Check("touch " + e["label"], False, "nothing met in %.0f mm" % (1000 * e["travelled_m"]),
-                             "met"))
+            out.append(Check("touch " + e["label"], clear, "nothing met in %.0f mm%s" % (
+                1000 * e["travelled_m"], " (a pass-through: none meant)" if clear else ""),
+                "nothing met (its min_travel past its end)" if clear else "met"))
             continue
-        out.append(Check("touch " + e["label"], e["met"] in ("along", "torque"), "met %s at tip z %.4f, %.1f mm along; %.1f mm on, "
-                         "%.0f ms to rest" % (e["met"], e["tip_at"][2], 1000 * e["travelled_m"],
-                                              1000 * e["overtravel_m"], 1000 * e["latency_s"]), "along the way"))
+        early = e.get("min_travel_m") is not None and e["travelled_m"] < float(e["min_travel_m"])
+        out.append(Check("touch " + e["label"], e["met"] in ("along", "torque") and not early and not clear,
+                         "met %s at tip z %.4f, %.1f mm along; %.1f mm on, %.0f ms to rest%s" % (
+                             e["met"], e["tip_at"][2], 1000 * e["travelled_m"], 1000 * e["overtravel_m"],
+                             1000 * e["latency_s"], "; EARLY: a pass-through meant to meet nothing" if clear else
+                             "; EARLY: before %.0f mm" % (1000 * float(e["min_travel_m"])) if early else ""),
+                         "nothing met (a pass-through)" if clear else "along the way, past its min_travel"))
         if key in traces:
             out += stop_checks(run, key, traces[key], f)
     if run.what.endswith("touch-table"):
@@ -570,12 +577,30 @@ def ev_touch(run: Run, c: dict, o) -> list[Check]:
     return out
 
 
+GUARDS = ("force.stand.use", "force.plunge.use", "delivery.guard_approach", "delivery.guard_back_off",
+          "drinking.set_down.use", "drinking.delivery.guard_approach", "drinking.delivery.guard_back_off")
+
+
+def why_no_trace(run: Run) -> str:
+    """Which switch kept a guarded move from recording: the record, or every guard off (force.moving.use only changes
+    how the guards judge -- it needs one of them on)."""
+    if run.config and not run.cfg("record.enabled"):
+        return "record.enabled is off in its config (rammp kit apply record-on)"
+    on = [k for k in GUARDS if run.cfg(k)]
+    if run.config and not on:
+        return "every force guard is off in its config (%s)%s -- force-stand turns the stand's on" % (
+            ", ".join(GUARDS), "; force.moving.use is on, but it only changes how a guard judges"
+            if run.cfg("force.moving.use") else "")
+    return "the guards on (%s) made no guarded move in this command" % ", ".join(on) if on else \
+        "record off, or no force switch on (no config.yaml in the run)"
+
+
 def ev_force(run: Run, c: dict, o) -> list[Check]:
     f, out = c["force"], []
     stops = run.kind("force_stop")
     traces = force_traces(run)
     if not traces and not stops:
-        return [Check("guarded moves", False, "no force trace in this run (record off, or no force switch on)")]
+        return [Check("guarded moves", False, "no force trace in this run: %s" % why_no_trace(run))]
     for label, t in traces:
         tr = np.asarray(t["trace"], float)
         F = tr[:, 1:4]
@@ -589,9 +614,13 @@ def ev_force(run: Run, c: dict, o) -> list[Check]:
             txt += ", back along %.2f, across %.2f N" % (along.max(), across.max())
         if "base" in t:                       # (the mean of the zero's readings: an offset, neither noise nor a peak)
             b = float(np.linalg.norm(np.asarray(t["base"])[:3]))
-            out.append(Check("zero offset " + label, b <= float(f["bias_max_n"]),
-                             "%.2f N: the mean of the readings before the move (offset, not noise)" % b,
-                             "<= %.1f N (force.bias_max_n)" % float(f["bias_max_n"])))
+            # (printed, not judged: the guard subtracts it, or with a baseline_s ignores it; Snorlax 12-04 read 0.9-5.7
+            # N on its stand moves with nothing touching, the twin 3.6 with the block held: no level tells a fault)
+            out.append(Check("zero offset " + label, None,
+                             "%.2f N: the mean of the readings before the move (offset, not noise)%s" % (
+                                 b, "; over %.1f N (force.bias_max_n): the estimate's standing bias, or something "
+                                    "touching at the start" % float(f["bias_max_n"]) if b > float(f["bias_max_n"]) else ""),
+                             "printed only"))
         out.append(rest_noise(label, F, tr[:, 0], f, o))
         tripped = [s for s in stops if "".join(ch if ch.isalnum() else "_" for ch in s["label"])[:40] == label]
         lim = min([v for v in lims if np.isfinite(v)], default=None)

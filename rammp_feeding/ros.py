@@ -25,6 +25,7 @@ interface without ROS.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import threading
@@ -38,6 +39,8 @@ import numpy as np
 from rammp_feeding.camera import CameraModel, Intrinsics
 from rammp_feeding.config import cfg
 from rammp_feeding.geometry import fold, joint_delta, matrix_quat, quat_matrix
+
+log = logging.getLogger("rammp_feeding")
 
 JOINTS = ["arm_joint_%d" % i for i in range(1, 8)]
 PROFILE_CUSTOM = 4                    # rammp_arm_interfaces/ImpedanceGains: the gains in `custom`
@@ -221,6 +224,7 @@ class Robot:
         self._joint_stamp = -1.0
         self._ee: tuple[float, np.ndarray] | None = None      # (arrival, [fx fy fz tx ty tz]): /ee_state's wrench
         self._ee_sub = self._thresholds = None
+        self._made = time.time()     # (the first sample of a topic waits ros.first_sample_s from here: discovery)
         self.estopped, self.arbitration, self.description = False, False, None
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._scope = self._executor = self._gripper = None
@@ -352,18 +356,37 @@ class Robot:
                 return
             self._joint, self._joint_stamp = (time.time(), q, e), stamp
 
+    def _first(self, topic: str, wait_s: float, t0: float, got: bool) -> float:
+        """The wait for a read of `topic`: wait_s once a sample has arrived; before the first, at least
+        ros.first_sample_s from when this Robot was made (a new node's discovery and matching: 0.4-1.7 s in the twin,
+        more participants on the robot). A first sample later than 2 s is logged."""
+        if got:
+            return wait_s
+        return max(wait_s, float(cfg.ros.get("first_sample_s", 10.0)) - (t0 - getattr(self, "_made", t0)))
+
+    def _first_came(self, topic: str, came: bool) -> None:
+        if came and time.time() - getattr(self, "_made", time.time()) > 2.0:
+            log.info("    the first %s came %.1f s after the node was made (DDS discovery)", topic,
+                     time.time() - self._made)
+
     def joint_sample(self, wait_s: float = 2.0) -> tuple[float, np.ndarray, np.ndarray]:
         """(time, raw joints rad as the driver reports them, joint torques N.m). Every move in flight and every wait on
-        the arm polls this: it raises the action's cancel (check())."""
+        the arm polls this: it raises the action's cancel (check()). The first after the Robot is made waits up to
+        ros.first_sample_s (_first); every later read wait_s, and a sample is fresh under 0.5 s old."""
         self.check()
-        t_end = time.time() + wait_s
+        t0 = time.time()
+        with self._lock:
+            first = self._joint is None
+        wait = self._first(str(cfg.ros.joint_states), wait_s, t0, not first)
+        t_end = t0 + wait
         while True:
             with self._lock:
                 s = self._joint
             if s is not None and time.time() - s[0] < 0.5:
+                self._first_came(str(cfg.ros.joint_states), first)
                 return s
             if time.time() > t_end:
-                raise RobotError("no fresh /joint_states in %.0f s -- is the arm node running?" % wait_s)
+                raise RobotError("no fresh %s in %.1f s -- is the arm node running?" % (cfg.ros.joint_states, wait))
             self._sleep(0.003)
 
     def joints(self) -> list[float]:
@@ -389,11 +412,20 @@ class Robot:
         Polls the action's cancel."""
         self._subscribe_ee()
         self.check()
-        t_end = time.time() + wait_s
+        t0 = time.time()
+        with self._lock:
+            first = self._ee is None
+        if first:           # (its subscription is made at the first read: discovery from here, not from the Robot)
+            self._ee_made = getattr(self, "_ee_made", None) or t0
+            wait_s = max(wait_s, float(cfg.ros.get("first_sample_s", 10.0)) - (t0 - self._ee_made))
+        t_end = t0 + wait_s
         while True:
             with self._lock:
                 s = self._ee
             if s is not None and time.time() - s[0] <= max_age_s:
+                if first and time.time() - self._ee_made > 2.0:
+                    log.info("    the first %s came %.1f s after subscribing (DDS discovery)", cfg.ros.ee_state,
+                             time.time() - self._ee_made)
                 if not np.all(np.isfinite(s[1])):
                     raise RobotError("the arm's force estimate (%s) is NaN: the arm reports a fault" % cfg.ros.ee_state)
                 return s

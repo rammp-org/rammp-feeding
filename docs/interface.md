@@ -21,6 +21,12 @@ find the bowl, feed one bite, and go home. Nothing moves when it starts, and not
 Only while an action runs (each action's subscriptions are destroyed as it ends); the scene camera only as a meal
 finds its bowl (`start_meal`, or the meal's first `feed`), and never with `perception.scene.use` false.
 
+The first `/joint_states` (and the first `/ee_state`) after an action or a `rammp` command makes its node waits up to
+`ros.first_sample_s` (10 s) for DDS discovery: 0.4-1.7 s in the twin over 10 fresh processes, once 2.4 s, so a 2 s wait
+failed `rammp touch-table` at its first read. A first sample later than 2 s is logged. Every later read waits 2 s, and
+a sample is fresh under 0.5 s old. Gripper commands read `/gripper_state`, `/ee_state` and `/joint_states` through the
+engine library, which waits its own 10 s (`STATE_WAIT_S`).
+
 | Topic | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `/arm/robot_description` | `std_msgs/String` | yes | The arm's model, rooted at `arm_mount` |
@@ -157,6 +163,14 @@ side; the empty holder's taped strip is then found, and the seat kept against it
 (wherever the stand is now; refused when it moved or turned too far), comes back in through the open side, lowers the
 block onto its seat and lets go. Both start and end at feeding_start. They are the only actions that command the gripper (`/setpoint/gripper`, through the engine
 library, with the action's token).
+
+A lift stopped with the block still in its stand (the drag guard `force.stand.lift_n`, or the joint-torque guard), under
+`utensil.pick.lift_recover.max_risen_m` (10 mm) up: with `utensil.pick.lift_recover.use` (**on by default**) the pick goes
+back down to where the fingers held the block (guarded, as the put-back's seat), closes the fingers and checks they let
+go (the put-back's release), rises out of the opening, records `lift_recovered`, and fails `fork_pickup_failed`
+**recoverable**, its message ending "retry pick_up_fork". If that recovery stops or the fingers do not read as let go,
+the pick fails as before: not recoverable, the fingers in the block, the arm where it stopped. (The engine library's
+result carries no suggestions: the retry is in the message.)
 
 Two switches make the fork's moves quicker; both are **off by default and not yet tried on the robot** (with both off
 the pick and the put-back are as before). `utensil.pick.quick_way_in: true`: the IK search for the way into the opening
