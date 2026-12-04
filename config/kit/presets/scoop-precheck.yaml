@@ -1,0 +1,14 @@
+title: "the arm's wrist and gripper kept off the fork's holder over the plunge, scoop and lift, checked before the plunge (acquisition.precheck)"
+why: |
+  In the twin, with the bowl at (0.60, -0.15) and the holder at (0.626, 0.063), the scoop ended with the bracelet about
+  10 mm inside the holder and the arm stopped there with food on the fork; the engine's own check of its paths keeps
+  only the utensil off the holder. On: the wrist and the 2F-85 (planner.arm_spheres, RAMMP-CuRobo's spheres) and the
+  fork's block against our boxes (the holder where the pick left it, the user) on OVER, the plunge, the scoop and the
+  lift, and every limited joint 2 deg from its limit over the plunge, scoop and lift -- refused before the plunge
+  (event precheck: the link or joint, the box or limit, how far along). A refusal here means the holder or the bowl
+  needs moving apart (the arm cannot scoop there), not a fault in the check; each clear bite logs the nearest it came.
+test: bite
+set:
+  record.enabled: true
+  acquisition.precheck.arm_links: true
+  acquisition.precheck.joint_margin_deg: 2.0

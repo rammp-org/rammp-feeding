@@ -392,7 +392,9 @@ class Arm:
             g = list(np.asarray(q0) + joint_delta(q0, toward) * s) if toward is not None else self.steered(prev)
             q = self.ik(T, R, g)
             if q is None:
-                return None, "IK fails at %d%%" % (100 * s)
+                j = min(self.limits, key=lambda i: self.limits[i] - abs(prev[i]))
+                return None, "IK fails at %d%% (joint %d at %.1f deg there, %.1f from its limit)" % (
+                    100 * s, j + 1, prev[j], self.limits[j] - abs(prev[j]))
             if max_step(q, prev) > max_jump:
                 return None, "a joint jump of %.0f deg at %d%%" % (max_step(q, prev), 100 * s)
             prev = q
@@ -508,36 +510,55 @@ class Arm:
                                         float(M.trajectory_sample_s))
         self.run(path, label, durations=durations, **kw)
 
-    def straight(self, Tg, Rg, mps: float, label: str, step_m: float = 0.005, inside: Sequence[str] = (),
-                 carrying: bool = False, **kw) -> list[Joints]:
-        """A straight tool line to (Tg, Rg) at mps, the orientation turned evenly on the way (a continuous IK path),
-        checked against the world before it runs (check_world: inside, what it goes into); nothing to do within
-        motion.arrived_m of it."""
-        q0 = self.q()
+    def line(self, q0, Tg, Rg, step_m: float = 0.005) -> tuple[list[Joints] | None, str | None, float]:
+        """The joints of a straight tool line from q0 to (Tg, Rg), the orientation turned evenly on the way (a
+        continuous IK path): (path, None, its length m), ([q0], None, 0) within motion.arrived_m of it, or (None, why,
+        length)."""
         T0, R0 = self.tool(q0)
         from rammp_feeding.geometry import rodrigues, rot_log
         w = rot_log(np.asarray(Rg) @ R0.T)
         L = float(np.linalg.norm(np.asarray(Tg) - T0))
         if L < float(M.arrived_m) and np.linalg.norm(w) < 1e-3:
-            log.info("    %-28s already there", label)
-            return [q0]
+            return [list(q0)], None, 0.0
         n = max(4, int(math.ceil(L / step_m)))
         path, err = self.homotopy(q0, lambda s: (T0 + (np.asarray(Tg) - T0) * s, rodrigues(w * s) @ R0), n)
+        return path, err, L
+
+    def straight(self, Tg, Rg, mps: float, label: str, step_m: float = 0.005, inside: Sequence[str] = (),
+                 carrying: bool = False, links: bool = False, **kw) -> list[Joints]:
+        """A straight tool line to (Tg, Rg) at mps (line), checked against the world before it runs (check_world:
+        inside, what it goes into; links, the arm's own wrist and gripper too); nothing to do within motion.arrived_m
+        of it."""
+        q0 = self.q()
+        path, err, L = self.line(q0, Tg, Rg, step_m)
         if path is None:
             raise MoveError("%s: %s -- not moving" % (label, err))
-        self.check_world(path, label, inside, carrying, kw.get("tilt_cap"))
+        if len(path) < 2:
+            log.info("    %-28s already there", label)
+            return path
+        self.check_world(path, label, inside, carrying, kw.get("tilt_cap"), links=links)
         self.run(path, label, dps=dps_for(path, max(L, 1e-4), mps), **kw)
         return path
 
     def check_world(self, path, label: str, inside: Sequence[str] = (), carrying: bool = False,
-                    tilt_cap: float | None = None) -> None:
+                    tilt_cap: float | None = None, links: bool = False) -> None:
         """One of our own paths (a straight line, the plunge, the scoop, the approach) against the world a planned path
         is checked against (check_path: our tip floor, and what the gripper holds against our boxes) -- but for what
         the move goes into (inside: "bowl", "stand", "user"): there neither the floor nor those boxes apply, its own
-        guards do. The planner checks the arm's links on its paths; on ours they are not checked. MoveError: refused,
-        nothing moved."""
-        from rammp_feeding import scene
+        guards do. The planner checks the arm's links on its paths; on ours only with links (the wrist and the
+        gripper, planner.arm_spheres, against the same boxes: check_links). MoveError: refused, nothing moved."""
         floor, spheres, boxes = self._checks(carrying)
+        fl, boxes = self._exempt(floor, boxes, inside)
+        try:
+            self.check_path(path, fl, None, spheres, boxes, tilt_cap, spare_goal=False)
+            if links:
+                self.check_links(path, boxes)
+        except MoveError as e:
+            raise MoveError("%s REFUSED: %s -- not moving" % (label, e))
+
+    def _exempt(self, floor, boxes, inside: Sequence[str]):
+        """(floor, boxes) as check_world takes them for a move into `inside`: neither applies there."""
+        from rammp_feeding import scene
         cols, skip = scene.exempt(inside) if self.held is None else self.held.exempt(inside)
         if boxes is not None and len(boxes[0]) and skip:
             keep = [i for i, n in enumerate(boxes[3]) if not n.startswith(skip)]
@@ -545,10 +566,58 @@ class Arm:
 
         def fl(x: float, y: float) -> float:
             return -math.inf if any(math.hypot(x - cx, y - cy) < r for cx, cy, r in cols) else floor(x, y)
-        try:
-            self.check_path(path, fl, None, spheres, boxes, tilt_cap, spare_goal=False)
-        except MoveError as e:
-            raise MoveError("%s REFUSED: %s -- not moving" % (label, e))
+        return fl, boxes
+
+    def world_boxes(self, inside: Sequence[str] = (), carrying: bool = False):
+        """Our boxes as check_world takes them for a move into `inside` (centres, rotations, half extents, names)."""
+        floor, _, boxes = self._checks(carrying)
+        return self._exempt(floor, boxes, inside)[1]
+
+    def link_spheres(self) -> list[tuple[str, np.ndarray]]:
+        """planner.arm_spheres as (the model's link name, or "tool"; spheres [x, y, z, r] in its frame). MoveError for
+        a link the arm's model does not have (its wrist or gripper unchecked otherwise)."""
+        names = list(self.kin.link_poses([0.0] * 7))
+        out = []
+        for key, sp in dict(cfg.get("planner.arm_spheres", {}) or {}).items():
+            if not sp:
+                continue
+            name = "tool" if key == "tool" else next((n for n in names if n == key or n.endswith("_" + key)), None)
+            if name is None:
+                raise MoveError("planner.arm_spheres names %s, which the arm's model does not have" % key)
+            out.append((name, np.asarray(sp, float).reshape(-1, 4)))
+        return out
+
+    def link_gaps(self, path, boxes, step_deg: float | None = None):
+        """The arm's wrist and gripper (link_spheres) against boxes along a path as it runs (densify): (gaps m
+        (samples, spheres, boxes), per sphere its link's name, the samples' joints); None with no box or no sphere."""
+        spheres = self.link_spheres()
+        if boxes is None or not len(boxes[0]) or not spheres:
+            return None
+        qs = densify(path, float(step_deg or M.free_space.check_step_deg))
+        names = [n for n, sp in spheres for _ in sp]
+        radii = np.concatenate([sp[:, 3] for _, sp in spheres])
+        centres = []
+        for q in qs:
+            poses = self.kin.link_poses(q)
+            if any(n == "tool" for n, _ in spheres):
+                poses["tool"] = self.kin.flange(q) @ self.kin.tool
+            centres.append(np.concatenate([sp[:, :3] @ poses[n][:3, :3].T + poses[n][:3, 3] for n, sp in spheres]))
+        return sphere_box_clearance(np.array(centres), radii, *boxes[:3]), names, qs
+
+    def check_links(self, path, boxes) -> None:
+        """MoveError if a sphere of the arm's wrist or gripper (link_spheres) comes nearer a box than
+        utensil_clearance_m -- or than it already is at the path's start, where that is nearer."""
+        got = self.link_gaps(path, boxes)
+        if got is None:
+            return
+        gap, names, qs = got
+        need = np.minimum(float(M.free_space.utensil_clearance_m), gap[0])
+        short = gap - need + 1e-6
+        k, s, b = np.unravel_index(int(np.argmin(short)), short.shape)
+        if short[k, s, b] < 0:
+            raise MoveError("the path takes the arm's %s %.0f mm %s %s, %d%% along" % (
+                names[s], 1000 * abs(gap[k, s, b]), "into" if gap[k, s, b] < 0 else "from", boxes[3][b],
+                round(100 * k / max(1, len(qs) - 1))))
 
     # ------------------------------------------------------------------ free space: cuRobo
     def check_path(self, path, floor: Callable[[float, float], float], max_reach_m: float | None = None,

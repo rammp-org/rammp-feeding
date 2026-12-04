@@ -42,6 +42,28 @@ planner:                         # the shared planner: the arm's paths; the uten
     tip_radius_m: 0.025         # the last, round the tines
     food_radius_m: 0.025        # carrying (the swing): a ~25 mm piece riding the tip ...
     food_back_m: 0.010          # ... centred this far back from it along the tool's z
+  arm_spheres:                   # the arm's own links on our own paths (acquisition.precheck.arm_links): spheres
+                                 # [x, y, z, r] in each link's frame (a link named by the end of its name in the arm's
+                                 # model), as RAMMP-CuRobo's robot_gen3_2f85.yaml has them for the wrist and the 2F-85,
+                                 # each r + its 5 mm collision_sphere_buffer (every link but the base's, which does
+                                 # not move); `tool`: the tool frame
+    shoulder_link: [[0.0, 0.0, -0.04, 0.075], [0.0, 0.0, -0.1, 0.077], [0.0, 0.0, -0.16, 0.067]]
+    half_arm_1_link: [[0.0, 0.0, 0.0, 0.067], [0.0, -0.06, 0.0, 0.067], [0.0, -0.12, 0.0, 0.067], [0.0, -0.17, 0.0, 0.065]]
+    half_arm_2_link: [[0.0, 0.0, 0.0, 0.063], [0.0, 0.0, -0.07, 0.061], [0.0, 0.0, -0.15, 0.061], [0.0, 0.0, -0.21, 0.061]]
+    forearm_link: [[0.0, 0.0, 0.0, 0.065], [0.0, -0.06, 0.0, 0.063], [0.0, -0.12, 0.0, 0.063], [0.0, -0.17, 0.0, 0.060]]
+    spherical_wrist_1_link: [[0.0, 0.0, 0.0, 0.065], [0.0, 0.0, -0.085, 0.065]]
+    spherical_wrist_2_link: [[0.0, 0.0, 0.0, 0.060], [0.0, -0.085, 0.0, 0.060]]
+    bracelet_link: [[0.0, 0.0, -0.045, 0.050], [0.0, -0.05, -0.045, 0.050], [0.045, 0.0, -0.05, 0.041]]
+    robotiq_85_base_link: [[0.0, 0.0, 0.04, 0.045], [0.0, 0.0, 0.055, 0.047], [0.0, 0.04, 0.06, 0.037],
+                           [0.0, -0.04, 0.06, 0.037], [-0.04, 0.0, 0.06, 0.037], [0.04, 0.0, 0.06, 0.037],
+                           [0.0, 0.0, 0.078, 0.040], [0.0, 0.045, 0.1, 0.031], [0.0, -0.045, 0.1, 0.031],
+                           [-0.045, 0.0, 0.1, 0.031], [0.045, 0.0, 0.1, 0.031], [0.0, 0.045, 0.13, 0.027],
+                           [0.0, -0.045, 0.13, 0.027], [-0.045, 0.0, 0.13, 0.027], [0.045, 0.0, 0.13, 0.027],
+                           [0.0, 0.045, 0.145, 0.023], [0.0, -0.045, 0.145, 0.023], [-0.045, 0.0, 0.145, 0.023],
+                           [0.045, 0.0, 0.145, 0.023]]
+    tool: [[0.0, 0.0, 0.01, 0.049], [0.0, 0.0, 0.05, 0.049], [0.0, 0.0, 0.09, 0.049]]   # the fork's block in the
+                                 # fingers (utensil.pick: its 45 x 85 mm section, about 0.1 m down from the fingertips'
+                                 # level; approximate, [] for a fork put in by hand without one)
   world_file: /config/planner_world.yaml   # our collision world (scene.world), pushed before each planned move ...
   world_file_in_planner: /feeding/planner_world.yaml   # ... where the planner's container reads it: the deployment
                                            # mounts this state directory into the planner at /feeding
@@ -263,6 +285,16 @@ acquisition:
     backoff_from: 0.2           # fraction of the scoop before moving across (end_over bowl_centre)
     lift_m: 0.04                # the scoop ends with the piece this far over the free-space tip floor above the bowl's
                                 # centre (its top + min_tip_above_bowl_m + the scene camera's error_m)
+  precheck:                     # before the plunge starts: the plunge, the scoop and the lift planned as one motion and
+                                # checked as they will run, so a refusal comes with nothing in the food (event precheck)
+    use: true                   # the checks each part already gets when it starts (joint limits, our tip floor, the
+                                # utensil against our boxes), run on all three before the plunge -- the scoop's and the
+                                # lift's were run only once the plunge (and the scoop) had moved. false: as before
+    joint_margin_deg: 0.0       # every limited joint (J2 / J4 / J6) kept at least this far from its limit over the whole
+                                # motion (0: the limit itself, as the IK already keeps)
+    arm_links: false            # OFF by default; not yet tried on the robot. true: the arm's own wrist and gripper
+                                # (planner.arm_spheres) kept out of our boxes (the fork's stand, the user) on OVER, the
+                                # plunge, the scoop and the lift -- the planner checks the links only on its own paths
   stepped:                      # the hover route, for aim checks (tip_px: rammp acquire --stop-after hover10, rise)
     hover_m: {hover30: 0.030, hover10: 0.010}
     descend_mps: 0.040          # one straight move down from the OVER pose, starting and stopping smoothly
