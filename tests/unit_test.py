@@ -1398,11 +1398,15 @@ class ForkPick(unittest.TestCase):
         judged where they come to rest: still moving after hold_settle.timeout_s, or at rest past open: refused."""
         from rammp_feeding import fork
         t0 = [None]
+        move = self.g.move
+
+        def opened(position, speed, force):                 # (the creep from the fingers' opening command)
+            t0[0] = time.time() if position == float(self.P.gripper_open) else None
+            return move(position, speed, force)
 
         def creeping():
-            t0[0] = t0[0] or time.time()
-            return max(0.0, 0.64 - 0.15 * (time.time() - t0[0]))   # 0.15 per s: open in ~4 s
-        self.g.position = creeping
+            return 1.0 if t0[0] is None else max(0.0, 0.64 - 0.05 * (time.time() - t0[0]))   # open in ~13 s
+        self.g.move, self.g.position = opened, creeping
         from unittest import mock
         with mock.patch.dict(cfg["utensil"]["pick"]["hold_settle"], {"timeout_s": 1.0}):
             with self.assertRaisesRegex(MoveError, "the fingers still moving 1.0 s after they first stopped"):

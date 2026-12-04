@@ -56,6 +56,7 @@ until the robot's numbers exist: take those first (`touch-table`, below).
 
 | preset | what it turns on | run | judge |
 |---|---|---|---|
+| `force-moving` | `force.moving.use`, the stand's `along_n` 1.5, `across_n` 3 | any guarded move: the stand's descent first (`rammp pick-fork --start-at hover --stop-after in`) | `rammp kit eval force` |
 | `touch-table` | nothing (the record): `rammp touch-table` is a command | the closed fingertips about 30 mm over bare table, `rammp touch-table`, 5 times at the mark, once at x 0.75, once tilted (`rammp joint 6 30`) | `rammp kit eval touch` (latency, overtravel, repeatability), then `rammp kit calc touch-off` |
 | `stand-datum` | `force.stand.use`, `force.stand.datum` | `rammp pick-fork --start-at hover --stop-after hold`, then `rammp put-fork` | `rammp kit eval touch`, `rammp kit eval put-fork` |
 | `lift-drag` | `force.stand.lift_n: 3.0` | `rammp pick-fork --start-at lift --stop-after lift` | `rammp kit eval force --expect clear` |

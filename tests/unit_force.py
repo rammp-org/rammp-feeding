@@ -24,6 +24,9 @@ from rammp_feeding.arm import Arm, MoveError  # noqa: E402
 from rammp_feeding.config import cfg, state_dir  # noqa: E402
 
 RNG = np.random.default_rng(7)
+# The fake arm steps per reading, ~10x faster than real time: force.touch.blank_s (real seconds) would blank whole
+# moves. Off here; the blanking itself is tested on a fake paced in real time (Touch.test_the_start_of_motion_*).
+config._set(cfg, "force.touch.blank_s", 0.0)
 OBSERVER_SIGMA_N = 0.15          # per axis: the observer at rest on a bench, 0.1-0.2 N
 FORK_N = np.array([0.0, 0.0, -0.6, 0.0, 0.0, 0.0])     # the fork's weight as the driver reads it (no payload model)
 ALL = {"force.stand.use": True, "force.plunge.use": True, "delivery.guard_approach": True,
@@ -510,6 +513,48 @@ class Stand(unittest.TestCase):
         self.assertTrue(out["put_down"])
 
 
+class RobotTraces(unittest.TestCase):
+    """Snorlax 12-03 (image b7f1ab1, force.stand.use): /ee_state as the stand's guard recorded it (tests/data/
+    snorlax_20261203: t from the guard's zero, the force from it, the way down), replayed through ForceGuard. The fixed
+    zero tripped in free air at the start of motion ("3.1 N across, 70 mm above its depth"; "6.1 N across, 121 mm
+    above" with the fork held); the moving baseline (force.moving's rule: the last 3 readings against 0.5-0.2 s before,
+    the first 0.4 s blanked) at the force-moving preset's limits (1.5 N along, 3 N across) does not, and still meets
+    the floor where the fixed zero did. (At 2 N across, the put-back's free air reaches 2.2: why the preset says 3.)"""
+    DATA = Path(__file__).parent / "data" / "snorlax_20261203"
+
+    def replay(self, name, along_n=1.5, across_n=3.0, moving=True):
+        z = np.load(self.DATA / (name + ".npz"))
+        rows = iter(z["trace"])
+
+        class Robot:
+            def ee_wrench(self, max_age_s, wait_s=0.0):
+                r = next(rows)
+                return float(r[0]), np.r_[r[1:4], 0, 0, 0]
+        g = force.ForceGuard(Robot(), "replay", axis=z["axis"], along_n=along_n, across_n=across_n,
+                             **(dict(baseline_s=(0.2, 0.5), now_samples=3, blank_s=0.4) if moving else {}))
+        g.base, g.t0 = np.zeros(6), 0.0
+        for _ in range(len(z["trace"])):
+            why = g()
+            if why:
+                return g.hit["kind"], float(g.hit["t_trip"]), float(z["trace"][-1, 0])
+        return None
+
+    def test_the_fixed_zero_tripped_in_free_air_the_moving_baseline_does_not(self):
+        for name, lim in (("pick_free_air_3.1N_across", 3.0), ("put_free_air_6.1N_across", 6.0)):
+            kind, t, end = self.replay(name, 3.0, lim - 0.05, moving=False)
+            self.assertEqual(kind, "across", name)                        # (as the robot did)
+            self.assertIsNone(self.replay(name), name)
+
+    def test_the_floor_still_met(self):
+        kind, t, end = self.replay("pick_floor_3.7N_along")
+        self.assertEqual(kind, "along")
+        self.assertLess(end - t, 0.15)                                    # (with the fixed zero's own stop, or before)
+
+    def test_the_held_forks_free_air_needs_3_n_across(self):
+        self.assertIsNone(self.replay("put_free_air_2.2N_across_moving"))
+        self.assertEqual(self.replay("put_free_air_2.2N_across_moving", 1.0, 2.0)[0], "across")
+
+
 class StandDatum(unittest.TestCase):
     """force.stand.datum: the fingers onto the opening's floor by touch, backed off, the floor kept; the put-back
     seats the block where the pick held it. force.stand.lift_n: the lift stopped when it drags the stand."""
@@ -731,6 +776,38 @@ class Touch(unittest.TestCase):
         t = force.touch(arm, [0, 0, -1], 0.030, "touch test", inside=("table",))
         self.assertEqual(t.kind, "along")
         self.assertAlmostEqual(t.tool_at[2], wall, delta=0.0006)
+
+    def test_the_start_of_motion_spike_is_blanked(self):
+        """Snorlax: the start of motion reads as a spike (the observer's 25-40 ms lag): here 3 N across for the first
+        0.2 s, in real time. Blanked for force.touch.blank_s (0.4 s): not a contact, the wall met; blank 0: a miss."""
+        def arm_with_spike():
+            robot, arm = self._arm()
+            wall = float(arm.tool()[0][2]) - 0.012
+            robot.effort_fn = lambda t: np.zeros(7)
+            t0 = [None]
+
+            def felt(r):
+                t0[0] = t0[0] or time.time()
+                spike = np.r_[3.0, 0, 0, 0, 0, 0] if time.time() - t0[0] < 0.2 else 0
+                return FORK_N + observer_noise() + spike + (np.r_[0, 0, 6.0, 0, 0, 0]
+                                                            if arm.tool(r.joints())[0][2] < wall else 0)
+            robot.wrench_fn = felt
+            return robot, arm, wall
+        robot, arm, wall = arm_with_spike()
+        with setting({"force.touch.blank_s": 0.4}):
+            t = force.touch(arm, [0, 0, -1], 0.030, "touch test", inside=("table",))
+        self.assertAlmostEqual(t.tool_at[2], wall, delta=0.0008)
+        robot, arm, wall = arm_with_spike()
+        with self.assertRaisesRegex(MoveError, "touch test STOPPED: .* across the way it goes"):
+            force.touch(arm, [0, 0, -1], 0.030, "touch test", inside=("table",))
+
+    def test_every_guard_on_the_moving_baseline_with_force_moving(self):
+        """force.moving.use: a ForceGuard naming no baseline of its own takes force.moving's; off, the zero as merged."""
+        robot, arm = self._arm()
+        self.assertIsNone(force.ForceGuard(robot, "x", limit_n=3.0).baseline_s)
+        with setting({"force.moving.use": True}):
+            g = force.ForceGuard(robot, "x", limit_n=3.0)
+        self.assertEqual((g.baseline_s, g.now_samples, g.blank_s), ((0.2, 0.5), 3, 0.4))
 
     def test_the_torque_guard_first_is_a_contact_at_its_stop(self):
         """Arm.run checks the joint-torque guard before the force: a touch it stops is a contact (kind torque), not a

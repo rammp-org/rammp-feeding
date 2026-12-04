@@ -1020,15 +1020,18 @@ def _onto_floor(r: Run, miss: str) -> None:
                   miss, away=True)
         return
     finder = float(r.h.centre[2] - depth)
-    log.info("    the opening's floor at z %.4f, %+.1f mm from the finder's (its rim %.4f less %.0f mm); backed off "
-             "%.1f mm", t.tip_at[2], 1000 * (t.tip_at[2] - finder), r.h.centre[2], 1000 * depth,
-             1000 * float(S.floor_gap_m))
+    under = float(r.h.centre[2] - t.tip_at[2])
+    log.info("    the opening's floor at z %.4f, %.1f mm under the rim, %+.1f mm from the finder's (its rim %.4f less "
+             "%.0f mm); up %.1f mm", t.tip_at[2], 1000 * under, 1000 * (t.tip_at[2] - finder), r.h.centre[2],
+             1000 * depth, 1000 * float(S.floor_gap_m))
     from rammp_feeding.config import persist
     persist("utensil_state.json", socket_floor=dict(z=round(float(t.tip_at[2]), 5), xy=[round(float(v), 5) for v in
                                                     t.tip_at[:2]], finder_z=round(finder, 5),
-                                                    overtravel_m=round(t.overtravel_m, 5), t=time.time()),
+                                                    depth_m=round(under, 5), overtravel_m=round(t.overtravel_m, 5),
+                                                    t=time.time()),
             held_tool_z=round(float(r.arm.tool()[0][2]), 5))
-    record.event("socket_floor", z=float(t.tip_at[2]), finder_z=finder)
+    record.event("socket_floor", z=float(t.tip_at[2]), finder_z=finder, depth_m=under,   # (under the rim as found:
+                 overtravel_m=t.overtravel_m)                                         # Snorlax 41 mm, the CAD 38)
 
 
 def hold_step(r: Run) -> None:

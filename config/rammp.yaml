@@ -170,6 +170,15 @@ force:                          # the arm driver's own estimate of the force on 
                                 # observer itself lags 25 ms)
   smooth_samples: 1             # (session kit) a guard judges the mean of this many readings (1, today: each alone);
                                 # the trace saved stays raw. 3: less observer noise, about 40 ms later
+  moving:                       # OFF by default (every guard as merged: a zero at its start, the force's level from it).
+    use: false                  # true: every ForceGuard that names no baseline of its own (the stand's, the plunge's,
+    baseline_s: [0.2, 0.5]      # the approach's and back-off's, drinking's set-down) judges the mean of its last
+    now_samples: 3              # now_samples readings against its mean baseline_s before, and nothing for the first
+    blank_s: 0.4                # blank_s of the move. Snorlax 12-03: /ee_state drifts ~0.1 N per mm with pose (2-5 N
+                                # between poses) and the observer lags 25-40 ms -- the stand's guard tripped "3.1 N
+                                # across, 70 mm above its depth" in free air at the start of motion. The robot's
+                                # presets turn it on (rammp kit apply force-moving: the stand's along_n 1.5, across_n
+                                # 3 -- its traces that night reached 0.75 along, 2.2 across in free air on this rule)
   stand:                        # the fingers into the fork's block (pick) and the fork onto its seat (put-back), straight
     use: false                  # down at insert_mps (10 mm/s): along the way in = bottomed out / seated (within
     along_n: 3.0                # utensil.pick.seat_tol_m of the depth; higher: on the block's top, a miss); across it
@@ -212,6 +221,10 @@ force:                          # the arm driver's own estimate of the force on 
     baseline_s: [0.2, 0.5]      # the way that is contact -- against its own mean 0.5 to 0.2 s before (a moving
                                 # baseline: the estimate drifts ~0.1 N per mm of travel; a fixed zero false-trips over
                                 # 30 mm). null: from the zero at the start
+    now_samples: 3              # ... the present the mean of the last this many readings (Snorlax's script: 3)
+    blank_s: 0.4                # ... and nothing judged for the first this long of the move (the start of motion's
+                                # spike), nor until baseline_s has readings after it: 0.6 s, 6 mm at 10 mm/s
+    across_n: 2.0               # across the way: jammed (where the caller gives none)
     torque_limit_nm: 6.0        # the joint-torque step guard during a touch (a backstop over the force)
     min_gain: 0.7               # refused where the driver's estimate reports less than this share of a force along the
     min_lever_m: 0.10           # way (its damped inverse near a singularity), or a newton along it makes less than this

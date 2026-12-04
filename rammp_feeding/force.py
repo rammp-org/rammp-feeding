@@ -96,15 +96,26 @@ class ForceGuard:
     across_n, magnitude_n}), None until it trips.
     baseline_s (lo, hi): a moving baseline -- the force judged against its own mean from hi to lo seconds earlier, not
     against the zero: a change, not a level. The estimate drifts with the arm's pose (Snorlax, free air: ~0.1 N per mm
-    of travel), so a fixed zero false-trips over a long move; a short lag sees only the drift of its own few mm. Until
-    lo seconds have passed, the zero. None (the default): the zero, as every guard but touch()."""
+    of travel), so a fixed zero false-trips over a long move; a short lag sees only the drift of its own few mm. The
+    present is the mean of the last now_samples readings (Snorlax's script: 3); the first blank_s of the move judge
+    nothing (the observer's 25-40 ms lag makes the start of motion a spike: "3.1 N across" in free air at the start).
+    None: force.moving.use's (baseline_s, now_samples, blank_s) where that switch is on, else the zero, as before."""
 
     def __init__(self, robot, label: str, limit_n: float | None = None, axis: Sequence[float] | None = None,
                  along_n: float | None = None, across_n: float | None = None,
-                 baseline_s: Sequence[float] | None = None):
+                 baseline_s: Sequence[float] | None = None, now_samples: int | None = None,
+                 blank_s: float | None = None):
         self.robot, self.label = robot, label
+        MV = cfg.force.get("moving", None) or {}
+        if baseline_s is None and bool(MV.get("use", False)):           # (every guard on the moving baseline)
+            baseline_s = MV.get("baseline_s")
+            now_samples = MV.get("now_samples", 3) if now_samples is None else now_samples
+            blank_s = MV.get("blank_s", 0.0) if blank_s is None else blank_s
+        self.now_samples = int(now_samples or 1)
+        self.blank_s = float(blank_s or 0.0) if baseline_s is not None else 0.0
         self.baseline_s = None if baseline_s is None else (float(baseline_s[0]), float(baseline_s[1]))
         self._hist: list[tuple[float, np.ndarray]] = []
+        self._t_move: float | None = None
         self.limit_n, self.along_n, self.across_n = limit_n, along_n, across_n
         a = None if axis is None else np.asarray(axis, float)
         self.axis = None if a is None or np.linalg.norm(a) < 1e-9 else a / np.linalg.norm(a)
@@ -144,10 +155,16 @@ class ForceGuard:
         self.trace.append([ts - self.t0, *f])
         if self.baseline_s is not None:               # the change from hi..lo seconds ago, not the level from the zero
             lo, hi = self.baseline_s
+            self._t_move = self._t_move or ts         # (its first reading in Arm.run's loop: the motion's start)
+            if ts - self._t_move < self.blank_s:      # (the start of motion: the observer's lag, a spike -- not judged,
+                return None                           # nor kept for the baseline)
             self._hist = [h for h in self._hist if h[0] >= ts - hi] + [(ts, f)]
             ref = [v for t_, v in self._hist if t_ <= ts - lo]
+            now = np.mean([v for _, v in self._hist[-self.now_samples:]], axis=0)
             if ref:
-                f = f - np.mean(ref, axis=0)
+                f = now - np.mean(ref, axis=0)
+            elif self.blank_s > 0:                    # (after the blank, until lo of history: not judged either)
+                return None
         n = int(cfg.force.get("smooth_samples", 1) or 1)
         if n > 1:                                     # the mean of the last n readings judged (noise in motion)
             self._recent = (self._recent + [f])[-n:]
@@ -182,6 +199,7 @@ class ForceGuard:
                                axis=np.zeros(3) if self.axis is None else self.axis,   # (rammp kit eval force)
                                t0=self.t0,                       # (absolute: the trace's t is from here, as the arm's)
                                baseline_s=np.array(self.baseline_s or (np.nan, np.nan), float),
+                               blank_s=self.blank_s, now_samples=self.now_samples,
                                onset_t=hit.get("t_onset", np.nan), trip_t=hit.get("t_trip", np.nan))
 
 
@@ -315,8 +333,10 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
             raise MoveError("%s REFUSED: the arm's force estimate sees a force along the way poorly %s (gain %.2f, at "
                             "least %.2f; %.2f N.m per N, at least %.2f: near a singularity) -- not moving" % (
                                 label, where, gain, float(TC.min_gain), lever, float(TC.min_lever_m)))
+    across_n = TC.get("across_n", None) if across_n is None else across_n
     g = ForceGuard(arm.robot, label, axis=d, along_n=along_n, across_n=across_n,
-                   baseline_s=TC.get("baseline_s", None) if baseline_s is None else baseline_s).start()
+                   baseline_s=TC.get("baseline_s", None) if baseline_s is None else baseline_s,
+                   now_samples=TC.get("now_samples", None), blank_s=TC.get("blank_s", None)).start()
     try:
         arm.straight(end, R0, mps, label, inside=inside, carrying=carrying, impedance=impedance, check=g,
                      torque_limit=float(TC.torque_limit_nm if torque_limit is None else torque_limit))

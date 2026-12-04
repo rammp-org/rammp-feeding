@@ -65,9 +65,36 @@ None has been tried on a robot yet.
 | `force.plunge.persist_floor` | `false` | With `force.plunge.use`: the bowl floor the plunge meets is kept in `scene_state.json` (`bowl_floor_touched`, until the next `locate-scene`), and later plunges go no deeper than it + `utensil.punch_floor_margin_m` |
 | `utensil.pick.rim_z_from_table` | `false` | Both fork finders take the holder's rim height as `workspace.table_height_m` + `utensil.pick.rim_above_table_m` (a ruler), not from the depth or the opening's size; the mask or outline is laid on that height along the camera's rays (where it is across the table, and its turn, as found). Refused without both numbers |
 
+`force.moving.use` (`false`): every guard above and under `delivery` that names no baseline of its own (the stand's,
+the plunge's, the approach's and back-off's, drinking's set-down) judges the mean of its last `now_samples` (3) readings
+against its mean `baseline_s` ([0.2, 0.5] s) before, and nothing for the first `blank_s` (0.4 s) of the move nor until
+that baseline has readings. Off, each zeroes once at its start and judges the level from it, as merged: on Snorlax
+(12-03) the stand's guard tripped "3.1 N across, 70 mm above its depth" and "6.1 N across, 121 mm above" in free air
+(the estimate drifts ~0.1 N per mm with pose, 2-5 N between poses, and lags 25-40 ms). The robot's presets turn it on
+(`rammp kit apply force-moving`: with the stand's `along_n` 1.5 N, `across_n` 3 N). Replayed through that night's
+stand traces (`tests/data/snorlax_20261203`, `unit_force.RobotTraces`): no trip where the fixed zero tripped in free air;
+free air reached 0.75 N along and 2.2 N across (the fork held, back into the stand); the floor 3.2-6 N along, met
+where the fixed zero met it or up to 0.1 s sooner.
+
+Calibration still to redo on Snorlax: `wrist_mount.json`'s `tip_px` / `image_region_px` and `local.yaml`'s
+`utensil.glass_to_tip_m` (0.285) are the 2026-11-13 values for the old 28.5 cm fork; redo them with the fjork
+(`rammp calibrate-wrist`, a ruler) before `feed` runs on the robot.
+
+A guarded stop that does not back off leaves its preload on whatever it met: the next move's joint-torque step guard
+sees it let go as a step. On Snorlax the old stand guard bottomed at ~41 mm with 5.3 N, and the lift then tripped the
+torque guard (J2 -15.6 to -19.4 N.m). `force.stand.datum` backs off `floor_gap_m` before the fingers open; the old
+stand guard (`_into`) does not. Drinking's set-down by touch lowers the fingers off the bar (no torque stop) before they
+close; its old `set_down.use` closes the fingers at the stop and the way out runs without the torque guard. The
+plunge's floor stop goes straight into the scoop, whose torque guard (`scoop`, 6 N.m) sees the preload let go.
+
+The joint-torque step guard's keys are exactly `guards.torque_step_nm.default` (2.5 N.m), `approach`, `plunge_in_food`,
+`scoop`, `free_space` and `fork` (`config/rammp.yaml`); any other key under it is ignored, and the move it was meant
+for keeps its own (most straight moves: `default`).
+
 `force.touch` (`rammp_feeding/force.py`) is the primitive these use: a straight move of the tool at `force.touch.mps`
 (10 mm/s) that stops when the force back against the way changes by `along_n` (1 N) from its own mean 0.5 to 0.2 s
-before (`baseline_s`: a moving baseline, since the estimate drifts with the arm's pose, ~0.1 N per mm of travel on
+before (`baseline_s`: a moving baseline; the present the mean of the last `now_samples` 3, the first `blank_s` 0.4 s
+not judged, since the estimate drifts with the arm's pose, ~0.1 N per mm of travel on
 Snorlax in free air; null: from a zero taken at the start), returning where the force first
 passed (the datum: the reading's arrival, from the joints at that sample) and where the arm came to rest, then backs off
 the way it came. It is refused before moving where the driver's estimate sees a force along the way poorly: its damped
