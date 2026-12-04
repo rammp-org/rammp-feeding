@@ -54,8 +54,8 @@ printf "== tilt30, top: the gripper reaches the holder in the scoop: refused bef
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --precheck --refused 2>&1 | tail -1 | tee /dev/stderr | grep -q "REFUSED AS EXPECTED" || fail=1
 printf "== the holder's outline (site-t18's), the way round not known "   # utensil.pick.holder_outline_m: its envelope
 $PY tests/test_fork.py --outline 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
-printf "== the holder's outline, the wrist kept off it before the plunge "
-$PY tests/test_fork.py --outline --precheck --stand 0.05,0 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== the holder's outline, the wrist kept off it before the plunge "   # (0.06: the fitted 2F-85 3 mm in at 0.055)
+$PY tests/test_fork.py --outline --precheck --stand 0.06,0 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30, top, blue: site-t18's outline turned by its notch, grip_notch_side -y "
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --blue --outline 2>&1 | tail -1 | tee /dev/stderr | grep -q "turned by the notch.*that way round" || fail=1
 printf "== the same, the holder moved before the put-back "

@@ -81,7 +81,7 @@ One switch each, all off by default; `all-new-off` turns them off again.
 | `home-rise` | `utensil.pick.home_rise_m: 0.05` | `rammp pick-fork`, then `rammp put-fork` | `rammp kit eval pick-fork` (the move home not refused or stopped) |
 | `rim-looks` | `utensil.pick.back_look.frames: 3` (a top holder with `back_look.use`) | `rammp pick-fork`, then `rammp put-fork` | `rammp kit eval put-fork`; `rim_looks.json` (the spread, the time) |
 | `plan-again` | `motion.free_space.validation_replans: 2` | any planned move | the events `replan` |
-| `scoop-precheck` | `acquisition.precheck.arm_links`, `joint_margin_deg: 2.0` | `rammp pick-fork`, then `rammp feed` | the events `precheck` (`clear`: the nearest the arm came to the holder; `refused`: the link, the box, how far along) |
+| `scoop-precheck` | `acquisition.precheck.arm_links`, `holder_padding_m: 0.010`, `joint_margin_deg: 2.0` | `rammp pick-fork`, then `rammp feed` | the events `precheck` (`clear`: the nearest the arm came to the holder; `refused`: the link, the box, how far along) |
 
 `utensil.pick.grip_notch_side` has no preset: which side should face the notch is the site's choice (`--set
 utensil.pick.grip_notch_side=+y`).
