@@ -1,0 +1,11 @@
+title: "the fingers onto the fork block's floor by touch, backed off before they open; the floor kept (force.stand.datum)"
+why: |
+  rammp pick-fork --start-at hover --stop-after hold, then rammp put-fork. The way in aims 20 mm past the floor the
+  finder implies and stops on it (3 N back up); met higher than halfway down the opening is a miss. Backs off 3 mm, then
+  the fingers open. utensil_state.json keeps socket_floor and held_tool_z; the put-back seats the block at the hold's
+  height. With force.stand.use (the seat's guard) as force-stand sets it.
+test: touch
+set:
+  record.enabled: true
+  force.stand.use: true
+  force.stand.datum: true

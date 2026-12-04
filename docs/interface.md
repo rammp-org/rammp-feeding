@@ -60,6 +60,22 @@ None has been tried on a robot yet.
 | `delivery.hold.use` | `false` | While the user takes the bite the arm is held in `motion.impedance.soft_hold`, its spring offset to carry the fork; pushed past `max_displacement_m` (40 mm): position control there, then the retract |
 | `force.stand.use` | `false` | Into the fork's block and onto its seat: force along the way in near the depth = bottomed out or seated; across it, or high = a miss, stopped and reported |
 | `force.plunge.use` | `false` | The plunge stops on force up the fork: `above_food_n` (3 N) above the food, `in_food_n` (10 N) in it; near the planned end that is the floor and the scoop goes on from there |
+| `force.stand.datum` | `false` | The fingers go into the fork's block by touch (`force.touch`): aimed `extra_m` (20 mm) past the floor the finder implies, stopped where the force back up passes `force.stand.along_n` (met higher than halfway down the opening: the block's top, a miss), backed off `back_off_m` (3 mm), then opened. The floor and the hold's height are kept in `utensil_state.json` (`socket_floor`, `held_tool_z`); the put-back seats the block at the hold's height instead of the finder's rim |
+| `force.stand.lift_n` | `null` | A number: the lift off the stand stops when the force on the tool passes it (from a zero taken with the fork held): the block dragging the stand |
+| `force.plunge.persist_floor` | `false` | With `force.plunge.use`: the bowl floor the plunge meets is kept in `scene_state.json` (`bowl_floor_touched`, until the next `locate-scene`), and later plunges go no deeper than it + `utensil.punch_floor_margin_m` |
+| `utensil.pick.rim_z_from_table` | `false` | Both fork finders take the holder's rim height as `workspace.table_height_m` + `utensil.pick.rim_above_table_m` (a ruler), not from the depth or the opening's size; the mask or outline is laid on that height along the camera's rays (where it is across the table, and its turn, as found). Refused without both numbers |
+
+`force.touch` (`rammp_feeding/force.py`) is the primitive these use: a straight move of the tool at `force.touch.mps`
+(10 mm/s) that stops when the force back against the way passes `along_n` (3 N), returning where the force first
+passed (the datum: the reading's arrival, from the joints at that sample) and where the arm came to rest, then backs off
+the way it came. It is refused before moving where the driver's estimate sees a force along the way poorly: its damped
+inverse reporting under `min_gain` (0.7) of it, or a newton along it making under `min_lever_m` (0.10) N.m at the joints
+(near a singularity). A force across the way, or contact before the caller's minimum travel, stops it as a miss. The
+joint-torque step guard stays on during a touch at `torque_limit_nm` (6). `rammp touch-table` (no switch: a command)
+uses it to find the table under the closed fingertips at `force.table.max_m` (60 mm) at most, recording where for
+`rammp kit calc touch-off`. Every number is a placeholder until the robot's noise in motion and overtravel are measured
+(`rammp kit eval touch`). Every move's telemetry now carries its absolute start (`t0`), and a stopped move where the arm
+came to rest (`stop_t`, `stop_q`, `stop_tool`, `tool`, `cmd_tool`), for the evaluators' latency and overtravel.
 
 ## Motion switches
 

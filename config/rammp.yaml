@@ -178,6 +178,14 @@ force:                          # the arm driver's own estimate of the force on 
     bottomed_within_m: 0.008    # the fingers going in: stopped along the way in this close to their depth = on the
                                 # opening's floor (its depth read a little short: floor_clear_m is 4-8 mm); higher =
                                 # on the block's top, a miss
+    datum: false                # the fingers into the opening by touch (force.touch): aimed extra_m past the floor the
+    extra_m: 0.020              # finder implies (its rim - the opening's depth), stopped on it -- met higher than
+    back_off_m: 0.003           # halfway up the opening: the block's top, a miss -- then back off back_off_m before
+                                # the fingers open (not pressing on the floor). The floor kept in utensil_state.json
+                                # (socket_floor) and the hold's height (held_tool_z): the put-back seats the block
+                                # there, not at the finder's rim. Nothing met: in as far as extra_m past, reported
+    lift_n: null                # the lift off the stand stops when the force on the tool passes this (N, from its zero
+                                # with the fork held): the block snug, dragging the stand. null: off
   plunge:                       # the plunge into the bowl: the force back up the fork (along it)
     use: false
     above_food_n: 3.0           # above the food: the rim, or a wrong reading -- stopped, as the torque guard's stop there
@@ -185,6 +193,20 @@ force:                          # the arm driver's own estimate of the force on 
                                 # past this the tines are on the bowl's floor or the piece will not pierce ...
     floor_within_m: 0.010       # ... within this of the plunge's planned end: the floor -- the plunge ends there and the
                                 # scoop goes on from it; higher: stopped (too firm). The bite's 0.1 N is never sensed
+    persist_floor: false        # (with use) the floor met kept in scene_state.json (bowl_floor_touched: the tines' tip
+                                # where the force first rose); this meal's later plunges go no deeper than it +
+                                # utensil.punch_floor_margin_m, in place of bowl.floor_above_table_m over the table
+  touch:                        # force.touch(): a straight move that stops on contact and gives where the force first
+                                # rose (the datum). Every number here is a placeholder until the robot's noise in motion
+    mps: 0.010                  # and overtravel are measured (docs/session-kit.md): the speed (10 mm/s: ~1 mm overtravel
+    along_n: 3.0                # at ~100 ms to stop) and the force back against the way that is contact
+    torque_limit_nm: 6.0        # the joint-torque step guard during a touch (a backstop over the force)
+    min_gain: 0.7               # refused where the driver's estimate reports less than this share of a force along the
+    min_lever_m: 0.10           # way (its damped inverse near a singularity), or a newton along it makes less than this
+                                # N.m at the joints (under their torque noise)
+  table:                        # rammp touch-table: the closed fingertips straight down onto the table where the arm is,
+    max_m: 0.06                 # at most this far, the onset recorded as `rammp state` records (rammp kit calc touch-off
+    back_off_m: 0.005           # reads it), then back off this far
 
 acquisition:
   over_speed_mps: 0.15

@@ -289,8 +289,9 @@ class Held:
 
     def exempt(self, inside: Sequence[str]) -> tuple[list[tuple[float, float, float]], tuple[str, ...]]:
         """Regions exempt from floor and box checks when moving into `inside`: (floor columns [(cx, cy, r)], box name
-        prefixes). Default exempts 'user' -> ('user_',); subclasses override for their own contact zones."""
-        return [], tuple("user_" for k in inside if k == "user")
+        prefixes). Default exempts 'user' -> ('user_',), and 'table' -> the floor nowhere (a touch onto the table: its
+        own guard applies); subclasses override for their own contact zones."""
+        return [(0.0, 0.0, math.inf)] if "table" in inside else [], tuple("user_" for k in inside if k == "user")
 
 
 def joint_cap(dps: float) -> float:
@@ -426,7 +427,7 @@ class Arm:
         traj = self.robot.execute(np.array(pos), list(times), impedance=gains,
                                   path_tolerance_rad=math.radians(path_tolerance_deg),
                                   goal_tolerance_rad=math.radians(float(M.goal_tolerance_deg)))
-        t0, why, last = time.time(), None, 0.0
+        t0, why, last, stop = time.time(), None, 0.0, None
         try:
             while not traj.done():
                 if time.time() - t0 > total + float(M.watch_extra_s):
@@ -463,11 +464,21 @@ class Arm:
         except BaseException:                          # a guard, Ctrl-C, sheppy stopping us: the arm halts first
             if not traj.done():
                 traj.cancel()
+            if why and record.here() is not None:      # (one of our stops: where the arm came to rest, and when --
+                try:                                   # kit eval force's overtravel and latency)
+                    stop = (time.time(), [float(v) for v in fold(np.degrees(self.robot.joint_sample()[1]))])
+                except Exception:  # noqa: BLE001      (never hides what stopped it)
+                    stop = None
             raise
         finally:
+            more = {} if stop is None else dict(
+                stop_t=stop[0], stop_q=np.array(stop[1], float), stop_tool=self.kin.fk(stop[1])[0],
+                tool=np.array([self.kin.fk(q)[0] for q in tel["q"]], float).reshape(-1, 3),
+                cmd_tool=np.array([self.kin.fk(q)[0] for q in path], float).reshape(-1, 3))
             record.save_arrays("arm_" + "".join(c if c.isalnum() else "_" for c in label)[:40],
                                **{k: np.array(v, float) for k, v in tel.items()}, planned_s=total,
-                               cmd_t=np.array(times, float), cmd_q=np.array(path, float))   # (what was sent: tracking)
+                               cmd_t=np.array(times, float), cmd_q=np.array(path, float),   # (what was sent: tracking)
+                               t0=t0, **more)                  # (t0 absolute: the telemetry's t is from it)
             record.event("move", label=label, planned_s=round(total, 2), seconds=round(time.time() - t0, 2),
                          outcome=why or "done")
         log.info("    %-28s done in %.1f s", label, time.time() - t0)

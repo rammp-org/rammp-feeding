@@ -54,6 +54,10 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   above_m: 0.10                 # over the opening: the finger ends this far above the rim, pointing straight down
   insert_m: 0.025               # into the opening: the finger ends this far under the rim
   floor_clear_m: 0.008          # ... and at least this far above the opening's floor as the depth reads it (refused else)
+  rim_z_from_table: false       # the rim's height from the table (workspace.table_height_m, a touch-off) +
+  rim_above_table_m: null       # rim_above_table_m (a ruler: the block's top above the table) for both finders, not
+                                # from the depth or the opening's size: the mask (SAM3) or the outline (blue) laid on
+                                # it along the camera's rays -- where across the table and which way round as before
   insert_mps: 0.01              # into the opening and out of it (the fork going back into its stand: the same)
   seat_tol_m: 0.02              # going back down, the guard's stop this close above the seat's depth: seated (the holder
                                 # takes the fork's weight); higher: on something else, stopped

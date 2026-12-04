@@ -17,6 +17,10 @@ set:
   delivery.swing_to_joints.use: false
   utensil.pick.finder: sam3                 # feeding #7
   utensil.pick.back_look.use: false
+  force.stand.datum: false                  # feeding #17 (touch)
+  force.stand.lift_n: null
+  force.plunge.persist_floor: false
+  utensil.pick.rim_z_from_table: false
   force.smooth_samples: 1                   # the session kit's own contingency switches
   motion.free_space.retime.dps: null
   motion.free_space.retime.accel_dps2: null
@@ -25,3 +29,7 @@ set:
   drinking.delivery.guard_back_off: false
   drinking.delivery.sensitive_contact: false
   drinking.delivery.hold.use: false
+  drinking.lift_check.use: false            # drinking #10
+  drinking.handle.z_from_table: false       # drinking #11 (touch)
+  drinking.touch_bar.use: false
+  drinking.set_down.touch: false

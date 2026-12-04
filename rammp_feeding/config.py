@@ -245,6 +245,17 @@ def state_dir() -> Path:
     return p
 
 
+def persist(name: str, **values) -> dict:
+    """values merged into one of the state files (state_dir/name: scene_state.json, utensil_state.json), the rest of
+    it kept, written whole as its own writers write it: what it holds now. A missing file is started; an unreadable one
+    is refused (Unreadable), never overwritten. (A contact's datum, for a later step or action to read.)"""
+    p = state_dir() / name
+    s = read_json(p) if p.exists() else {}
+    s.update(values)
+    p.write_text(json.dumps(s, indent=1))
+    return s
+
+
 def runs_dir() -> Path:
     p = Path(os.path.expanduser(str(cfg.deployment.runs_dir)))
     p.mkdir(parents=True, exist_ok=True)

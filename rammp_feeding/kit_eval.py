@@ -3,8 +3,8 @@
     rammp kit eval [TEST] [--run DIR|NAME] [--with KEY=VALUE ...] [--expect trip|clear|refuse] [--gauge N] [--compare]
                    [--rest] [--answer KEY=VALUE ...]
 
-TEST (default: from the run's command): find-fork, pick-fork, put-fork, force, hold, retime, swing, bite, overlook,
-drink, poses, general. Every test also prints the general part: each move's planned and actual seconds and outcome,
+TEST (default: from the run's command): find-fork, pick-fork, put-fork, force, touch, hold, retime, swing, bite,
+overlook, drink, poses, general. Every test also prints the general part: each move's planned and actual seconds and outcome,
 the least joint margin on any move, refusals, re-timing fallbacks. A number only a person can read (a force gauge, did
 the piece stay on) is asked for, or given with --gauge / --with. Exit 0 PASS, 1 FAIL, 2 no run. The verdict and the
 numbers given are kept in the run folder as kit_eval.json.
@@ -45,9 +45,11 @@ WHAT = {"find-fork": ("find-fork", "pick-fork"), "pick-fork": ("pick-fork",), "p
                                                                   "put-fork", "detect", "test", "test_fork"),
         "swing": ("deliver", "feed", "meal", "test"), "bite": ("feed", "meal", "deliver", "test"),
         "overlook": ("detect", "perceive", "feed", "meal"), "drink": DRINK_RUNS,
-        "poses": ("home", "state", "capture", "detect", "find-fork", "deliver"), "general": ()}
+        "poses": ("home", "state", "capture", "detect", "find-fork", "deliver"), "general": (),
+        "touch": ("touch-table", "pick-fork", "put-fork", "acquire", "feed", "meal", *DRINK_RUNS, "test", "test_fork")}
 AUTO = {"find-fork": "find-fork", "pick-fork": "pick-fork", "put-fork": "put-fork", "deliver": "bite", "feed": "bite",
         "meal": "bite", "detect": "overlook", "perceive": "overlook", "test": "bite", "test_fork": "pick-fork",
+        "touch-table": "touch",
         **{r: "drink" for r in DRINK_RUNS}}
 
 
@@ -216,6 +218,7 @@ def general(run: Run, c: dict, o=None) -> list[Check]:
     stops = run.kind("force_stop")
     guarded = bool(stops) and getattr(o, "expect", None) == "trip"
     stopped_labels = {s.get("label") for s in stops} if guarded else set()
+    touched = {e.get("label") for e in run.kind("touch") if e.get("met") == "along"}   # (force.touch: met on purpose)
     refuses = getattr(o, "expect", None) == "refuse"      # (find-fork --expect refuse: the command's refusal is the pass)
     done = run.kind("done")
     if done:
@@ -253,7 +256,10 @@ def general(run: Run, c: dict, o=None) -> list[Check]:
         rows.append("%-30s plan %6.2f s  ran %6.2f s  %s%s" % (m["label"][:30], m.get("planned_s", 0),
                                                                 m.get("seconds", 0), m.get("outcome", ""),
                                                                 "  margin %.1f" % mm if mm is not None else ""))
-        if m.get("outcome") != "done" and m["label"] in stopped_labels:
+        if m.get("outcome") != "done" and m["label"] in touched:
+            out.append(Check("move " + m["label"], True, "met by touch (its datum): " + str(m.get("outcome"))[:120],
+                             "a touch stops on contact"))
+        elif m.get("outcome") != "done" and m["label"] in stopped_labels:
             out.append(Check("move " + m["label"], True, "stopped by its guard: " + str(m.get("outcome"))[:140],
                              "stop expected (--expect trip)"))
         elif m.get("outcome") != "done":
@@ -474,6 +480,80 @@ def rest_noise(label: str, F, t, f: dict, o) -> Check:
         float(sd.max()), *sd, span), crit)
 
 
+def stopped_at(run: Run, label: str, onset: float) -> dict | None:
+    """The move a guard stopped (its arm telemetry: t0, t, tool, stop_t, stop_tool -- recorded since the touch
+    primitive), the one under the same label running at the onset (absolute s)."""
+    for p in run.files("*_arm_%s.npz" % label):
+        a = telemetry(p)
+        if a is not None and {"t0", "stop_t", "stop_tool", "tool"} <= set(a) and len(a["t"]) \
+                and float(a["t0"]) <= onset <= float(a["stop_t"]):
+            return a
+    return None
+
+
+def stop_checks(run: Run, label: str, t: dict, f: dict) -> list[Check]:
+    """A guard's stop: from the onset (the first reading over its limit, its arrival) to the arm at rest -- the
+    latency (the observer's own ~25 ms lag before the reading not in it), and how far the tool went on along the way
+    (overtravel; judged at a touch's speed only, under force.touch_speed_max_mps: it scales with the speed)."""
+    onset = float(t.get("onset_t", np.nan))
+    if not np.isfinite(onset):
+        return []
+    a = stopped_at(run, label, onset)
+    if a is None:
+        return [Check("stop " + label, None, "no arm telemetry with its stop (record from before the touch primitive?)")]
+    ts, tool = np.asarray(a["t"], float) + float(a["t0"]), np.asarray(a["tool"], float)
+    at = np.array([np.interp(onset, ts, tool[:, k]) for k in range(3)])
+    ax = np.asarray(t.get("axis", np.zeros(3)), float)
+    way = ax if np.linalg.norm(ax) > 0 else (tool[-1] - tool[0]) / max(1e-9, float(np.linalg.norm(tool[-1] - tool[0])))
+    over = float((np.asarray(a["stop_tool"], float) - at) @ way)
+    lat = float(a["stop_t"]) - onset
+    ct, cp = np.asarray(a["cmd_t"], float), np.asarray(a.get("cmd_tool", tool), float)   # (the speed sent there)
+    k = int(np.clip(np.searchsorted(ct, onset - float(a["t0"])), 1, len(ct) - 1))
+    v = float(np.linalg.norm(cp[k] - cp[k - 1]) / max(1e-6, ct[k] - ct[k - 1])) if len(cp) == len(ct) else math.nan
+    slow = v <= float(f["touch_speed_max_mps"])
+    return [Check("latency " + label, lat <= float(f["latency_max_s"]), "%.0f ms from the onset to the arm at rest"
+                  % (1000 * lat), "<= %.0f ms (force.latency_max_s)" % (1000 * float(f["latency_max_s"]))),
+            Check("overtravel " + label, (over <= float(f["overtravel_max_mm"]) / 1000) if slow else None,
+                  "%.1f mm on along the way after the onset, at %.0f mm/s" % (1000 * over, 1000 * v),
+                  ("<= %.1f mm (force.overtravel_max_mm)" % float(f["overtravel_max_mm"])) if slow else
+                  "not judged over %.0f mm/s (force.touch_speed_max_mps)" % (1000 * float(f["touch_speed_max_mps"])))]
+
+
+def ev_touch(run: Run, c: dict, o) -> list[Check]:
+    """force.touch's moves in this run (rammp touch-table, the fork's floor, the cup's bar and set-down): each met where
+    (the datum: the tip where the force first rose), how far on it went and how soon the arm was at rest (stop_checks);
+    for rammp touch-table, the datum's spread over the latest runs of it (up to 5, this one the last) at most
+    force.touch_repeat_mm -- judged from 3."""
+    f, out = c["force"], []
+    ev = run.kind("touch")
+    if not ev:
+        return [Check("touch", False, "no touch in this run (record off, or no touch switch on)")]
+    traces = dict(force_traces(run))
+    for e in ev:
+        key = "".join(ch if ch.isalnum() else "_" for ch in e["label"])[:40]
+        if e.get("met") is None:
+            out.append(Check("touch " + e["label"], False, "nothing met in %.0f mm" % (1000 * e["travelled_m"]),
+                             "met"))
+            continue
+        out.append(Check("touch " + e["label"], e["met"] == "along", "met %s at tip z %.4f, %.1f mm along; %.1f mm on, "
+                         "%.0f ms to rest" % (e["met"], e["tip_at"][2], 1000 * e["travelled_m"],
+                                              1000 * e["overtravel_m"], 1000 * e["latency_s"]), "along the way"))
+        if key in traces:
+            out += stop_checks(run, key, traces[key], f)
+    if run.what.endswith("touch-table"):
+        zs = []
+        for p in [q for q in all_runs(run.dir.parent) if q.name.endswith("_touch-table") and q.name <= run.dir.name][-5:]:
+            got = [e for e in Run.load(p).kind("touch") if e.get("met") == "along"]
+            if got:
+                zs.append(float(got[-1]["tip_at"][2]))
+        spread = 1000 * (max(zs) - min(zs)) if zs else 0.0
+        out.append(Check("repeatability", spread <= float(f["touch_repeat_mm"]) if len(zs) >= 3 else None,
+                         "%d touches, the datum's z spread %.2f mm (std %.2f)" % (len(zs), spread,
+                                                                                 1000 * float(np.std(zs or [0]))),
+                         "<= %.1f mm over 3-5 touches (force.touch_repeat_mm)" % float(f["touch_repeat_mm"])))
+    return out
+
+
 def ev_force(run: Run, c: dict, o) -> list[Check]:
     f, out = c["force"], []
     stops = run.kind("force_stop")
@@ -513,6 +593,7 @@ def ev_force(run: Run, c: dict, o) -> list[Check]:
         if len(tr) > 10:
             drift = float(np.linalg.norm(F[-5:].mean(0) - F[:5].mean(0)))
             out.append(Check("drift " + label, None, "%.2f N from start to end of the move" % drift))
+        out += stop_checks(run, label, t, f)
     if o.expect == "trip":
         g = number("the force gauge's reading at the stop (N)", o.gauge, o.ask)
         if g is not None:
@@ -696,6 +777,13 @@ def cup_landing(run: Run, c: dict) -> Check:
     mm = None
     text = "\n".join(run.log + [str(e.get("reason", "")) for e in run.kind("stopped")] +
                      [str(m.get("outcome", "")) for m in lowered])
+    if run.cfg("drinking.set_down.touch"):              # (by touch: against where the cup's measured hang puts it)
+        got = re.findall(r"the cup landed (-?\d+) mm from where its hang puts it", text)
+        crit = "within %.0f mm of where its hang puts it" % lim
+        if not got:
+            return Check(name, False if run.kind("stopped") else None, "no landing in the log (%s)" % (
+                str(lowered[-1].get("outcome"))[:80]), crit)
+        return Check(name, abs(float(got[-1])) <= lim, "%s mm from where its hang puts it" % got[-1], crit)
     for pat in (r"the cup landed (\d+) mm above where it stood", r"(\d+) mm above where it stood"):
         got = re.findall(pat, text)
         if got:
@@ -740,8 +828,47 @@ def handle_checks(run: Run, c: dict, h: dict) -> list[Check]:
     return out
 
 
-def ev_drink(run: Run, c: dict, o) -> list[Check]:
+def handle_finds(dirs) -> list[dict]:
+    """Every handle the cup's finder saved (handle.json: drinking's find, in a pick or a find-handle), in time order,
+    across the run folders dirs: {run, p, yaw_deg (the way its face looks, round from x)}."""
     out = []
+    for d in dirs:
+        for f in sorted(Path(d).rglob("handle.json")):
+            try:
+                h = json.loads(f.read_text()).get("handle")
+            except (OSError, ValueError):
+                continue
+            if h:
+                R = np.asarray(h["R"], float)
+                out.append(dict(run=Path(d).name, file=str(f), p=np.asarray(h["p"], float),
+                                yaw_deg=math.degrees(math.atan2(R[1, 2], R[0, 2]))))
+    return out
+
+
+def walk(a: dict, b: dict) -> tuple[np.ndarray, float]:
+    """How far the cup walked from find a to find b: (its handle's move on the table, m [x, y]; its turn, deg)."""
+    return (b["p"] - a["p"])[:2], (b["yaw_deg"] - a["yaw_deg"] + 180.0) % 360.0 - 180.0
+
+
+def walk_checks(run: Run) -> list[Check]:
+    """The cup's walk per cycle (feeding #17's twin: 15-30 mm and 14-16 deg, the same way each time), wherever two
+    finds follow each other: this run's, or this run's first after the previous drinking run's last."""
+    mine = handle_finds([run.dir])
+    if not mine:
+        return []
+    before = [d for d in all_runs(run.dir.parent) if d.name < run.dir.name and d.name[16:].startswith("drink_")]
+    prev = handle_finds(before[-1:]) if len(mine) < 2 else []
+    seq = prev[-1:] + mine
+    out = []
+    for a, b in zip(seq, seq[1:]):
+        dxy, dyaw = walk(a, b)
+        out.append(Check("cup walk", None, "%s -> %s: the handle %.0f mm (%+.0f, %+.0f), turned %+.1f deg" % (
+            a["run"][9:15], b["run"][9:15], 1000 * np.linalg.norm(dxy), *(1000 * dxy), dyaw)))
+    return out
+
+
+def ev_drink(run: Run, c: dict, o) -> list[Check]:
+    out = walk_checks(run)
     h = run.json("handle.json")
     if h is not None:
         out.append(Check("handle found", h.get("handle") is not None, str(h.get("why") or "found")))
@@ -772,6 +899,7 @@ def ev_poses(run: Run, c: dict, o) -> list[Check]:
 
 
 EVALS = {"find-fork": ev_find_fork, "pick-fork": ev_pick_fork, "put-fork": ev_put_fork, "force": ev_force,
+         "touch": ev_touch,
          "hold": ev_hold, "retime": ev_retime, "swing": ev_swing, "bite": ev_bite, "overlook": ev_overlook,
          "drink": ev_drink, "poses": ev_poses, "general": lambda run, c, o: []}
 

@@ -1,0 +1,12 @@
+title: "the cup set down until the table takes it, slow round where its hang puts it, then the fingers down off the bar"
+why: |
+  rammp-drink put-down (needs no other switch). Fast to 30 mm above a 35 mm window round where the cup should land
+  (where it stood + the hang drink-touch-bar measured; 0 without it), then 10 mm/s by touch to 35 mm under it; the
+  table taking half its weight (as the lift check felt it, else drinking.mug.weight_n, else along_n) is the landing,
+  logged "the cup landed N mm from where its hang puts it". The fingers then go down to 6 mm under where they held the
+  bar, however low the cup hung, and close. The session's handle is where the cup now stands. Needs drinking's image
+  with this kit's feeding pin. Afterwards rammp-drink find-handle: rammp kit eval drink shows the cup's walk.
+test: drink
+set:
+  record.enabled: true
+  drinking.set_down.touch: true

@@ -1,0 +1,11 @@
+title: "the fork holder's rim height from the table + a ruler, for both finders (utensil.pick.rim_z_from_table)"
+why: |
+  0.116 is the session sheet's rim (z 0.296, the find-fork criterion) less its table (0.18): measure the block's top
+  above the table with a ruler and give it with --set utensil.pick.rim_above_table_m=... if it differs. The table's own
+  height is workspace.table_height_m: take it by touch first (touch-table, kit calc touch-off). rammp find-fork, then
+  rammp kit eval find-fork: the rim within 10 mm of 0.296.
+test: find-fork
+set:
+  record.enabled: true
+  utensil.pick.rim_z_from_table: true
+  utensil.pick.rim_above_table_m: 0.116

@@ -300,6 +300,20 @@ def _blue_frame(robot, arm: Arm, out: Path | None, prefix: str = ""):
     return rgb, Dc, K, (o, Rc), q
 
 
+def rim_from_table() -> float | None:
+    """utensil.pick.rim_z_from_table: the holder's rim at the table's height (workspace.table_height_m: a touch-off)
+    + rim_above_table_m (a ruler, the CAD), for the finders to lay what they see on (the camera's rays keep where across
+    the table it is, and which way it turns); None when off."""
+    p = P()
+    if not bool(p.get("rim_z_from_table", False)):
+        return None
+    th, up = cfg.workspace.get("table_height_m", None), p.get("rim_above_table_m", None)
+    if th is None or up is None:
+        raise MoveError("utensil.pick.rim_z_from_table needs workspace.table_height_m (rammp kit calc touch-off) and "
+                        "utensil.pick.rim_above_table_m (a ruler: the block's top above the table)")
+    return float(th) + float(up)
+
+
 def blue_settings(**more) -> dict:
     """utensil.pick.blue's finder settings (rammp_feeding/blue_rim.py DEFAULTS where not set), and more."""
     from rammp_feeding.blue_rim import DEFAULTS
@@ -325,7 +339,12 @@ def find_blue(robot, arm: Arm, out: Path | None = None) -> Hole:
     off = b.get("look_offset_m", None)
     known = p.get("opening_m", None)
     long = _level(Rc @ f.long_axis)
-    h = Hole(o + Rc @ f.centre + np.asarray(p.look_offset_m if off is None else off, float),
+    c = o + Rc @ f.centre
+    rz = rim_from_table()
+    if rz is not None:                                 # (the rim's height from the table: along the camera's ray to it)
+        log.info("  the rim's height from the table: %.3f (the finder's %.3f)", rz, c[2])
+        c = o + (c - o) * (rz - o[2]) / (c[2] - o[2])
+    h = Hole(c + np.asarray(p.look_offset_m if off is None else off, float),
              _turn(long, float(p.get("look_turn_deg", 0.0))), (blue_rim.MOUTH_TOP[1], blue_rim.MOUTH_TOP[0]),
              float(known[2]) if known is not None else blue_rim.SOCKET_DEPTH)
     side = _level(Rc @ f.y_axis) if f.direction_known else None
@@ -371,6 +390,10 @@ def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
         if known is not None:                           # in the image (a stereo camera too near the block misreads it)
             o = scene.camera_pose(arm, q)[0]
             h = opening(d.mask, float(o[2] - (o[2] - h.centre[2]) * float(known[1]) / h.size_m[1]), arm.cam, arm, q)
+        rz = rim_from_table()
+        if rz is not None:                              # (the rim's height from the table: the mask laid on it)
+            log.info("  the rim's height from the table: %.3f (the finder's %.3f)", rz, h.centre[2])
+            h = opening(d.mask, rz, arm.cam, arm, q)
         h.centre = h.centre + np.asarray(p.look_offset_m, float)
         h.long_axis = _turn(h.long_axis, float(p.get("look_turn_deg", 0.0)))
         inside = W[_in(d.mask, uv), 2]
@@ -915,11 +938,49 @@ def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) ->
 
 
 def in_step(r: Run) -> None:
-    """Straight down into the opening, insert_m under its rim (written first: a stop from here comes back out)."""
+    """Straight down into the opening, insert_m under its rim (written first: a stop from here comes back out). With
+    force.stand.datum: by touch onto the opening's floor instead (_onto_floor)."""
     r.save(in_holder=True)
-    _into(r.arm, tool_at(r.h, r.R, -float(P().insert_m)), r.R, "into the opening",
-          "the fingers met the block: off its opening? check the stand and the opening's centre (find-fork)",
+    miss = "the fingers met the block: off its opening? check the stand and the opening's centre (find-fork)"
+    if bool(cfg.force.stand.get("datum", False)):
+        _onto_floor(r, miss)
+        return
+    _into(r.arm, tool_at(r.h, r.R, -float(P().insert_m)), r.R, "into the opening", miss,
           float(cfg.force.stand.bottomed_within_m), "the fingers bottomed out")
+
+
+def _onto_floor(r: Run, miss: str) -> None:
+    """force.stand.datum: straight down at insert_mps by touch (force.touch) to extra_m past the floor the finder
+    implies (its rim less the opening's depth), stopped where the force back up passes force.stand.along_n -- the
+    floor, unless met higher than halfway down the opening (the block's top: a miss) -- then back off back_off_m, so
+    the fingers open clear of it. The floor (the fingertips where the force rose) and the hold's height kept in
+    utensil_state.json: socket_floor, held_tool_z (the put-back seats the block there). Nothing met: in extra_m past,
+    reported, nothing kept."""
+    S, p = cfg.force.stand, P()
+    z0 = float(r.arm.tool()[0][2])
+    floor = float(tool_at(r.h, r.R, -float(r.h.depth_m))[2])
+    half = z0 - float(tool_at(r.h, r.R, -0.5 * float(r.h.depth_m))[2])
+    try:
+        t = force.touch(r.arm, DOWN, z0 - floor + float(S.extra_m), "into the opening", mps=float(p.insert_mps),
+                        along_n=float(S.along_n), across_n=float(S.across_n), min_travel_m=half,
+                        back_off_m=float(S.back_off_m), inside=("stand",), impedance=p.get("impedance", None),
+                        torque_limit=float(cfg.guards.torque_step_nm.fork))
+    except MoveError as e:
+        raise MoveError("%s -- %s; nothing pushed" % (e, miss)) from e
+    if t is None:
+        log.warning("    the fingers met no floor %.0f mm past where the finder puts it (its rim reads high?): in that "
+                    "far, nothing kept", 1000 * float(S.extra_m))
+        return
+    finder = float(r.h.centre[2] - r.h.depth_m)
+    log.info("    the opening's floor at z %.4f, %+.1f mm from the finder's (its rim %.4f less %.0f mm); backed off "
+             "%.0f mm", t.tip_at[2], 1000 * (t.tip_at[2] - finder), r.h.centre[2], 1000 * r.h.depth_m,
+             1000 * float(S.back_off_m))
+    from rammp_feeding.config import persist
+    persist("utensil_state.json", socket_floor=dict(z=round(float(t.tip_at[2]), 5), xy=[round(float(v), 5) for v in
+                                                    t.tip_at[:2]], finder_z=round(finder, 5),
+                                                    overtravel_m=round(t.overtravel_m, 5), t=time.time()),
+            held_tool_z=round(float(r.arm.tool()[0][2]), 5))
+    record.event("socket_floor", z=float(t.tip_at[2]), finder_z=finder)
 
 
 def hold_step(r: Run) -> None:
@@ -942,8 +1003,19 @@ def lift_step(r: Run) -> None:
     """Straight up lift_m from where the fingers held it: the block off its seat."""
     p = P()
     r.arm.hold(_fork(r.arm, r.h.centre))
-    _straight(r.arm, tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m)), r.R, float(p.lift_mps), "lift the fork",
-              "the block snug in the stand, or the lift dragging the stand: check it")
+    lim = cfg.force.stand.get("lift_n", None)
+    g = None if lim is None else force.ForceGuard(r.arm.robot, "lift the fork", limit_n=float(lim)).start()
+    try:
+        _straight(r.arm, tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m)), r.R, float(p.lift_mps),
+                  "lift the fork", "the block snug in the stand, or the lift dragging the stand: check it", guard=g)
+    except MoveError as e:
+        if g is None or g.hit is None:
+            raise
+        raise MoveError("%s -- the block snug in the stand, dragging it? Stopped, the fingers still in the block: check "
+                        "the stand" % e) from e
+    finally:
+        if g is not None:
+            g.save()
     save_state(dict(state(), holding=True, in_holder=False, lifted_joints=[float(v) for v in r.arm.q()]))
 
 
@@ -1084,6 +1156,10 @@ def lower_step(r: Run) -> None:
     p = P()
     r.save(in_holder=True)
     seat = tool_at(r.h, r.R, -float(p.insert_m))
+    held = state().get("held_tool_z")
+    if bool(cfg.force.stand.get("datum", False)) and held is not None:   # (where the hold was: the block on its seat)
+        log.info("    the seat where the pick held the block: z %.4f (the finder's %.4f)", float(held), seat[2])
+        seat[2] = float(held)
     try:
         _into(r.arm, seat, r.R, "into the stand", "the block met the stand: off its place? check the stand",
               float(p.seat_tol_m), "seated")

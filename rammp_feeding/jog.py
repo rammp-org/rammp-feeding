@@ -8,6 +8,8 @@ where its own guard applies instead) and runs under the contact guard.
     rammp turn DEG          turned DEG about the vertical through the tip (counter-clockwise seen from above)
     rammp point-down        turned about the tip until the tool points straight down (its turn about the vertical kept)
     rammp joint J DEG       joint J (1..7) alone by DEG
+    rammp touch-table       straight down onto the table by touch (rammp_feeding/force.py touch, force.table): the onset
+                            recorded as an `at` event named touch (rammp kit calc touch-off reads it), then back off
 
 What the gripper holds is the utensil's state's (rammp_feeding/fork.py): the fork, or, where the fork is picked from a
 stand and is on it, the empty gripper (its closed fingers' ends the tip). A move longer than jog.max_m or turning more
@@ -26,7 +28,7 @@ from rammp_feeding.config import cfg
 from rammp_feeding.geometry import joint_delta, rodrigues, rot, rot_log
 
 log = logging.getLogger("rammp")
-ARGS = {"move": 3, "up": 1, "down": 1, "turn": 1, "point-down": 0, "joint": 2}   # each command's numbers
+ARGS = {"move": 3, "up": 1, "down": 1, "turn": 1, "point-down": 0, "joint": 2, "touch-table": 0}   # their numbers
 
 
 def J():
@@ -107,6 +109,24 @@ def joint(arm: Arm, j: int, deg: float, into=()) -> None:
     arm.goto(goal, label, dps=float(J().dps))
 
 
+def touch_table(arm: Arm) -> None:
+    """Straight down from here onto the table by touch (force.touch, at most force.table.max_m), the floor's check off
+    for it ('table'): where the force first rose recorded as `rammp state` records where the arm is (an `at` event,
+    name touch), for rammp kit calc touch-off; then back off force.table.back_off_m. Nothing met: MoveError."""
+    from rammp_feeding import force, record
+    T = cfg.force.table
+    t = force.touch(arm, [0.0, 0.0, -1.0], float(T.max_m), "onto the table", across_n=float(cfg.force.touch.along_n),
+                    back_off_m=float(T.back_off_m), inside=("table",))
+    if t is None:
+        raise MoveError("onto the table: nothing met in %.0f mm (force.table.max_m) -- the table further down? `rammp "
+                        "down` nearer it, then again" % (1000 * float(T.max_m)))
+    Tt, R = arm.tool(t.q_onset)
+    record.event("at", name="touch", joints=t.q_onset, tool=Tt, rot=R, tool_from_flange=arm.kin.tool_from_flange_m)
+    th = cfg.workspace.get("table_height_m", None)
+    log.info("  touched: %s, its tip at z %.4f%s", arm.held_name, t.tip_at[2],
+             "" if th is None else " (workspace.table_height_m %.4f: %+.1f mm)" % (float(th), 1000 * (t.tip_at[2] - th)))
+
+
 def run(arm: Arm, command: str, args: list[float], into=()) -> None:
     if command == "move":
         move(arm, args, into)
@@ -118,3 +138,5 @@ def run(arm: Arm, command: str, args: list[float], into=()) -> None:
         point_down(arm, into)
     elif command == "joint":
         joint(arm, int(args[0]), args[1], into)
+    elif command == "touch-table":
+        touch_table(arm)

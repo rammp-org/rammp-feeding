@@ -1,0 +1,9 @@
+title: "the cup handle's height from the table + drinking.mug.handle_centre_above_bottom_m (drinking.handle.z_from_table)"
+why: |
+  The found handle moved up or down its own face to that height; across and its turn as found. Needs the table's height
+  (drinking.table.height_m, else workspace.table_height_m: touch-table) and a ruler for the handle's window centre.
+  rammp-drink find-handle, then rammp kit eval drink: the centre within 20 mm of it (now by construction: 0).
+test: drink
+set:
+  record.enabled: true
+  drinking.handle.z_from_table: true

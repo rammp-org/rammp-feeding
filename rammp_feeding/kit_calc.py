@@ -4,12 +4,15 @@ the kit layer, revertible) only when confirmed.
     rammp kit calc look-offset --seen DX DY [--turn DEG]    the fingertips seen DX, DY mm (base frame) off the opening's
                                centre at the hover (a ruler) -> utensil.pick.look_offset_m (or blue.look_offset_m)
                                --moved DX DY instead: what `rammp move` took to centre them (mm)
-    rammp kit calc touch-off [--runs A B C ...]   the closed fingertips jogged onto the table, `rammp state` at each:
+    rammp kit calc touch-off [--runs A B C ...]   the closed fingertips jogged onto the table, `rammp state` at each
+                               (or `rammp touch-table`, which finds the table by force and records where):
                                at the stand mark, at x 750 mm, and once with the gripper tilted (the latest `state`
                                runs by default) -> the table's height, the mount's tilt, and which tool frame the arm is
                                (0.134 m with the sensor puck, 0.120 without)
     rammp kit calc force-threshold --key KEY [--gauge N] [--margin F]   the guard's moves without contact (their force
                                traces) and the force that must stop it (a gauge) -> KEY
+    rammp kit calc cup-walk [--runs A B]   the cup's handle found before a pick and after its put-down -> the
+                               put-down's correction against the walk (drinking.set_down.yaw_back_deg, offset_m)
     rammp kit calc carry-caps [--slip slid|fell|none]   food seen sliding or falling on the re-timed carrying moves ->
                                lower motion.free_space.retime.carrying_dps / carrying_accel_dps2
     rammp kit replay [--run DIR] [--set KEY=YAML ...] [--rim]   the blue finder run again on a run's saved frame (its
@@ -76,7 +79,7 @@ def _touch(run: Run, urdf: Path | None) -> dict | None:
     at = [e for e in run.kind("at")]
     if not at:
         return None
-    e = at[-1]
+    e = ([a for a in at if a.get("name") == "touch"] or at)[-1]   # (rammp touch-table: where the force rose, not after)
     q = [float(v) for v in e["joints"]]
     L0 = e.get("tool_from_flange")
     if e.get("rot") is not None and L0 is not None:
@@ -125,7 +128,7 @@ def fit_touches(touches: list[dict], beyond_tool_m: float) -> dict:
 
 def touch_off(a) -> int:
     runs = [Run.load(Path(r) if Path(r).is_dir() else runs_dir() / r) for r in a.runs] if a.runs else \
-        [Run.load(p) for p in all_runs() if p.name.endswith("_state")][-a.n:]
+        [Run.load(p) for p in all_runs() if p.name.endswith(("_state", "_touch-table"))][-a.n:]
     touches = [t for t in (_touch(r, a.urdf) for r in runs) if t]
     if len(touches) < 2:
         print("  need at least 2 touches: jog the closed fingertips onto the table and run `rammp state` at each "
@@ -175,7 +178,8 @@ def touch_off(a) -> int:
 GUARDS = {"delivery.approach_n": "approach", "delivery.back_off_n": "back", "delivery.bite_ee_n": "bite",
           "force.stand.along_n": "", "force.stand.across_n": "", "force.plunge.above_food_n": "plunge",
           "force.plunge.in_food_n": "plunge", "drinking.set_down.along_n": "down",
-          "drinking.set_down.across_n": "down"}
+          "drinking.set_down.across_n": "down", "force.stand.lift_n": "lift", "force.touch.along_n": "",
+          "drinking.touch_bar.along_n": "handle"}
 
 
 def force_threshold(a) -> int:
@@ -220,6 +224,34 @@ def force_threshold(a) -> int:
                   (100 * a.margin))
             T = (noise + g) / 2.0
     return propose({a.key: round(T, 2)}, "force-threshold", a.yes)
+
+
+# ------------------------------------------------------------------ cup-walk
+def cup_walk(a) -> int:
+    """The cup found before a pick and again after its put-down (rammp-drink find-handle, the cup untouched in
+    between): how far the cycle walked it -> drinking.set_down.yaw_back_deg and offset_m moved against it (added to
+    what they are: the correction is applied to the set-down's target, so a second cycle measures what is left)."""
+    from rammp_feeding.kit_eval import handle_finds, walk
+    dirs = [runs_dir() / r if not Path(r).is_dir() else Path(r) for r in a.runs] if a.runs else \
+        [p for p in all_runs() if p.name[16:].startswith("drink_")][-a.n:]
+    finds = handle_finds(dirs)
+    if len(finds) < 2:
+        print("  need two finds of the handle: one before the pick (rammp-drink pick, or find-handle), one after the "
+              "put-down (rammp-drink find-handle), the record on")
+        return 1
+    b0, b1 = finds[-2], finds[-1]
+    dxy, dyaw = walk(b0, b1)
+    S = (C.cfg.get("drinking.set_down", None) or {})
+    yaw0 = float(S.get("yaw_back_deg", 0.0) or 0.0)
+    off0 = np.asarray(S.get("offset_m", None) or [0.0, 0.0], float)
+    print("  the handle before (%s) and after (%s): moved %.0f mm (%+.1f, %+.1f), turned %+.1f deg" % (
+        b0["run"], b1["run"], 1000 * np.linalg.norm(dxy), *(1000 * dxy), dyaw))
+    if np.linalg.norm(dxy) > a.max_m or abs(dyaw) > a.max_deg:
+        print("  !! more than %.0f mm or %.0f deg: not a cycle's walk (the cup moved by hand, or another cup?) -- "
+              "not proposed" % (1000 * a.max_m, a.max_deg))
+        return 1
+    return propose({"drinking.set_down.yaw_back_deg": round(yaw0 - dyaw, 1),
+                    "drinking.set_down.offset_m": [round(float(v), 4) for v in off0 - dxy]}, "cup-walk", a.yes)
 
 
 # ------------------------------------------------------------------ carry-caps
@@ -324,11 +356,16 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("carry-caps")
     c.add_argument("--slip", default=None)
     c.add_argument("--n", type=int, default=10)
-    for p in (s, t, f, c):
+    w = sub.add_parser("cup-walk")
+    w.add_argument("--runs", nargs="*", default=None, help="the run folders with the two finds (default: the latest)")
+    w.add_argument("--n", type=int, default=6, help="the latest N drinking runs searched")
+    w.add_argument("--max-m", type=float, default=0.06, help="a walk further than this is refused (m)")
+    w.add_argument("--max-deg", type=float, default=30.0, help="a turn more than this is refused (deg)")
+    for p in (s, t, f, c, w):
         p.add_argument("--yes", "-y", action="store_true")
     a = ap.parse_args(argv)
     return {"look-offset": look_offset, "touch-off": touch_off, "force-threshold": force_threshold,
-            "carry-caps": carry_caps}[a.calc](a)
+            "carry-caps": carry_caps, "cup-walk": cup_walk}[a.calc](a)
 
 
 if __name__ == "__main__":
