@@ -480,5 +480,7 @@ node:                           # the node's feed action (rammp_feeding/engine.p
   open_mouth_min_s: 10.0        # that wait in the meal's first feed, less the time it took to find the bowl, at least
   bite_timeout_s: 25.0          # no bite felt by then: back to the bowl, the food still on the fork
   bite_settle_s: 5.0            # after the bite: at most this long for the force to settle
+  feed_wait_poll_s: 60.0        # start_meal's Feed/Finish wait: re-asked (and a fresh progress heartbeat sent) this
+                                # often while idle between bites, well under the orchestrator's 120 s silence timeout
   reply_retry: true             # the action server's goal and result responses sent again until the client's reply
   reply_retry_s: 10.0           # reader is matched, for up to this long (rammp_feeding/reply_retry.py); false: once, as rclpy

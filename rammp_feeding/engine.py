@@ -1,20 +1,27 @@
 """rammp_feeding as a RAMMP capability engine (rammp-kitchen-capability-engines' CapabilityEngine): registered with the
 orchestrator, it runs an action only when the orchestrator starts one -- nothing moves otherwise.
 
-  start_meal   the scene camera finds the bowl; the arm goes to look at it and centres over it (food_detect_start)
-  feed         one bite: SAM3 finds the pieces, the fork plunges and scoops one, swings to the user, waits for an open
-               mouth, stops 80 mm short, feels the bite, and goes back over the bowl. The meal's first feed finds the
-               bowl first when start_meal has not; every later bite uses that reading. A piece still on the fork (the
-               user did not take it) is presented again by the next feed, not scooped anew; an empty bowl ends it
-  finish_meal  the arm back to feeding_start
-  pick_up_fork / put_down_fork   with a stand to pick the fork from (utensil.pick.use, rammp_feeding/fork.py): the fork
-               picked up from it, or hung back on it, from feeding_start and back
+  start_meal      one continuous run: the fork picked up, the scene camera finds the bowl (the arm goes to look at it
+                  and centres over it, food_detect_start), then one bite per "Feed" tap (repeated) until "Finish
+                  eating" is tapped or the bowl runs out, then the fork put back. One bite: SAM3 finds the pieces, the
+                  fork plunges and scoops one, swings to the user, waits for an open mouth, stops 80 mm short, feels
+                  the bite, and goes back over the bowl. A piece still on the fork (the user did not take it) is
+                  presented again by the next bite, not scooped anew
+  finish_feeding  the fork put back (a recovery/escape-hatch action for when start_meal ended early, e.g. the user
+                  Stopped it, leaving the fork in the gripper)
 
-The gripper is commanded only by the two fork actions, through the engine library's self.arm. Each action builds its
-own ros.Robot on this node: its subscriptions, clients and publishers live only while it runs.
+  Both actions need a stand to pick the fork from (utensil.pick.use, rammp_feeding/fork.py); start_meal needs the
+  gripper empty, finish_feeding needs it holding this engine's own fork (world state: gripper.holding, objects[...]
+  .perception_class -- availability()). Picking the fork up creates its world-state object (a fresh instance_id,
+  perception_class "fork") and sets gripper.holding to it; putting it back clears gripper.holding (issue #8) --
+  this is the one engine in the fleet that creates its own object, rather than one Perception already reports.
+
+The gripper is commanded only while putting the fork on/off, through the engine library's self.arm. Each action builds
+its own ros.Robot on this node: its subscriptions, clients and publishers live only while it runs.
 Our collision world goes into the shared planner while the action plans and the planner's own comes back as it ends. A
 cancel stops the move in flight, waits for the arm to settle, and ends the action as cancelled. The waits at the mouth
-are bounded (node.*) so that a bite ends within the orchestrator's 120 s.
+are bounded (node.*) so that a bite ends within the orchestrator's 120 s; start_meal's Feed/Finish wait between bites
+re-asks (node.feed_wait_poll_s) well under that same 120 s, so a long-idle wait is never mistaken for a stuck action.
 
 Its ROS parameters (docs/interface.md) select the site's profiles and state; the node loads config/ with them before
 importing anything that reads it.
@@ -27,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 
 from capability_engine import Action, Cancelled, CapabilityEngine, EngineError, run
 from capability_ui import RunUI, cancel_own_run
@@ -36,6 +44,10 @@ from rammp_feeding import config
 from rammp_feeding.config import PARAMS, apply_parameters
 
 log = logging.getLogger("rammp")
+
+FORK_PERCEPTION_CLASS = "fork"          # the world-state object this engine itself creates on pick-up (issue #8)
+FEED_BUTTON = {"button_id": "feed", "label": "Feed a bite"}
+FINISH_BUTTON = {"button_id": "finish", "label": "Done eating"}
 
 
 
@@ -57,14 +69,11 @@ def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
 
 class Feeding(CapabilityEngine):
     display_name = "Eating"
-    perception_classes = ["food container", "food"]
+    perception_classes = ["food container", "food", FORK_PERCEPTION_CLASS]
     required_resources = ["arm"]                             # (the gripper: the fork actions, through self.arm)
     actions = [
-        Action("start_meal", "Find the bowl", sticky_followup=True),
-        Action("feed", "Feed a bite", sticky_followup=True),
-        Action("finish_meal", "Done eating"),
-        Action("pick_up_fork", "Pick up the fork"),
-        Action("put_down_fork", "Put the fork back"),
+        Action("start_meal", "Start the meal"),
+        Action("finish_feeding", "Put the fork back"),
     ]
 
     def __init__(self, engine_id: str = "feeding"):
@@ -88,13 +97,26 @@ class Feeding(CapabilityEngine):
 
     # ------------------------------------------------------------------ the engine contract
     def availability(self, instance_id, world_state):
-        """Fast, no side effects: every action, always (the meal's first feed finds the bowl itself); the fork's two
-        only with a stand to pick it from (utensil.pick.use)."""
+        """Fast, no side effects. Both actions need a stand to pick the fork from (utensil.pick.use) -- unconditional,
+        not part of the world-state gating below. With world_state_checking_bypass (default True): that's all;
+        otherwise start_meal also needs the gripper empty and finish_feeding needs it holding this engine's own fork
+        (gripper.holding naming an object whose perception_class is "fork" -- the object this engine itself creates
+        on pick-up, issue #8)."""
         from rammp_feeding import fork
         stand = fork.used()
-        return [ActionAvailability(action_id=a.action_id, available=stand or not a.action_id.endswith("_fork"),
-                                   reason="" if stand or not a.action_id.endswith("_fork") else
-                                   "no stand to pick the fork from (utensil.pick.use false)") for a in self.actions]
+        stand_why = "" if stand else "no stand to pick the fork from (utensil.pick.use false)"
+        if world_state.get("world_state_checking_bypass", True):
+            return [ActionAvailability(action_id=a.action_id, available=stand, reason=stand_why)
+                    for a in self.actions]
+        holding = (world_state.get("gripper") or {}).get("holding")
+        held_class = ((world_state.get("objects") or {}).get(holding) or {}).get("perception_class")
+        holding_fork = held_class == FORK_PERCEPTION_CLASS
+        start_why = stand_why or ("" if not holding else "the gripper already holds something")
+        finish_why = stand_why or ("" if holding_fork else
+                                   "the gripper holds nothing" if not holding else
+                                   "the gripper holds something else, not the fork")
+        return [ActionAvailability(action_id="start_meal", available=stand and not holding, reason=start_why),
+                ActionAvailability(action_id="finish_feeding", available=stand and holding_fork, reason=finish_why)]
 
     def hibernate(self):
         self._meal = False
@@ -124,7 +146,7 @@ class Feeding(CapabilityEngine):
     def _execute(self, action_id, params, ctx):
         if self.mock:                                        # (no hardware: the actions' results, nothing moves)
             return self._mock(action_id, ctx)
-        from rammp_feeding import record, scene
+        from rammp_feeding import scene
         from rammp_feeding.arm import Arm, MoveError
         from rammp_feeding.ros import RobotError
         from rammp_feeding.scene_camera import in_use
@@ -144,8 +166,7 @@ class Feeding(CapabilityEngine):
             ctx.progress(name, pct, message, pausable=False)
             ui.moving(message, pct, name)
             log.info("  [%s] %s", action_id, message)
-        find_bowl = action_id == "start_meal" or (action_id == "feed" and not self._meal)
-        roles = ("camera", "scene_camera") if find_bowl and in_use() else ("camera",)
+        roles = ("camera", "scene_camera") if action_id == "start_meal" and in_use() else ("camera",)
         robot = None
 
         def do_work():
@@ -153,19 +174,9 @@ class Feeding(CapabilityEngine):
             robot = self._robot(roles, check)
             step("setup", 0.0, "Getting the arm ready")
             arm = Arm(robot)
-            if action_id in ("pick_up_fork", "put_down_fork"):
-                return self._fork(robot, arm, action_id, ctx, step)
             if action_id == "start_meal":
-                return self._start_meal(robot, arm, step)
-            if action_id == "feed":
-                return self._feed(robot, arm, step)
-            step("home", 0.1, "Moving the arm back to its start")
-            from rammp_feeding.cli import home
-            self._recover(robot, arm)
-            home(robot, arm)
-            self._meal = False
-            record.end_session()
-            return {"home": True}
+                return self._start_meal(robot, arm, ctx, step, ui)
+            return self._finish_feeding(robot, arm, ctx, step)
 
         try:
             result = ui.motion(f"{label}: the arm is moving.", do_work,
@@ -196,7 +207,8 @@ class Feeding(CapabilityEngine):
     # ------------------------------------------------------------------ the actions
     def _fork(self, robot, arm, action_id, ctx, step) -> dict:
         """pick_up_fork / put_down_fork (fork.pick_up, fork.put_down): the gripper through self.arm, its commands
-        carrying the orchestrator's token."""
+        carrying the orchestrator's token. Internal now (not an orchestrator-dispatched action itself) -- called from
+        start_meal (both ends) and finish_feeding (put-down only)."""
         from rammp_feeding import fork
         if action_id == "pick_up_fork":
             return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"))
@@ -219,9 +231,62 @@ class Feeding(CapabilityEngine):
             return float(s.position) if s.present else None
         return fork.Gripper(move, position)
 
-    def _start_meal(self, robot, arm, step) -> dict:
-        st = self._find_bowl(robot, arm, step, (0.1, 0.4))
-        return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]]}
+    def _start_meal(self, robot, arm, ctx, step, ui) -> dict:
+        """The whole meal, one continuous action: the fork picked up (its world-state object created and the gripper
+        set to hold it, issue #8), the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out,
+        then the fork put back (gripper.holding cleared)."""
+        step("pick_up_fork", 0.05, "Picking up the fork")
+        picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
+        if not picked.get("holding"):
+            return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
+        fork_id = self._write_fork_holding(ctx)
+        st = self._find_bowl(robot, arm, step, (0.2, 0.4))
+        self._feed_loop(robot, arm, ctx, step, ui)
+        step("put_down_fork", 0.9, "Putting the fork back")
+        put = self._fork(robot, arm, "put_down_fork", ctx, step)
+        if put.get("put_down"):
+            ctx.write_world_state(gripper={"holding": None})
+        return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **put}
+
+    def _feed_loop(self, robot, arm, ctx, step, ui) -> None:
+        """One bite per Feed tap, until Finish is tapped, the bowl runs out, or there is no UI to wait on at all
+        (standalone, no session: ui.connected is False right after the first ask()). Re-asks every
+        node.feed_wait_poll_s while idle, each a fresh progress heartbeat, well under the orchestrator's 120 s
+        silence timeout."""
+        from rammp_feeding.config import cfg
+        poll_s = float(cfg.node.feed_wait_poll_s)
+        while True:
+            step("wait_tap", 0.65, "Ready for the next bite, or done eating?")
+            tapped = ui.ask("Ready for the next bite, or done eating?", [FEED_BUTTON, FINISH_BUTTON],
+                            timeout_s=poll_s)
+            if tapped == FEED_BUTTON["button_id"]:
+                result = self._feed(robot, arm, step)
+                if result.get("bowl_empty"):
+                    ui.notice("The bowl is empty.", title=f"{ui.title}: bowl empty")
+                    return
+                continue
+            if tapped == FINISH_BUTTON["button_id"]:
+                return
+            if ui.connected is False:                 # no UI session at all: nothing left to wait on
+                return
+            # tapped is None within poll_s and there is a UI: no answer yet, ask again
+
+    def _finish_feeding(self, robot, arm, ctx, step) -> dict:
+        """Recovery/escape-hatch action: the fork put back on its own (e.g. after start_meal ended early, Stopped
+        with the fork still in the gripper). gripper.holding cleared on success."""
+        step("put_down_fork", 0.5, "Putting the fork back")
+        put = self._fork(robot, arm, "put_down_fork", ctx, step)
+        if put.get("put_down"):
+            ctx.write_world_state(gripper={"holding": None})
+        return put
+
+    def _write_fork_holding(self, ctx) -> str:
+        """A fresh fork object (issue #8: this engine creates it itself, unlike Perception-reported objects
+        elsewhere) and the gripper set to hold it."""
+        fork_id = "fork_%s" % uuid.uuid4().hex[:8]
+        ctx.update_object(fork_id, perception_class=FORK_PERCEPTION_CLASS)
+        ctx.write_world_state(gripper={"holding": fork_id})
+        return fork_id
 
     def _find_bowl(self, robot, arm, step, pct: tuple[float, float]) -> dict:
         """This meal's bowl: the scene camera's reading, then the wrist camera's from over it (scene_state.json), the arm
@@ -293,25 +358,32 @@ class Feeding(CapabilityEngine):
     def _mock(self, action_id, ctx) -> dict:
         """No hardware: a RunUI panel (progress + Stop) stands in for the arm actually moving, so the UI's
         behaviour (Stop, the final notice) can be exercised without it. Stop cancels like the orchestrator's own
-        cancel would (RunUI.motion's `cancel` callback)."""
+        cancel would (RunUI.motion's `cancel` callback). start_meal mirrors the real Feed/Finish loop (ui.ask); with
+        no UI session (the usual case under test) it ends immediately after pick-up, same as the real _feed_loop."""
         label = self._label(action_id)
         ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
 
         def do_work():
-            for pct in (0.5, 1.0):
+            for pct in (0.3, 0.6):
                 ctx.checkpoint()
                 ui.moving(f"{label} (mock)", pct, action_id)
-                time.sleep(0.5)
-            if action_id in ("pick_up_fork", "put_down_fork"):
-                return {"holding": True} if action_id == "pick_up_fork" else {"put_down": True}
+                time.sleep(0.3)
             if action_id == "start_meal":
+                fork_id = self._write_fork_holding(ctx)
                 self._meal = True
-                return {"bowl_xy_m": [0.45, 0.0]}
-            if action_id == "feed":
-                self._meal = True
-                return {"bite_taken": True}
+                bites = 0
+                tapped = ui.ask("Ready for the next bite, or done eating? (mock)",
+                                [FEED_BUTTON, FINISH_BUTTON], timeout_s=5.0)
+                while tapped == FEED_BUTTON["button_id"]:
+                    bites += 1
+                    ctx.progress("feed", 0.7, "Feeding a bite (mock)", pausable=False)
+                    tapped = ui.ask("Ready for the next bite, or done eating? (mock)",
+                                    [FEED_BUTTON, FINISH_BUTTON], timeout_s=5.0)
+                ctx.write_world_state(gripper={"holding": None})
+                return {"bowl_xy_m": [0.45, 0.0], "fork_instance_id": fork_id, "bites": bites, "put_down": True}
             self._meal = False
-            return {"home": True}
+            ctx.write_world_state(gripper={"holding": None})
+            return {"put_down": True}
         result = ui.motion(f"{label} (mock).", do_work)
         ctx.progress(action_id, 1.0, "Done (mock)", pausable=False)
         ui.done(f"{label}: done.", mock=True)
