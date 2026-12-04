@@ -50,6 +50,29 @@ naming its `config/drinking.yaml`); elsewhere `apply` notes it and `doctor` warn
 `sheppy restart feeding` after an apply. `rammp` commands read it at their next run. `rammp check` shows a WARN row
 whenever a layer is present.
 
+## Snorlax's site values (2026-12-04)
+
+`config/machines/snorlax.yaml` is a copy of the robot's `local.yaml` with the kit layer folded in, as of the night of
+2026-12-03/04 (image `b7f1ab1`); the robot's state dir stays the live source. Its poses are in `config/machines/snorlax/`.
+`site-t18` carries the geometry, and `pick-speed` the speeds (apply it with `quick-way-in`: together they took the pick
+from 45.8 s to about 29 s). With them on the robot: 8 of 8 fork picks, 6 of 6 put-backs.
+
+| setting | value | how it was obtained |
+|---|---|---|
+| `workspace.table_height_m` | 0.145 | four force touches, gripper closed: `arm_tool_frame` z at contact 0.19333 +- 0.00002 |
+| `camera.glass_to_optical_m` | 0.02 | ruler, glass to fingertips 130.2 mm, against depth to fingertips 150.3 mm |
+| `utensil.pick.look_offset_m` | [0.0001, -0.0041, 0] | the blue finder's centre against the fingers seen centred; "spot on" by eye on every pick |
+| `utensil.pick.opening_m` | [0.024, 0.058, 0.046] | size by ruler; the third value is the depth the engine uses |
+| `utensil.pick.insert_m` | 0.04 | the socket floor touched at about 41 mm under the found rim (force, 4.3-5.4 N) |
+| `utensil.pick.lift_m` | 0.14 | 0.07 was too low for the new home, 0.22 is not reachable pointing down |
+| `workspace.overlook_camera_height_m` | 0.367 | **simulation only, not run on the robot**: with the lower table and the glass offset 0.347 makes `start_meal` refuse on the tip floor rule |
+
+Also measured: the fingertips end 47.9 mm past the URDF tool frame; the holder lip is about 117 mm above the table (CAD 116).
+
+Open: the CAD says the socket is 38.0 mm deep (`blue_rim.SOCKET_DEPTH`), the robot touched its floor at about 41 mm. The
+insert check uses `opening_m[2]` when set, else `SOCKET_DEPTH`, so `site-t18` passes only because of the 0.046 there.
+`force.stand.across_n: 12` (default 3 false-trips in free air) is interim, until the moving-baseline guard.
+
 ## Judging a test: evaluators
 
 ```
