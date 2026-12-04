@@ -267,9 +267,9 @@ def table_x(error_m: float) -> list[float]:
 
 
 def stand_box() -> dict | None:
-    """The fork's stand as the collision world takes it: the block round its opening (utensil.pick.block_m, its top at
-    the rim), where the stand is known -- the fake holder's (fakes.holder), else where the utensil's state last placed
-    it (the pick's opening, or the seat it went back to); None without one."""
+    """The fork's stand as the collision world takes it (stand_outline about its opening, its top at the rim), where the
+    stand is known -- the fake holder's (fakes.holder), else where the utensil's state last placed it (the pick's
+    opening, or the seat it went back to); None without one."""
     if not cfg.get("utensil.pick.use", False):
         return None
     from rammp_feeding import fakes, fork
@@ -280,10 +280,37 @@ def stand_box() -> dict | None:
         if not known:
             return None
         h = fork.Hole.from_json(known)
+    return stand_outline(h)
+
+
+def stand_outline(h) -> dict:
+    """The stand's box about its opening h (fork.Hole): utensil.pick.block_m centred on the opening (null
+    holder_outline_m: as before), or the holder's own outline (holder_outline_m: notch_side_m across toward the
+    block's notch, far_side_m across the other way, along_m each way along the opening's long side, down_m from the
+    rim) -- its long side toward the notch where the blue finder saw it (h.notch), else far_side_m taken as the larger
+    of the two (the way round not known); never inside the block's box."""
     across, along, down = (float(v) for v in cfg.utensil.pick.block_m)
-    yaw = math.degrees(math.atan2(h.long_axis[1], h.long_axis[0]))
-    return dict(name="fork_stand", position=[h.centre[0], h.centre[1], h.centre[2] - down / 2],
-                dims=[along, across, down], rpy_deg=[0.0, 0.0, yaw])
+    out = cfg.get("utensil.pick.holder_outline_m", None)
+    a = np.array([h.long_axis[0], h.long_axis[1], 0.0], float)
+    a /= np.linalg.norm(a)
+    lo, hi, dn = np.array([-along / 2, -across / 2]), np.array([along / 2, across / 2]), down
+    if out is not None:
+        toward, away, half = float(out["notch_side_m"]), float(out["far_side_m"]), float(out["along_m"])
+        n = getattr(h, "notch", None)
+        if n is None:                                     # (the way round not known: both sides as the larger)
+            toward = away = max(toward, away)
+        else:                                             # (its frame from the notch: y toward it, x = y x up)
+            a = np.cross(np.array([float(n[0]), float(n[1]), 0.0]), [0.0, 0.0, 1.0])
+            a /= np.linalg.norm(a)
+        lo = np.minimum(lo, [-half, -away])               # (never inside the block's own box)
+        hi = np.maximum(hi, [half, toward])
+        dn = max(float(out.get("down_m", down)), down)
+    c, d = (lo + hi) / 2, hi - lo
+    y = np.cross([0.0, 0.0, 1.0], a)
+    at = np.asarray(h.centre, float) + c[0] * a + c[1] * y
+    yaw = math.degrees(math.atan2(a[1], a[0]))
+    return dict(name="fork_stand", position=[float(at[0]), float(at[1]), float(h.centre[2] - dn / 2)],
+                dims=[float(d[0]), float(d[1]), float(dn)], rpy_deg=[0.0, 0.0, yaw])
 
 
 def world(stand: bool = True, raise_table: bool = True) -> dict:

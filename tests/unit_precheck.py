@@ -3,7 +3,8 @@ checked as they will run. On by default (the checks each part already gets, run 
 a clear case); joint_margin_deg (0) and arm_links (off) the switches that can refuse more. The cases: the fork's
 stand where the wrist ends the scoop (refused before the plunge with arm_links, naming the stand and the link; let
 through without, the gap), a joint limit reached late in the scoop (refused before the plunge, naming the joint), the
-lift that cannot be run (now before the plunge, not after the scoop), a joint margin wanted, and a clear case.
+lift that cannot be run (now before the plunge, not after the scoop), a joint margin wanted, and a clear case; and
+the stand's box as the holder's own outline (utensil.pick.holder_outline_m).
 (python3 tests/unit_precheck.py)"""
 
 from __future__ import annotations
@@ -188,6 +189,118 @@ class Precheck(unittest.TestCase):
                 acq.acquire(robot, arm, {}, out, start_at="scoop")
         self.assertEqual(robot.moves, [])
 
+
+T18 = {"notch_side_m": 0.0511, "far_side_m": 0.0282, "along_m": 0.052, "down_m": 0.117}   # site-t18's
+
+
+def inside(box: dict, p) -> bool:
+    """Whether point p is inside a world box (position, dims, yaw)."""
+    yaw = np.radians(box["rpy_deg"][2])
+    R = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+    return bool(np.all(np.abs(R.T @ (np.asarray(p, float) - box["position"])) <= np.asarray(box["dims"]) / 2 + 1e-9))
+
+
+class HolderOutline(unittest.TestCase):
+    """utensil.pick.holder_outline_m: the stand's box as the holder's own outline, turned by the notch where it is
+    known, else the symmetric envelope; null: block_m's box, as before."""
+
+    def hole(self, long_deg=81.0, notch_deg=None):
+        from rammp_feeding.fork import Hole
+        a = np.radians(long_deg)
+        h = Hole(np.array([0.6255, 0.0633, 0.261]), np.array([np.cos(a), np.sin(a), 0.0]), (0.031, 0.058), 0.046)
+        if notch_deg is not None:
+            n = np.radians(notch_deg)
+            h.notch = np.array([np.cos(n), np.sin(n), 0.0])
+        return h
+
+    def at(self, h, across, along, down=0.01):
+        """A point about the opening: across + toward the notch (or 90 deg left of the long side), along it."""
+        n = h.notch if h.notch is not None else np.cross([0.0, 0.0, 1.0], h.long_axis)
+        x = np.cross(n, [0.0, 0.0, 1.0])
+        return h.centre + across * n + along * x - [0.0, 0.0, down]
+
+    def test_null_is_the_block_box_as_before(self):
+        self.assertIsNone(cfg.utensil.pick.get("holder_outline_m", None))
+        h = self.hole()
+        across, along, down = (float(v) for v in cfg.utensil.pick.block_m)
+        box = scene.stand_outline(h)
+        np.testing.assert_allclose(box["position"], [0.6255, 0.0633, 0.261 - down / 2], atol=1e-12)
+        np.testing.assert_allclose(box["dims"], [along, across, down], atol=1e-12)
+        self.assertAlmostEqual(box["rpy_deg"][2], 81.0, places=9)
+
+    def test_known_way_round_the_long_side_toward_the_notch(self):
+        """The notch seen (-x of the opening, as on Snorlax): 50 mm toward it inside, 30 mm the other way outside;
+        the long axis's sign does not matter, the notch's does."""
+        for long_deg in (81.0, 261.0):
+            h = self.hole(long_deg, notch_deg=171.0)
+            with setting({"utensil.pick.holder_outline_m": T18}):
+                box = scene.stand_outline(h)
+            self.assertTrue(inside(box, self.at(h, 0.050, 0.0)))
+            self.assertFalse(inside(box, self.at(h, -0.030, 0.0)))
+            self.assertTrue(inside(box, self.at(h, -0.027, 0.051)))
+            self.assertTrue(inside(box, self.at(h, 0.0, 0.0, down=0.115)))     # (down to the table)
+            np.testing.assert_allclose(box["dims"], [0.104, 0.0793, 0.117], atol=1e-9)
+
+    def test_unknown_way_round_the_symmetric_envelope(self):
+        h = self.hole()
+        with setting({"utensil.pick.holder_outline_m": T18}):
+            box = scene.stand_outline(h)
+        for s in (1, -1):
+            self.assertTrue(inside(box, self.at(h, s * 0.051, 0.0)))
+            self.assertTrue(inside(box, self.at(h, 0.0, s * 0.0519)))
+        np.testing.assert_allclose(box["position"][:2], h.centre[:2], atol=1e-12)
+        np.testing.assert_allclose(box["dims"], [0.104, 0.1022, 0.117], atol=1e-9)
+
+    def test_never_inside_the_blocks_box(self):
+        h = self.hole(notch_deg=171.0)
+        small = {"notch_side_m": 0.01, "far_side_m": 0.01, "along_m": 0.01, "down_m": 0.05}
+        with setting({"utensil.pick.holder_outline_m": small}):
+            box = scene.stand_outline(h)
+        across, along, down = (float(v) for v in cfg.utensil.pick.block_m)
+        np.testing.assert_allclose(box["dims"], [along, across, down], atol=1e-12)
+
+    def test_both_worlds_take_it(self):
+        """The planner's world (scene.world, written for cuRobo) and our boxes (the scoop's, the pre-check's)."""
+        h = self.hole(notch_deg=171.0)
+        with setting({"utensil.pick.holder_outline_m": T18}), mock.patch.object(scene, "stand_box",
+                                                                                lambda: scene.stand_outline(h)):
+            planner = next(o for o in scene.world()["obstacles"] if o["name"] == "fork_stand")
+            ours = scene.utensil_boxes()
+        self.assertTrue(inside(planner, self.at(h, 0.050, 0.0)))
+        k = ours[3].index("fork_stand")
+        np.testing.assert_allclose(2 * (ours[2][k] - float(cfg.motion.free_space.utensil_padding_m)), planner["dims"])
+
+    def test_the_wrist_inside_the_outline_but_outside_the_old_box_is_refused(self):
+        """The stand beside where the bracelet ends the scoop, its notch side toward it: the bracelet 45 mm across from
+        the opening -- clear of block_m's box (22.5 + 10 mm padding), 16 mm into the outline's (51.1 + 10). (Of the
+        sides round the bracelet, one the rest of the arm keeps clear of the old box.)"""
+        from rammp_feeding.fork import Hole
+        robot, arm, u = at_over()
+        scoop = planned(arm, u)[1]
+        name, sp = next((n, s) for n, s in arm.link_spheres() if n.endswith("bracelet_link"))
+        P = arm.kin.link_poses(scoop[-1])[name]
+        c = sp[:, :3] @ P[:3, :3].T + P[:3, 3]
+        low = int(np.argmin(c[:, 2] - sp[:, 3]))
+        c, r = c[low], sp[low, 3]
+        tried = []
+        for deg in range(0, 360, 30):
+            out = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg)), 0.0])
+            h = Hole(np.array([*(c[:2] + out[:2] * (r + 0.045)), c[2] - r + 0.03]), np.cross([0.0, 0.0, 1.0], out),
+                     (0.031, 0.058), 0.046)
+            h.notch = -out                                             # (its long side toward the wrist)
+            with mock.patch.object(scene, "stand_box", lambda: scene.stand_outline(h)), setting(LINKS):
+                try:
+                    acq.precheck(arm, [("scoop", scoop)], "the scoop")  # (block_m's box: clear)
+                except MoveError as e:
+                    tried.append(str(e))
+                    continue
+                with setting({"utensil.pick.holder_outline_m": T18}):
+                    with self.assertRaisesRegex(MoveError, r"arm_bracelet_link \d+ mm into fork_stand"):
+                        acq.precheck(arm, [("scoop", scoop)], "the scoop")
+                    h.notch = out                                      # (turned the other way: clear again)
+                    acq.precheck(arm, [("scoop", scoop)], "the scoop")
+                return
+        self.fail("no side of the bracelet clear of block_m's box: %s" % tried)
 
 if __name__ == "__main__":
     unittest.main()
