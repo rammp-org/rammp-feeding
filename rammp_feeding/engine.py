@@ -73,6 +73,8 @@ class Feeding(CapabilityEngine):
         apply_parameters(values)
         from rammp_feeding import record
         record.setup_logging()
+        from rammp_feeding import reply_retry               # a goal's accept not lost to a client just started
+        reply_retry.install_from(config.cfg)
         for level, line in config.state_report():           # what the state folder holds; an unreadable file, ignored
             log.log(level, "  %s", line)
         from std_msgs.msg import Empty

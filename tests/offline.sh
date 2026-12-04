@@ -8,7 +8,8 @@
 # off the fingers stopped before the swing (utensil.pick.held_check), the put-back refused with empty fingers; a rise
 # clear of the holder before planning on (utensil.pick.home_rise_m); the plunge, scoop and lift checked before the
 # plunge, the arm's wrist and gripper off the holder (acquisition.precheck: tests/unit_precheck.py), the holder's own
-# outline (utensil.pick.holder_outline_m); the session kit (rammp kit: tests/unit_kit.py).
+# outline (utensil.pick.holder_outline_m); the session kit (rammp kit: tests/unit_kit.py); the action server's replies
+# re-sent until the client's reader is matched (node.reply_retry: tests/unit_reply_retry.py).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +22,7 @@ echo "== the session kit (presets, evaluators, calculators, the dev overlay, cer
 echo "== the check before the plunge (acquisition.precheck)"; $PY -W ignore tests/unit_precheck.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_precheck.py; fail=1; }
 echo "== Snorlax's scoop against its holder (RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py; fail=1; }
 echo "== the engine's action results logged as they go back, its fingers' reader in the pre-check"; $PY -W ignore tests/unit_engine.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_engine.py; fail=1; }
+echo "== the action server's replies re-sent until matched (node.reply_retry)"; $PY -W ignore tests/unit_reply_retry.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_reply_retry.py; fail=1; }
 echo "== the blue fjork finder (synthetic renders, three frames)"; $PY -W ignore tests/unit_blue_rim.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_blue_rim.py; fail=1; }
 echo "== the fork finder on real end-on frames"; $PY -W ignore tests/unit_fork_finder.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_finder.py; fail=1; }
 for a in "" "--piece 0.03,0" "--piece -0.03,0.02" "--piece 0,-0.035" "--user-offset 0.08,0,0" "--user-offset -0.06,0.04,0.04" \
