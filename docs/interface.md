@@ -180,6 +180,31 @@ least 4 px inside the image from about 250-340 mm, the camera's axis within abou
 block's rows at the image's bottom (`back_look.occluded_rows`) clear of it. Each look is recorded (`rim.json`,
 `rim_colour.jpg`, `rim_depth.npy`).
 
+Four more, each **off by default and not yet tried on the robot** (off: as before):
+- `utensil.pick.held_check.use`: `feed` checks the fork is still in the fingers before the swing and before the
+  approach: the gripper's position against where the firm hold (`hold_force`) put it after the pick
+  (`utensil_state.json` `held_meal_at`), at most `held_check.tol` (0.05) off and not open within `lock_margin`. Not
+  held: the bite stops there (before the approach: retracted first), never taken to the face, and `feed` fails with
+  `delivery_failed` saying so (event `fork_held`; `utensil_state.json` keeps `lost`, and still says holding: a false
+  alarm must not have the next pick close the fingers on the fork). No position served, or the fork put in by hand:
+  not checked.
+- `utensil.pick.home_rise_m` (0): held and clear of the holder (a side holder: after the slide out), straight up this
+  much more at `home_rise_mps` (null: `lift_mps`) before the first planned move (event `home_rise`). Unlike `lift_m` it
+  leaves the put-back's way down, from where the lift ended, and the way-in check alone.
+- `utensil.pick.back_look.frames` (1): the put-back's look at the empty holder takes this many looks (each a colour
+  frame and its own depth median): the centres' median, the long sides averaged once turned the notch's way; refused
+  where fewer than `back_look.min_found` (null: more than half) find it. Each look recorded (`rim.json`, `rim1.json`,
+  ...), their combination in `rim_looks.json` with the time taken (event `rim_looks`).
+- `motion.free_space.validation_replans` (0): a plan the planner's own post-validation refuses for nothing but joints'
+  speeds or accelerations past their limits (`LIBRARY_VALIDATION_FAILED`) is asked for again, at most this often
+  (event `replan`). Never for a collision, the hold (`CONSTRAINT_VIOLATED` has its own, `replans`), a position limit
+  or a discontinuity.
+
+`utensil.pick.grip_notch_side` (null): `+y` / `-y` (the fingers opening along tool x; `+x` / `-x` along y) has the
+pick take the fingers' way round in the opening with that tool axis toward the block's notch, where the blue finder
+sees it (`opening.json` `notch_side`); the other way round only where that one has no way in (event `grip_way`).
+Null, or no notch seen: as before.
+
 ## Parameters
 
 | Name | Default | Meaning |
@@ -206,7 +231,7 @@ goals.
 | --- | --- |
 | `/config/local.yaml` | The site's settings |
 | `/config/{home,overlook,deliver,fork_look}.json` | Captured poses (and `utensil.pick.back_look.pose`'s, where set) |
-| `/config/utensil_state.json` | Whether the gripper holds the fork, its seat on the stand, (`retrace_put_back`) the pick's path home, and (`back_look`) the opening in the empty holder's lip's frame |
+| `/config/utensil_state.json` | Whether the gripper holds the fork, its seat on the stand, (`retrace_put_back`) the pick's path home, (`back_look`) the opening in the empty holder's lip's frame, where the firm hold put the fingers (`held_meal_at`) and (`held_check`) a fork found gone (`lost`) |
 | `/config/wrist_mount.json`, `/config/scene_extrinsic.json` | The calibrations (the scene camera's only where the robot does not place it) |
 | `/config/scene_state.json` | This meal's bowl and table |
 | `/runs/` | The run record, with `record` on |

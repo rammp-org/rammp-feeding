@@ -1,0 +1,8 @@
+title: "a plan the planner's post-validation refuses for a joint's speed or acceleration is asked for again, twice at most"
+why: |
+  On the robot cuRobo returned a plan its own post-validation refused (LIBRARY_VALIDATION_FAILED, J2's acceleration
+  limit) and the action failed; the same request then planned. motion.free_space.validation_replans asks again only
+  for that refusal (never collision, the hold, a position limit or a discontinuity), each an event replan.
+set:
+  record.enabled: true
+  motion.free_space.validation_replans: 2

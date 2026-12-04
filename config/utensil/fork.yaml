@@ -63,6 +63,12 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # takes the fork's weight); higher: on something else, stopped
   lift_m: 0.10                  # the fork straight up this far from the opening, off its stand
   lift_mps: 0.02                # over the opening, and the lift
+  home_rise_m: 0.0              # held, clear of the holder (a side holder: out through its open side): straight up this
+                                # far more before the first planned move (home, fork_look, back_look.pose) -- a plan
+                                # that starts with the block just over the holder can drag or be refused. 0: none (as
+                                # before). Unlike lift_m it leaves the put-back's way down (from where the lift ended)
+                                # and the way-in check alone
+  home_rise_mps: null           # ... at this speed (null: lift_mps)
   open_side: null               # SITE (a side holder): [x, y], base frame: the way its open side faces (away from the
                                 # stand's post); the fork leaves and comes back across the opening's long side, this way
   slide_m: 0.08                 # lifted, the fork this far out through the holder's open side, and back in
@@ -104,6 +110,17 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # (too near for its stereo): the rim's height from the opening's size in the image
   hold_force: 0.5               # the fork clear of the holder after the pick: the fingers' ceiling for the meal (the
                                 # scoop's turn and the bite shifted it at gripper_force); back to gripper_force at the stand
+  held_check:                   # the fork still in the fingers during feed (the block can slide off open fingers in the
+    use: false                  # scoop): before the swing and before the approach, the fingers' position against where
+    tol: 0.05                   # the firm hold put them after the pick (held_meal_at; else held_at) -- more than tol off,
+                                # or open past lock_margin: the bite stopped there, never taken to the face (event
+                                # fork_held). OFF by default; not yet tried on the robot. No position served, or the fork
+                                # put in by hand (use false above): not checked, logged
+  grip_notch_side: null         # the fingers' way round in the opening (insertion tries both): null -- the one whose way
+                                # in keeps the joints furthest from their limits (as before); +y, -y (fingers opening
+                                # along tool x) or +x, -x (along y) -- that tool axis toward the block's notch, where the
+                                # blue finder sees it (else as null, logged), the other way round only where it has no
+                                # way in
   fork_prompts: [fork]          # SAM3's words for the fork in the fingers (fork_look, its box: utensil.image_region_px) ...
   grip_shift_tol_m: 0.002       # ... the put-back stopped when it hangs more than this (at its tines' depth) from where it
                                 # hung at the pick: it moved in the fingers, the block would land off its seat
@@ -152,3 +169,6 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # test renders: 61 of 400, about 15 %; set from a frame at pose with the fork held)
     max_move_m: 0.03            # the holder moved at most this since the pick (more: refused, by hand) ...
     max_turn_deg: 15.0          # ... and turned at most this
+    frames: 1                   # the empty holder found from this many looks (each a colour frame and its own depth
+                                # median), their centres' median and their long sides averaged (1: one, as before) --
+    min_found: null             # refused (by hand) where fewer than this find it (null: more than half)

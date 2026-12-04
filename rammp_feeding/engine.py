@@ -210,7 +210,7 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.cli import perceive_target
         from rammp_feeding.config import cfg
         from rammp_feeding.deliver import deliver
-        from rammp_feeding import record, sensing
+        from rammp_feeding import fork, record, sensing
         N = cfg.node
         found_s = 0.0
         if not self._meal:                                  # the meal's first bite: its bowl found first (never the
@@ -241,7 +241,8 @@ class Feeding(CapabilityEngine):
         rc = deliver(robot, arm, sensing.now().face(arm), stage_dir,
                      open_timeout_s=max(float(N.open_mouth_timeout_s) - found_s, float(N.open_mouth_min_s)),
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),
-                     step=lambda name: step("deliver", *stages[name]))
+                     step=lambda name: step("deliver", *stages[name]),
+                     fingers=self._gripper().position if fork.held_check_on() else None)
         if rc == 0:
             self._holding = False
             return {"bite_taken": True}

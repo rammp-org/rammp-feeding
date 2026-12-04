@@ -1,0 +1,10 @@
+title: "feed checks the fork is still in the fingers before the swing and before the approach (utensil.pick.held_check)"
+why: |
+  In the twin the fork's block slid off the open fingers in the scoop and the delivery went on with an empty gripper.
+  On: the fingers' position against where the firm hold put them after the pick (held_meal_at), at most tol (0.05)
+  off. A full pick, then rammp feed (or the engine's feed): the events fork_held show each reading; a false stop here
+  means tol is too tight for the scoop's push on the fingers -- widen it from the readings.
+test: bite
+set:
+  record.enabled: true
+  utensil.pick.held_check.use: true

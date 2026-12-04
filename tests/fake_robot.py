@@ -127,6 +127,7 @@ class FakeRobot:
         self.grips: list[tuple[float, np.ndarray]] = []   # gripper(): the position, where the fingertips were
         self.fork_slip_px = (0, 0)                       # the fork in the fingers, moved this far in the wrist image
         self.fingers = 0.0                              # where they are: 0 open .. 1 closed (None: not served)
+        self.on_fingers = False                         # the block held on the opened fingers (its walls stop them)
         self.grip_settings: list[tuple] = []            # gripper(): (speed, force)
         self.wrench_fn = None                           # (robot) -> [fx fy fz tx ty tz]: /ee_state (None: zeros)
         self.ee_stale = False                           # True: /ee_state stopped (its readings too old)
@@ -237,17 +238,26 @@ class FakeRobot:
         self.grips.append((float(position), tips))
         self.grip_settings.append((speed, force))
         sc, at = self.sc, float(position)
-        if sc.hole_at is not None:
-            c, a = np.asarray(sc.hole_at, float), np.radians(sc.hole_yaw_deg)
-            d = tips[:2] - c[:2]
-            inside = (abs(d @ [-np.sin(a), np.cos(a)]) < sc.hole_size[0] / 2 and abs(d @ [np.cos(a), np.sin(a)])
-                      < sc.hole_size[1] / 2 and c[2] - sc.hole_depth < tips[2] < c[2])
-            if inside:
-                at = max(at, 1.0 - sc.hole_size[1] / 0.085)
+        inside = inside_hole(sc, tips)
+        if inside:
+            at = max(at, 1.0 - sc.hole_size[1] / 0.085)
+            self.on_fingers = at > float(position)      # (the walls stopped them: held)
+        elif self.on_fingers and self.fingers is not None:
+            if float(position) <= self.fingers:         # opened again on the held block (the firm hold): still there
+                at = self.fingers
+            else:                                       # closed: let go
+                self.on_fingers = False
         self.fingers = at if self.fingers is not None else None
+
+    def drop_fork(self) -> None:
+        """The block slides off the opened fingers (the twin's scoop): they spring fully open."""
+        self.on_fingers = False
+        if self.fingers is not None:
+            self.fingers = 0.0
 
     def gripper_position(self):
         return self.fingers
+
 
     # --- the wrist camera: depth rendered from the arm's pose, SAM3's boxes projected
     def camera_pose(self):
@@ -468,3 +478,13 @@ class FakeFace:
         if not (0 <= u < INTR.width and 0 <= v < INTR.height):
             return None
         return dict(cam_xyz=[float(v) for v in c], source="depth", open=0.4)
+
+
+def inside_hole(sc, tips) -> bool:
+    """The fingertips inside the block's opening."""
+    if sc.hole_at is None:
+        return False
+    c, a = np.asarray(sc.hole_at, float), np.radians(sc.hole_yaw_deg)
+    d = tips[:2] - c[:2]
+    return bool(abs(d @ [-np.sin(a), np.cos(a)]) < sc.hole_size[0] / 2 and abs(d @ [np.cos(a), np.sin(a)])
+                < sc.hole_size[1] / 2 and c[2] - sc.hole_depth < tips[2] < c[2])

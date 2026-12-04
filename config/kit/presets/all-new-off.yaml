@@ -21,6 +21,11 @@ set:
   force.stand.lift_n: null
   force.plunge.persist_floor: false
   utensil.pick.rim_z_from_table: false
+  utensil.pick.held_check.use: false         # feeding (held check, rise, looks, plan again)
+  utensil.pick.home_rise_m: 0.0
+  utensil.pick.back_look.frames: 1
+  utensil.pick.grip_notch_side: null
+  motion.free_space.validation_replans: 0
   force.smooth_samples: 1                   # the session kit's own contingency switches
   motion.free_space.retime.dps: null
   motion.free_space.retime.accel_dps2: null

@@ -71,6 +71,20 @@ until the robot's numbers exist: take those first (`touch-table`, below).
 
 The drinking presets need drinking's image built on this feeding (drinking #11's `FEEDING_REF`).
 
+### The fork's hold, the rise, the holder's looks, the planner asked again
+
+One switch each, all off by default; `all-new-off` turns them off again.
+
+| preset | what it turns on | run | judge |
+|---|---|---|---|
+| `fork-held-check` | `utensil.pick.held_check.use` (tol 0.05) | `rammp pick-fork`, then `rammp feed` | the events `fork_held` (each reading against `held_meal_at`); a false stop: widen `tol` from them |
+| `home-rise` | `utensil.pick.home_rise_m: 0.05` | `rammp pick-fork`, then `rammp put-fork` | `rammp kit eval pick-fork` (the move home not refused or stopped) |
+| `rim-looks` | `utensil.pick.back_look.frames: 3` (a top holder with `back_look.use`) | `rammp pick-fork`, then `rammp put-fork` | `rammp kit eval put-fork`; `rim_looks.json` (the spread, the time) |
+| `plan-again` | `motion.free_space.validation_replans: 2` | any planned move | the events `replan` |
+
+`utensil.pick.grip_notch_side` has no preset: which side should face the notch is the site's choice (`--set
+utensil.pick.grip_notch_side=+y`).
+
 ## Snorlax's site values (2026-12-04)
 
 `config/machines/snorlax.yaml` is a copy of the robot's `local.yaml` with the kit layer folded in, as of the night of
