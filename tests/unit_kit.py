@@ -138,6 +138,14 @@ class Presets(unittest.TestCase):
         self.assertEqual(files(STATE), before)
         self.assertFalse((STATE / C.KIT_FILE).exists())
 
+    def test_site_t18_fits_the_socket(self):
+        """The fork's opening check refuses unless insert_m + floor_clear_m < the socket's depth: the preset sets both."""
+        from rammp_feeding import blue_rim
+        st = kit.load_preset("site-t18")["set"]
+        need = float(st["utensil.pick.insert_m"]) + float(st["utensil.pick.floor_clear_m"])
+        self.assertLess(need, blue_rim.SOCKET_DEPTH)
+        self.assertGreaterEqual(blue_rim.SOCKET_DEPTH - need, 0.002 - 1e-9)
+
     def test_placeholders_and_clear(self):
         quiet(kit.apply_change, kit.resolve(["site-t18"], ["E=0.52"], []), "site-t18")
         self.assertEqual(C.cfg.workspace.table_extent_m["x"], [0.52, 1.0])
