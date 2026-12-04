@@ -203,6 +203,17 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
 `utensil.pick.grip_notch_side` (null): `+y` / `-y` (the fingers opening along tool x; `+x` / `-x` along y) has the
 pick take the fingers' way round in the opening with that tool axis toward the block's notch, where the blue finder
 sees it (`opening.json` `notch_side`); the other way round only where that one has no way in (event `grip_way`).
+
+`acquisition.precheck` (`feed`, `rammp acquire`): before the plunge starts, the plunge, the scoop and the lift are
+planned as one motion and checked as they will run, so a refusal comes with nothing in the food: `feed` fails before
+the plunge with a message naming the part, the joint or link, the limit or box and how far along (event `precheck`;
+every clear check logs the nearest joint margin and, with `arm_links`, the nearest the arm came to a box). `use`
+(true): the checks the scoop and the lift already got only once the plunge (and the scoop) had moved -- our tip floor,
+the utensil against our boxes, joint limits -- run before it; a clear bite moves exactly as before. Off by default and
+not yet tried on the robot: `joint_margin_deg` (0): every limited joint at least this far from its limit over the
+whole motion; `arm_links` (false): the arm's links, the 2F-85 and the fork's block (`planner.arm_spheres`, RAMMP-CuRobo's
+spheres) kept out of our boxes (the fork's stand where the pick left it, the user) on OVER, the plunge, the scoop and
+the lift -- the planner checks the arm's links only on its own paths. Preset `scoop-precheck`.
 Null, or no notch seen: as before.
 
 ## Parameters

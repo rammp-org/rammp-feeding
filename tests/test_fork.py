@@ -4,7 +4,7 @@ food_detect_start, perceive, acquire, the presentation, retract, home: tests/tes
 rammp put-fork (the stand found again by its strip).
 
     python3 tests/test_fork.py [--fakes] [--top] [--force] [--motion] [--blue [--move DX,DY,DEG] [--gone] [--cad]
-                               [--looks N]] [--held [--lost]] [--rise M]
+                               [--looks N]] [--held [--lost]] [--rise M] [--precheck [--refused]] [--stand DX,DY]
         --fakes: the stand, the food and the mouth the module's own stand-ins (rammp_feeding/fakes.py), where the fake
         robot has them
         --top: a holder the fork leaves straight up (utensil.pick.holder top): put back where it was picked from, the
@@ -21,6 +21,11 @@ rammp put-fork (the stand found again by its strip).
         --held: the fork's hold checked before the swing and the approach (utensil.pick.held_check); --lost: the block
         slides off the fingers in the scoop -- the bite stopped before the swing, nothing moved, "REFUSED AS EXPECTED"
         --rise: straight up M (m) clear of the holder before the first planned move (utensil.pick.home_rise_m)
+        --precheck: the scoop-precheck preset's switches (acquisition.precheck.arm_links, joint_margin_deg 2): the
+        arm's wrist and gripper kept off the stand on the bite's acquisition, checked before its plunge; --refused:
+        the gripper or the wrist reaches the stand in the scoop -- the bite refused after OVER, before the plunge,
+        nothing moved past OVER, "REFUSED AS EXPECTED"
+        --stand: the stand moved (m, m) from the site's place before the pick
 
 What it checks: the order of the gripper's commands and where the fingers are at each, the moves' refusals and
 geometry, the fork's state across the three. What it cannot: the opening's fit, contact (the block is rendered).
@@ -74,6 +79,10 @@ def main() -> int:
     if held:
         cfg["utensil"]["pick"]["held_check"].update(use=True)
     cfg["utensil"]["pick"].update(home_rise_m=rise)
+    precheck = "--precheck" in sys.argv
+    sc.move_stand(*[float(v) for v in arg("--stand", "0,0").split(",")], 0.0)
+    if precheck:
+        cfg["acquisition"]["precheck"].update(arm_links=True, joint_margin_deg=2.0)
     move = [float(v) for v in arg("--move", "0,0,0").split(",")]
     gone = "--gone" in sys.argv
     if blue:
@@ -125,7 +134,17 @@ def main() -> int:
         scene_camera.locate(robot, None)
     detect(robot, arm)                               # the bite, as rammp feed runs it (the bite's force aside)
     assert perceive(robot, arm) == 0, "perceive"
-    acquire(robot, arm, _target(), record.stage("acquire"))
+    try:
+        acquire(robot, arm, _target(), record.stage("acquire"))
+    except MoveError as e:
+        if not (precheck and "--refused" in sys.argv and "before the plunge starts" in str(e)):
+            raise
+        moves = [e_ for e_ in events() if e_.get("kind") == "move"]
+        assert moves[-1]["label"] == "OVER", "refused, yet the arm moved past OVER: %s" % moves[-1]
+        assert [e_ for e_ in events() if e_.get("kind") == "precheck"][-1]["outcome"] == "refused"
+        print("REFUSED AS EXPECTED (%s)" % e)
+        return 0
+    assert "--refused" not in sys.argv, "the bite was not refused before the plunge"
     if lost:                                         # (the block slid off the open fingers in the scoop)
         robot.drop_fork()
         n = len(robot.goals)
@@ -172,13 +191,17 @@ def main() -> int:
     assert not fork.holding() and "hole" not in fork.state()
     assert any(o["name"] == "fork_stand" for o in scene.world()["obstacles"]), "the stand not kept in the world"
     assert g_at(arm, scene.captured("home")), "the put-back did not end home"
+    if precheck:
+        assert any(e["kind"] == "precheck" and e["outcome"] == "clear" and e.get("obstacle") == "fork_stand"
+                   for e in events()), "no precheck against the stand"
     print("THE FORK GOES THROUGH (picked up at %s, %d moves; a bite, %d moves; hung back, %d moves; %.1f s%s%s%s%s%s)"
           % (out["opening_m"], picked, fed, len(robot.moves) - picked - fed, time.time() - t0,
              "; fakes" if faked else "", "; a top holder" if top else "", "; every force switch on" if forced else "",
              "; both motion switches on" if motion else "",
              ("; blue" + (", the holder moved %s" % move if top else "")) if blue else "") +
           ("; the hold checked" if held else "") + ("; a %.2f m rise" % rise if rise else "") +
-          ("; %s looks at the holder" % arg("--looks", "1") if "--looks" in sys.argv else ""))
+          ("; %s looks at the holder" % arg("--looks", "1") if "--looks" in sys.argv else "") +
+          ("; the wrist checked off the stand before the plunge" if precheck else ""))
     return 0
 
 
