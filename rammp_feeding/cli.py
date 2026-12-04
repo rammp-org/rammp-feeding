@@ -38,6 +38,9 @@
     rammp turn DEG                 turned DEG about the vertical through the tip (counter-clockwise seen from above)
     rammp point-down               turned about the tip until the tool points straight down
     rammp joint J DEG              joint J (1..7) alone by DEG
+    rammp touch-table              straight down from here onto the table by touch (force.touch, force.table): where the
+                                   force first rose recorded as `rammp state` records it, for rammp kit calc touch-off;
+                                   then back off. The closed fingertips (or the fork) over bare table
     rammp tip DX DY                the utensil's tip seen DX, DY m (base frame) from where the tip model puts it, at the
                                    arm's pose now: tip_px moved to match (state_dir/wrist_mount.json). Never moves.
     rammp gripper open|close       open: the fork held; close: not held (in the opening after a stopped step: that step

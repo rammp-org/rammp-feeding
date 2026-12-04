@@ -170,6 +170,16 @@ force:                          # the arm driver's own estimate of the force on 
                                 # observer itself lags 25 ms)
   smooth_samples: 1             # (session kit) a guard judges the mean of this many readings (1, today: each alone);
                                 # the trace saved stays raw. 3: less observer noise, about 40 ms later
+  moving:                       # OFF by default (every guard as merged: a zero at its start, the force's level from it).
+    use: false                  # true: every ForceGuard that names no baseline of its own (the stand's, the plunge's,
+    baseline_s: [0.2, 0.5]      # the approach's and back-off's, drinking's set-down) judges the mean of its last
+    now_samples: 3              # now_samples readings against its mean baseline_s before, and nothing for the first
+    blank_s: 0.4                # blank_s of the move. Snorlax 12-03/04: /ee_state's bias moves with pose (2-5 N
+                                # between poses: ~0.1 N/mm on one vertical descent, 0.008-0.017 N/mm between holds in a
+                                # bag fit, mostly horizontal; the cause not settled) and the observer lags 25-40 ms -- the stand's guard tripped "3.1 N
+                                # across, 70 mm above its depth" in free air at the start of motion. The robot's
+                                # presets turn it on (rammp kit apply force-moving: the stand's along_n 1.5, across_n
+                                # 3 -- its traces that night reached 0.75 along, 2.2 across in free air on this rule)
   stand:                        # the fingers into the fork's block (pick) and the fork onto its seat (put-back), straight
     use: false                  # down at insert_mps (10 mm/s): along the way in = bottomed out / seated (within
     along_n: 3.0                # utensil.pick.seat_tol_m of the depth; higher: on the block's top, a miss); across it
@@ -178,6 +188,23 @@ force:                          # the arm driver's own estimate of the force on 
     bottomed_within_m: 0.008    # the fingers going in: stopped along the way in this close to their depth = on the
                                 # opening's floor (its depth read a little short: floor_clear_m is 4-8 mm); higher =
                                 # on the block's top, a miss
+    datum: false                # the fingers into the opening by touch (force.touch, a 1 N change against its moving
+    extra_m: 0.020              # baseline) onto its floor: fast at datum_fast_mps to slow_last_m above the floor the
+    slow_last_m: 0.010          # finder implies (its rim - the opening's depth; met there: the block's top or its walls,
+    datum_fast_mps: 0.025       # a miss), then at datum_mps to extra_m past it. The floor where the force first rose;
+    datum_mps: 0.010            # up floor_gap_m from it, then the fingers open there (their tips floor_gap_m over the
+                                # floor: the CAD's SOCK_FLOOR_GAP, 2 mm, the tips 36 mm under the block's top, where
+                                # their ridge seats in the socket's groove; at 32 mm it bears on its roof). Kept in
+    fast_baseline_s: [0.05, 0.1]  # utensil_state.json (socket_floor) with the hold's height (held_tool_z): the put-back
+    floor_gap_m: 0.002          # seats the block there. The opening's insert_m + floor_clear_m check is off with it (the
+    datum_fallback: false       # floor is the target). Nothing met by extra_m past: refused; datum_fallback: back up to
+                                # insert_m under the rim instead, reported. datum_fast_mps null: one slow segment from
+                                # hover (met higher than slow_last_m above the floor: a miss). The fast part's guard
+                                # against its force 0.1-0.05 s before (25 mm/s: 1.25-2.5 mm of drift-free travel)
+    lift_n: null                # the lift off the stand stops when the force on the tool changes by more than this (N,
+                                # against force.touch.baseline_s' moving baseline: the estimate's bias moves with pose,
+                                # up to several N over the 100 mm lift from a fixed zero): the block snug, dragging the stand.
+                                # null: off
   plunge:                       # the plunge into the bowl: the force back up the fork (along it)
     use: false
     above_food_n: 3.0           # above the food: the rim, or a wrong reading -- stopped, as the torque guard's stop there
@@ -185,6 +212,27 @@ force:                          # the arm driver's own estimate of the force on 
                                 # past this the tines are on the bowl's floor or the piece will not pierce ...
     floor_within_m: 0.010       # ... within this of the plunge's planned end: the floor -- the plunge ends there and the
                                 # scoop goes on from it; higher: stopped (too firm). The bite's 0.1 N is never sensed
+    persist_floor: false        # (with use) the floor met kept in scene_state.json (bowl_floor_touched: the tines' tip
+                                # where the force first rose); this meal's later plunges go no deeper than it +
+                                # utensil.punch_floor_margin_m, in place of bowl.floor_above_table_m over the table
+  touch:                        # force.touch(): a straight move that stops on contact and gives where the force first
+                                # rose (the datum). Every number here is a placeholder until the robot's noise in motion
+    mps: 0.010                  # and overtravel are measured (docs/session-kit.md): the speed (Snorlax at 5 mm/s: four
+    along_n: 1.0                # touches within 0.02 mm, overtravel 0-0.1 mm) and the change in the force back against
+    baseline_s: [0.2, 0.5]      # the way that is contact -- against its own mean 0.5 to 0.2 s before (a moving
+                                # baseline: the estimate's bias moves with pose, 0.008-0.1 N per mm on Snorlax; a fixed zero
+                                # can false-trip over a long move). null: from the zero at the start
+    now_samples: 3              # ... the present the mean of the last this many readings (Snorlax's script: 3)
+    blank_s: 0.4                # ... and nothing judged for the first this long of the move (the start of motion's
+                                # spike), nor until baseline_s has readings after it: 0.6 s, 6 mm at 10 mm/s
+    across_n: 2.0               # across the way: jammed (where the caller gives none)
+    torque_limit_nm: 6.0        # the joint-torque step guard during a touch (a backstop over the force)
+    min_gain: 0.7               # refused where the driver's estimate reports less than this share of a force along the
+    min_lever_m: 0.10           # way (its damped inverse near a singularity), or a newton along it makes less than this
+                                # N.m at the joints (under their torque noise)
+  table:                        # rammp touch-table: the closed fingertips straight down onto the table where the arm is,
+    max_m: 0.06                 # at most this far, the onset recorded as `rammp state` records (rammp kit calc touch-off
+    back_off_m: 0.005           # reads it), then back off this far
 
 acquisition:
   over_speed_mps: 0.15

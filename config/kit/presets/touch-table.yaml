@@ -1,0 +1,10 @@
+title: "the table's height by touch: rammp touch-table, then kit calc touch-off (force.touch; no switch)"
+why: |
+  The closed fingertips over bare table, about 30 mm above it (rammp down). rammp touch-table goes straight down at
+  10 mm/s until the force back up changes by 1 N in 0.2-0.5 s (at most force.table.max_m, 60 mm), records where the force first rose as
+  `rammp state` records the arm, and backs off 5 mm. Three to five at the stand mark, one at x 0.75, one with the
+  gripper tilted 20-40 deg (rammp joint 6 30); then rammp kit calc touch-off proposes workspace.table_height_m.
+  rammp kit eval touch judges each: latency, overtravel, and the spread of the latest five. Only the record is set here.
+test: touch
+set:
+  record.enabled: true

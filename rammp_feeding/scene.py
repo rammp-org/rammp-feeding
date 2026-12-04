@@ -252,7 +252,9 @@ def exempt(inside) -> tuple[list[tuple[float, float, float]], tuple[str, ...]]:
         st = stand_box()
         if st is not None:
             cols.append((st["position"][0], st["position"][1], float(cfg.utensil.pick.stand_radius_m)))
-    skip = tuple({"bowl": "bowl_", "stand": "fork_stand", "user": "user_"}[k] for k in inside)
+    if "table" in inside:                               # (a touch onto the table: the floor nowhere, its guard instead)
+        cols.append((0.0, 0.0, math.inf))
+    skip = tuple({"bowl": "bowl_", "stand": "fork_stand", "user": "user_"}[k] for k in inside if k != "table")
     return cols, skip
 
 

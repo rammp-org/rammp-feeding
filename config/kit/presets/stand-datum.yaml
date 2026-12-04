@@ -1,0 +1,13 @@
+title: "the fingers onto the fork block's floor by touch, up 2 mm before they open; the floor kept (force.stand.datum)"
+why: |
+  rammp pick-fork --start-at hover --stop-after hold, then rammp put-fork. The way in runs at 25 mm/s to 10 mm above
+  the floor the finder implies (met there: the block's top or its walls, a miss), then at 10 mm/s to 20 mm past it, and
+  stops on it (a 1 N change back up against a 0.2-0.5 s old baseline). Up floor_gap_m (2 mm: the tips 36 mm under the
+  block's top, the ridge in its groove), then the fingers open. No floor by 20 mm past: refused. utensil_state.json
+  keeps socket_floor and held_tool_z; the put-back seats the block at the hold's height. With force.stand.use (the
+  seat's guard) as force-stand sets it. rammp kit eval touch: latency and overtravel of the floor's touch.
+test: touch
+set:
+  record.enabled: true
+  force.stand.use: true
+  force.stand.datum: true

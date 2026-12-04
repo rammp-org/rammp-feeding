@@ -1,0 +1,10 @@
+title: "the bowl's floor the plunge meets kept for the meal's later plunges (force.plunge.persist_floor)"
+why: |
+  With the plunge's force guard (force-plunge). The floor met within floor_within_m of the planned end is kept in
+  scene_state.json (bowl_floor_touched, until the next locate-scene); later plunges go no deeper than it + the punch
+  margin, instead of the configured bowl floor over the table.
+test: force
+set:
+  record.enabled: true
+  force.plunge.use: true
+  force.plunge.persist_floor: true

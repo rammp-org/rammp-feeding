@@ -92,6 +92,8 @@ class FakeTrajectory:
         return (-6, "PREEMPTED") if self.cancelled else (0, "")
 
     def cancel(self, wait_s: float = 2.0) -> None:
+        for _ in range(int(self.robot.stop_lag_steps)):   # (the driver halting: the arm runs on this many samples)
+            self.step()
         self.cancelled = True
 
 
@@ -129,6 +131,9 @@ class FakeRobot:
         self.wrench_fn = None                           # (robot) -> [fx fy fz tx ty tz]: /ee_state (None: zeros)
         self.ee_stale = False                           # True: /ee_state stopped (its readings too old)
         self.ee_reads = 0
+        self.ee_delay = 0                               # /ee_state this many readings behind the arm (the observer's lag)
+        self._ee_past: list = []
+        self.stop_lag_steps = 0                         # a cancelled goal runs on this many 10 ms samples (the halt)
         self.contact_profiles: list[str] = []           # set_contact_profile(): the profiles asked for, in order
         self.contact_refuse = False                     # True: the driver refuses them
         self.goals: list[dict] = []                     # execute(): impedance gains, replace, per goal
@@ -164,6 +169,9 @@ class FakeRobot:
             raise RobotError("no fresh force estimate on /ee_state (none in the last %.2f s)" % max_age_s)
         self.ee_reads += 1
         w = np.zeros(6) if self.wrench_fn is None else np.asarray(self.wrench_fn(self), float)
+        if self.ee_delay:
+            self._ee_past = (self._ee_past + [w])[-(int(self.ee_delay) + 1):]
+            w = self._ee_past[0]
         if not np.all(np.isfinite(w)):
             raise RobotError("the arm's force estimate (/ee_state) is NaN: the arm reports a fault")
         return time.time() + 1e-6 * self.ee_reads, w

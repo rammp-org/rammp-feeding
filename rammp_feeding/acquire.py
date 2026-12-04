@@ -80,11 +80,27 @@ def plunge_depth(u: dict, tip_z: float) -> tuple[float, Food]:
     if not float(A.plunge.food_height_range_m[0]) < height < float(A.plunge.food_height_range_m[1]):
         raise MoveError("food %.0f mm tall is implausible -- re-measure" % (1000 * height))
     lowest = scene.workspace()["table_z"] + float(cfg.bowl.floor_above_table_m) + floor_m
+    touched = touched_floor()
+    if touched is not None:                             # (force.plunge.persist_floor: this meal's floor, as met)
+        lowest = touched + floor_m
     if tip_z - down < lowest:
         log.info("    the floor reads %.0f mm under the bowl's own floor (seen through it): stopping above that floor",
                  1000 * (lowest - (tip_z - down)))
         down, height = tip_z - lowest, (tip_z - u["gap_top"]) - (lowest - floor_m)
     return down, Food(height, floor_m)
+
+
+def touched_floor() -> float | None:
+    """force.plunge.persist_floor: the bowl's floor as a plunge met it this meal (scene_state.json bowl_floor_touched:
+    the tines' tip where the force first rose), else None."""
+    if not (bool(cfg.force.plunge.get("persist_floor", False)) and bool(cfg.force.plunge.get("use", False))):
+        return None
+    try:
+        from rammp_feeding.config import read_json, state_dir
+        got = read_json(state_dir() / "scene_state.json").get("bowl_floor_touched")
+    except FileNotFoundError:
+        return None
+    return None if not got else float(got["z"])
 
 
 def _speed(slow_at: float):
@@ -142,6 +158,12 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
             raise
         log.info("    the plunge met the bowl's floor %.0f mm above its planned end (%s): it ends here", 1000 * left, e)
         record.event("plunge_floor", left_m=left, felt=fg.hit)
+        if bool(FP.get("persist_floor", False)):   # (this meal's later plunges)
+            from rammp_feeding.config import persist
+            z = float(arm.tip(fg.hit.get("q_onset") or arm.q())[2])
+            persist("scene_state.json", bowl_floor_touched=dict(z=round(z, 5), xy=[round(float(v), 5) for v in
+                                                                                  arm.tip()[:2]], t=time.time()))
+            log.info("    the bowl's floor kept: z %.4f (the tines' tip where the force rose)", z)
         food = Food(food.height, food.floor_m + max(0.0, left))
         if scoop is not None:                         # (planned from the planned end: again from here)
             scoop = plan_scoop(arm, arm.q(), *arm.tool(), food)

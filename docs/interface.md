@@ -60,6 +60,64 @@ None has been tried on a robot yet.
 | `delivery.hold.use` | `false` | While the user takes the bite the arm is held in `motion.impedance.soft_hold`, its spring offset to carry the fork; pushed past `max_displacement_m` (40 mm): position control there, then the retract |
 | `force.stand.use` | `false` | Into the fork's block and onto its seat: force along the way in near the depth = bottomed out or seated; across it, or high = a miss, stopped and reported |
 | `force.plunge.use` | `false` | The plunge stops on force up the fork: `above_food_n` (3 N) above the food, `in_food_n` (10 N) in it; near the planned end that is the floor and the scoop goes on from there |
+| `force.stand.datum` | `false` | The fingers go into the fork's block by touch (`force.touch`): aimed `extra_m` (20 mm) past the floor the finder implies, stopped where the force back up changes by `force.touch.along_n` (1 N, against its moving baseline; met higher than halfway down the opening: the block's top, a miss), raised `floor_gap_m` (2 mm, the CAD's floor gap: the tips 36 mm under the block's top, the ridge in its groove) from where the force first rose, then opened. The floor and the hold's height are kept in `utensil_state.json` (`socket_floor`, `held_tool_z`); the put-back seats the block at the hold's height instead of the finder's rim |
+| `force.stand.lift_n` | `null` | A number: the lift off the stand stops when the force on the tool changes by more than it (against the moving baseline, `force.touch.baseline_s`): the block dragging the stand |
+| `force.plunge.persist_floor` | `false` | With `force.plunge.use`: the bowl floor the plunge meets is kept in `scene_state.json` (`bowl_floor_touched`, until the next `locate-scene`), and later plunges go no deeper than it + `utensil.punch_floor_margin_m` |
+| `utensil.pick.rim_z_from_table` | `false` | Both fork finders take the holder's rim height as `workspace.table_height_m` + `utensil.pick.rim_above_table_m` (a ruler), not from the depth or the opening's size; the mask or outline is laid on that height along the camera's rays (where it is across the table, and its turn, as found). Refused without both numbers |
+
+`force.moving.use` (`false`): every guard above and under `delivery` that names no baseline of its own (the stand's,
+the plunge's, the approach's and back-off's, drinking's set-down) judges the mean of its last `now_samples` (3) readings
+against its mean `baseline_s` ([0.2, 0.5] s) before, and nothing for the first `blank_s` (0.4 s) of the move nor until
+that baseline has readings. Off, each zeroes once at its start and judges the level from it, as merged: on Snorlax
+(12-03) the stand's guard tripped "3.1 N across, 70 mm above its depth" and "6.1 N across, 121 mm above" in free air
+(the estimate's bias changes with pose, 2-5 N between poses, and it lags 25-40 ms; see "The estimate's bias" below).
+The robot's presets turn it on
+(`rammp kit apply force-moving`: with the stand's `along_n` 1.5 N, `across_n` 3 N). Replayed through that night's
+stand traces (`tests/data/snorlax_20261203`, `unit_force.RobotTraces`): no trip where the fixed zero tripped in free air;
+free air reached 0.75 N along and 2.2 N across (the fork held, back into the stand); the floor 3.2-6 N along, met
+where the fixed zero met it or up to 0.1 s sooner.
+
+The estimate's bias (Snorlax, 12-03/04; the cause not settled): a standalone vertical descent in free air read about
+0.1 N per mm of travel; a fit of the `cycle-pick-2` bag finds the bias mostly horizontal (6.3 N before the pick, 8.4 N
+after) and changing 0.008-0.017 N per mm between holds; payload missing from the driver's URDF explains about 4 % of
+it, per-joint torque offsets fit better (one run: an inference). Either way a guard's zero taken once goes stale over a
+long move, and a short-baseline change does not.
+
+Without the datum, the fork's way in at `insert_m` 0.040 bottoms on the socket's floor (Snorlax: 4.3-5.4 N at the
+stop, the floor ~41 mm under the found rim): the case `force.stand.datum` replaces.
+
+Calibration still to redo on Snorlax: `wrist_mount.json`'s `tip_px` / `image_region_px` and `local.yaml`'s
+`utensil.glass_to_tip_m` (0.285) are the 2026-11-13 values for the old 28.5 cm fork (`site-t18` now sets
+`glass_to_tip_m` 0.205; `tip_px` / `image_region_px` are unchanged); redo them with the fjork (`rammp calibrate-wrist`,
+a ruler) before `feed` runs on the robot.
+
+A guarded stop that does not back off leaves its preload on whatever it met: the next move's joint-torque step guard
+sees it let go as a step. On Snorlax the old stand guard bottomed at ~41 mm with 5.3 N, and the lift then tripped the
+torque guard (J2 -15.6 to -19.4 N.m). `force.stand.datum` backs off `floor_gap_m` before the fingers open; the old
+stand guard (`_into`) does not. Drinking's set-down by touch lowers the fingers off the bar (no torque stop) before they
+close; its old `set_down.use` closes the fingers at the stop and the way out runs without the torque guard. The
+plunge's floor stop goes straight into the scoop, whose torque guard (`scoop`, 6 N.m) sees the preload let go.
+
+The joint-torque step guard's keys are exactly `guards.torque_step_nm.default` (2.5 N.m), `approach`, `plunge_in_food`,
+`scoop`, `free_space` and `fork` (`config/rammp.yaml`); any other key under it is ignored, and the move it was meant
+for keeps its own (most straight moves: `default`).
+
+`force.touch` (`rammp_feeding/force.py`) is the primitive these use: a straight move of the tool at `force.touch.mps`
+(10 mm/s) that stops when the force back against the way changes by `along_n` (1 N) from its own mean 0.5 to 0.2 s
+before (`baseline_s`: a moving baseline; the present the mean of the last `now_samples` 3, the first `blank_s` 0.4 s
+not judged, since the estimate's bias changes with the arm's pose (below); one vertical descent read ~0.1 N per mm on
+Snorlax in free air; null: from a zero taken at the start), returning where the force first
+passed (the datum: the reading's arrival, from the joints at that sample) and where the arm came to rest, then backs off
+the way it came. It is refused before moving where the driver's estimate sees a force along the way poorly: its damped
+inverse reporting under `min_gain` (0.7) of it, or a newton along it making under `min_lever_m` (0.10) N.m at the joints
+(near a singularity). A force across the way, or contact before the caller's minimum travel, stops it as a miss. The
+joint-torque step guard stays on during a touch at `torque_limit_nm` (6); `Arm.run` checks it before the force, and a
+touch it stops is still a contact (`met: torque`, its onset the force's first reading over the limit if one came, else
+where the arm stopped). `rammp touch-table` (no switch: a command)
+uses it to find the table under the closed fingertips at `force.table.max_m` (60 mm) at most, recording where for
+`rammp kit calc touch-off`. Every number is a placeholder until the robot's noise in motion and overtravel are measured
+(`rammp kit eval touch`). Every move's telemetry now carries its absolute start (`t0`), and a stopped move where the arm
+came to rest (`stop_t`, `stop_q`, `stop_tool`, `tool`, `cmd_tool`), for the evaluators' latency and overtravel.
 
 ## Motion switches
 
@@ -130,7 +188,7 @@ block's rows at the image's bottom (`back_look.occluded_rows`) clear of it. Each
 | `mock` | `false` | No hardware: every action answers at once, nothing moves |
 | `state_dir` | `/config` | The site's state folder (below) |
 | `runs_dir` | `/runs` | The run record's folder |
-| `record` | `false` | The run record (every stage's images, depth, telemetry, log): a debug setting |
+| `record` | `false` | The run record (every stage's images, depth, telemetry, log): a debug setting. `true` turns it on; `false` leaves it to the config layers (`record.enabled`: off by default, on with a kit preset such as `record-on`). To force it off over those: `config: "record.enabled=false"` |
 | `camera_profile` | `oak_d_pro` in the fragment | `config/camera/<name>.yaml`: the wrist camera |
 | `scene_camera_profile` | `oak_d_pro_w` in the fragment | `config/camera/<name>.yaml`: the scene camera |
 | `config` | `""` | Any other setting from `config/rammp.yaml`, as `"a.b=1,c=[1, 2]"` |

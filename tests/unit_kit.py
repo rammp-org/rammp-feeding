@@ -350,13 +350,15 @@ class Calcs(unittest.TestCase):
                 q = k.ik(T_believed, R, s) if hasattr(k, "ik") else None
                 if q is not None:
                     break
-            d = RUNS / ("20261210_09%02d00_state" % i)
+            what = "state" if i < 2 else "touch-table"              # (rammp touch-table: the onset, then backed off)
+            d = RUNS / ("20261210_09%02d00_%s" % (i, what))
             d.mkdir(parents=True, exist_ok=True)
             T_noisy = T_believed + rng.normal(0, 0.0005, 3)
-            (d / "session.json").write_text(json.dumps(dict(what="state")))
-            (d / "events.jsonl").write_text(json.dumps(dict(kind="at", name="now", joints=list(q or [0] * 7),
-                                                            tool=T_noisy.tolist(), rot=R.tolist(),
-                                                            tool_from_flange=[0, 0, 0.134])) + "\n")
+            (d / "session.json").write_text(json.dumps(dict(what=what)))
+            at = dict(kind="at", name="now" if i < 2 else "touch", joints=list(q or [0] * 7), tool=T_noisy.tolist(),
+                      rot=R.tolist(), tool_from_flange=[0, 0, 0.134])
+            after = [] if i < 2 else [dict(at, name="now", tool=(T_noisy + [0, 0, 0.005]).tolist())]
+            (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [at] + after))
             runs.append(d.name)
         rc, out = quiet(kit_calc.touch_off, self.args(runs=runs, n=4, table=0.180, mark_x=0.6, beyond=0.0, urdf=None,
                                                       urdf_tool=0.134))
@@ -531,13 +533,28 @@ class Expected(unittest.TestCase):
         self.assertTrue(self.ev(fine, "find-fork")[1])                 # (and without it, a found opening passes)
 
     def test_rim_height_hint_names_the_way_to_pass_a_shimmed_holder(self):
+        """The rim judged against the run's table + the lip's CAD height (0.18 + 0.116 = 0.296 here)."""
         shimmed = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)],
-                        opening=dict(self.FOUND, centre=[0.6, 0.04, 0.316]))
+                        opening=dict(self.FOUND, centre=[0.6, 0.04, 0.316]), cfg={"workspace": {"table_height_m": 0.18}})
         c, ok = self.ev(shimmed, "find-fork")
         self.assertFalse(c["rim height"].ok)
-        self.assertIn("--with find_fork.rim_z_m=0.316", c["rim height"].criterion)
-        c, ok = self.ev(shimmed, "find-fork", withs=["find_fork.rim_z_m=0.316"])
+        self.assertIn("--with find_fork.rim_above_table_m=0.136", c["rim height"].criterion)
+        c, ok = self.ev(shimmed, "find-fork", withs=["find_fork.rim_above_table_m=0.136"])
         self.assertTrue(ok)
+        c, ok = self.ev(shimmed, "find-fork", withs=["find_fork.rim_z_m=0.316"])     # (a fixed height, as before)
+        self.assertTrue(ok)
+
+    def test_rim_height_from_the_robots_table(self):
+        """Snorlax 12-03: the table 0.145 by touch, the finder's rim 0.2636: within 10 mm of 0.145 + 0.116; with no
+        table in the run's config, not judged."""
+        run = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)],
+                    opening=dict(self.FOUND, centre=[0.6, 0.04, 0.2636]), cfg={"workspace": {"table_height_m": 0.145}})
+        c, ok = self.ev(run, "find-fork")
+        self.assertTrue(c["rim height"].ok, c["rim height"])
+        run = mkrun("find-fork", [dict(kind="done", command="find-fork", rc=0)],
+                    opening=dict(self.FOUND, centre=[0.6, 0.04, 0.2636]))
+        c, ok = self.ev(run, "find-fork")
+        self.assertIsNone(c["rim height"].ok)
 
     def guard_run(self, stopped=True):
         tr = np.array([[0.0, 0, 0, 0.1], [0.5, 0, 0, 4.5]] if stopped else [[0.0, 0, 0, 0.1], [0.5, 0, 0, 0.2]])
@@ -661,12 +678,24 @@ class DrinkRuns(unittest.TestCase):
     def test_cup_landing_not_judged_says_why(self):
         c = self.put_down(set_down=False)
         self.assertIsNone(c.ok)
-        self.assertTrue(c.value.startswith("not judged: drinking.set_down.use is off"), c.value)
+        self.assertTrue(c.value.startswith("not judged: drinking.set_down.use and .touch are off"), c.value)
         d = mkrun("drink_pick", [dict(kind="done", command="pick", rc=0)])
         t, checks, run = kit_eval.evaluate(d, "drink")
         c = {x.name: x for x in checks}["cup landing"]
         self.assertIsNone(c.ok)
         self.assertTrue(c.value.startswith("not judged: no 'set the cup down'"), c.value)
+
+
+class CupLetGo(unittest.TestCase):
+    def test_the_release_check_judged(self):
+        for ok, want in ((True, True), (False, False)):
+            d = mkrun("drink_put_down", [dict(kind="release_check", diff_n=0.3 if ok else 6.8, max_n=1.0, ok=ok),
+                                         dict(kind="done", command="put-down", rc=0)])
+            t, checks, run = kit_eval.evaluate(d, "drink")
+            self.assertIs({x.name: x for x in checks}["cup let go"].ok, want)
+        d = mkrun("drink_put_down", [dict(kind="put_down"), dict(kind="done", command="put-down", rc=0)])
+        t, checks, run = kit_eval.evaluate(d, "drink")
+        self.assertIsNone({x.name: x for x in checks}["cup let go"].ok)
 
 
 class DrinkHandle(unittest.TestCase):
@@ -862,13 +891,58 @@ class Drinking(unittest.TestCase):
 
     def test_shipped_drink_presets_check_where_its_defaults_are_loaded(self):
         f = WORK / "drinking_defaults.yaml"
-        f.write_text("drinking:\n  set_down:\n    use: false\n  delivery:\n    wait_open: true\n")
-        os.environ["RAMMP_DEFAULTS"] = str(f)
+        f.write_text("drinking:\n  set_down:\n    use: false\n    touch: false\n  delivery:\n    wait_open: true\n"
+                     "  lift_check:\n    use: false\n  handle:\n    z_from_table: false\n  touch_bar:\n    use: false\n"
+                     "  release_check:\n    use: false\n")
+        os.environ["RAMMP_DEFAULTS"] = str(f)          # (drinking's config/drinking.yaml, the keys these presets set)
         base = kit.defaults()
         for n in ("drink-guard-approach", "drink-guard-back-off", "drink-hold", "drink-sensitive", "drink-set-down",
-                  "all-new-off"):
+                  "drink-touch-bar", "drink-set-down-touch", "drink-handle-z", "drink-lift-check", "drink-release-check", "all-new-off"):
             for k, v in kit.load_preset(n)["set"].items():
                 self.assertIsNone(kit.check_value(k, v, base), "%s: %s" % (n, k))
+
+
+class CupWalk(unittest.TestCase):
+    """The cup found before a pick and after its put-down: the walk printed by kit eval drink, and kit calc cup-walk's
+    correction against it."""
+
+    def tearDown(self):
+        quiet(kit.revert, True)
+        (STATE / C.KIT_FILE).unlink(missing_ok=True)
+        C.reload()
+        for d in RUNS.glob("20261211_07*"):
+            shutil.rmtree(d)
+
+    @staticmethod
+    def found(name, p, yaw_deg):
+        d = RUNS / ("20261211_07%s_%s" % (name, "drink_find_handle"))
+        (d / "find").mkdir(parents=True)
+        (d / "session.json").write_text(json.dumps(dict(what="drink_find_handle")))
+        (d / "events.jsonl").write_text(json.dumps(dict(kind="done", command="find-handle", rc=0)) + "\n")
+        n = np.radians(yaw_deg)
+        z = np.array([np.cos(n), np.sin(n), 0.0])
+        R = np.stack([[0.0, 0.0, 1.0], np.cross(z, [0.0, 0.0, 1.0]), z], 1)
+        (d / "find" / "handle.json").write_text(json.dumps(dict(handle=dict(p=list(p), R=R.tolist()))))
+        return d
+
+    def test_the_walk_and_its_correction(self):
+        self.found("0000", [0.60, -0.10, 0.25], 170.0)
+        after = self.found("0100", [0.618, -0.085, 0.25], 155.0)          # (18 mm +x, 15 mm +y, turned -15 deg)
+        rows = [x for x in kit_eval.walk_checks(kit_eval.Run.load(after))]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("the handle 23 mm (+18, +15), turned -15.0 deg", rows[0].value)
+        rc, out = quiet(kit_calc.cup_walk, self.args(runs=None, n=6, max_m=0.06, max_deg=30.0))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(C.cfg.get("drinking.set_down.yaw_back_deg"), 15.0)
+        self.assertEqual(list(C.cfg.get("drinking.set_down.offset_m")), [-0.018, -0.015])
+        self.found("0200", [0.70, 0.0, 0.25], 155.0)                       # (moved by hand: refused)
+        rc, out = quiet(kit_calc.cup_walk, self.args(runs=None, n=6, max_m=0.06, max_deg=30.0))
+        self.assertEqual(rc, 1)
+        self.assertIn("not proposed", out)
+
+    def args(self, **kw):
+        import argparse
+        return argparse.Namespace(**dict(dict(yes=True), **kw))
 
 
 class SiteSet(unittest.TestCase):

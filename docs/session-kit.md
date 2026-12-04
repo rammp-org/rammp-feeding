@@ -11,8 +11,8 @@ wrapper (porting.md), so it reads and writes the same state folder (`/srv/rammp_
   `docker run --rm ghcr.io/rammp-org/rammp-feeding:latest cat /module_ws/install/rammp_feeding/share/rammp_feeding/tools/rammp-dev | sudo tee /usr/local/bin/rammp-dev >/dev/null && sudo chmod 755 /usr/local/bin/rammp-dev`
 - On the Mac: `cp tools/mac/rammp-kit.conf.example ~/.config/rammp-kit.conf`, then set `ROBOT=` to the robot's
   address. The address lives only in that file.
-- `rammp kit apply record-on`. Evaluators read the run record. For the node's own runs, also set its `record`
-  parameter to true in the sheppy TUI: the parameter wins over every file.
+- `rammp kit apply record-on`. Evaluators read the run record. The node's own runs follow it too: its `record`
+  parameter at `false` (the default) leaves the record to the config layers; `true` turns it on whatever they say.
 
 ## Settings: presets
 
@@ -50,6 +50,27 @@ naming its `config/drinking.yaml`); elsewhere `apply` notes it and `doctor` warn
 `sheppy restart feeding` after an apply. `rammp` commands read it at their next run. `rammp check` shows a WARN row
 whenever a layer is present.
 
+### Contact as the datum (force.touch), one at a time
+
+Each preset turns on one item; `rammp kit apply all-new-off` turns them all off again. Thresholds are placeholders
+until the robot's numbers exist: take those first (`touch-table`, below).
+
+| preset | what it turns on | run | judge |
+|---|---|---|---|
+| `force-moving` | `force.moving.use`, the stand's `along_n` 1.5, `across_n` 3 | any guarded move: the stand's descent first (`rammp pick-fork --start-at hover --stop-after in`) | `rammp kit eval force` |
+| `touch-table` | nothing (the record): `rammp touch-table` is a command | the closed fingertips about 30 mm over bare table, `rammp touch-table`, 5 times at the mark, once at x 0.75, once tilted (`rammp joint 6 30`) | `rammp kit eval touch` (latency, overtravel, repeatability), then `rammp kit calc touch-off` |
+| `stand-datum` | `force.stand.use`, `force.stand.datum` | `rammp pick-fork --start-at hover --stop-after hold`, then `rammp put-fork` | `rammp kit eval touch`, `rammp kit eval put-fork` |
+| `lift-drag` | `force.stand.lift_n: 3.0` | `rammp pick-fork --start-at lift --stop-after lift` | `rammp kit eval force --expect clear` |
+| `rim-from-table` | `utensil.pick.rim_z_from_table`, `rim_above_table_m: 0.116` | `rammp find-fork` | `rammp kit eval find-fork` |
+| `plunge-floor` | `force.plunge.use`, `force.plunge.persist_floor` | `rammp acquire` twice | `rammp kit eval force` |
+| `drink-touch-bar` | `drinking.touch_bar.use` | `rammp-drink pick --stop-after hold` (empty cup first) | `rammp kit eval touch` |
+| `drink-set-down-touch` | `drinking.set_down.touch` | `rammp-drink put-down` | `rammp kit eval drink` |
+| `drink-handle-z` | `drinking.handle.z_from_table` | `rammp-drink find-handle` | `rammp kit eval drink` |
+| `drink-release-check` | `drinking.release_check.use` | `rammp-drink pick`, then `rammp-drink put-down` | `rammp kit eval drink` ("cup let go") |
+| `drink-lift-check` | `drinking.lift_check.use` (give `--set drinking.mug.weight_n=N`) | `rammp-drink pick` | `rammp kit eval drink` |
+
+The drinking presets need drinking's image built on this feeding (drinking #11's `FEEDING_REF`).
+
 ## Snorlax's site values (2026-12-04)
 
 `config/machines/snorlax.yaml` is a copy of the robot's `local.yaml` with the kit layer folded in, as of the night of
@@ -71,7 +92,8 @@ Also measured: the fingertips end 47.9 mm past the URDF tool frame; the holder l
 
 Open: the CAD says the socket is 38.0 mm deep (`blue_rim.SOCKET_DEPTH`), the robot touched its floor at about 41 mm. The
 insert check uses `opening_m[2]` when set, else `SOCKET_DEPTH`, so `site-t18` passes only because of the 0.046 there.
-`force.stand.across_n: 12` (default 3 false-trips in free air) is interim, until the moving-baseline guard.
+`force.stand.across_n: 12` (default 3 false-trips in free air) is interim, until the moving-baseline guard (`rammp kit apply force-moving`: along 1.5 N, across 3 N on the
+sliding reference; apply it after the site layer so its `across_n` wins).
 
 ## Judging a test: evaluators
 
@@ -79,14 +101,15 @@ insert check uses `opening_m[2]` when set, else `SOCKET_DEPTH`, so `site-t18` pa
 rammp kit eval                      the latest run, the test picked from its command
 rammp kit eval pick-fork            the latest pick-fork run
 rammp kit eval force --expect trip --gauge 5.1   force tests take the gauge reading (it is asked if not given)
-rammp kit eval find-fork --with find_fork.rim_z_m=0.30   override one criterion for this run
-rammp kit eval find-fork --with find_fork.rim_z_m=0.316  holder raised on 20 mm shims (0.306 for 10 mm): the default 0.296 fails it
+rammp kit eval find-fork --with find_fork.rim_z_m=0.30   override one criterion for this run (a fixed rim height)
+rammp kit eval find-fork --with find_fork.rim_above_table_m=0.136  holder raised on 20 mm shims (0.126 for 10 mm)
 rammp kit eval find-fork --expect refuse    the finder is meant to refuse (fork block removed, opening turned past max_turn_deg)
 rammp kit eval force --expect trip          guard test, contact expected: the stop, rc 8 and the refused presentation are the PASS
 rammp kit eval force --expect clear         guard test, no contact: still no stop, no refusal, peak under 0.7 of the limit
 rammp kit eval force --rest                 a force trace recorded with the arm still: noise judged as a standard deviation
 rammp kit eval overlook --answer pieces=6   the pieces placed in the bowl (asked if not given): the first look keeps them all
 rammp kit eval drink                        after rammp-drink find-handle (or pick): the handle's points, tilt, height, opening
+rammp kit eval touch                        a run with touches (rammp touch-table, the fork's floor, the cup's bar and set-down)
 ```
 
 Without `--expect`, a stop, a refusal or an rc other than 0 is a FAIL, as before.
@@ -97,14 +120,15 @@ Results are kept in the run folder as `kit_eval.json`. The criteria are in `conf
 | test | passes when |
 |---|---|
 | every test | command rc 0, no stop or refusal, each move done and at most 0.3 s over plan, least joint margin at least 10 deg, no re-timing fallback |
-| find-fork | opening found (`--expect refuse`: refused instead), rim at z 0.296 ± 0.010 m, within 50 mm of the tape mark; blue: depth and size heights agree within 8 mm; `--compare`: blue and SAM3 within 3 mm and 5 deg |
+| find-fork | opening found (`--expect refuse`: refused instead), rim at the run's `workspace.table_height_m` + 0.116 (the holder's lip by CAD) ± 0.010 m (`find_fork.rim_z_m`: a fixed height instead), within 50 mm of the tape mark; blue: depth and size heights agree within 8 mm; `--compare`: blue and SAM3 within 3 mm and 5 deg |
 | pick-fork | J6 at the lift's top -110 deg or higher (less negative; its limit is -119.75, so at least 9.75 deg of margin; designed -103.8); with quick-way-in, find to grasp at most 3 s |
 | put-fork | the way back ends within 1 deg of fork_look; seated; back-look: the empty holder's lip above image row 340 |
 | retime | every re-timed path within 2 deg of the sent path at a lag of at most 0.25 s; asks whether the food stayed on |
 | swing | ends within 1 deg of deliver.json's joints |
 | force | zero offset at most 3 N (the mean of the readings before the move: an offset, not noise); at rest (`--rest`, 10 s or more): standard deviation of each axis at most 0.3 N; no contact expected: peak under 0.7 of the limit; contact expected: tripped, with the gauge at most 2 N over the limit (rc 8 and a refused presentation then expected) |
+| touch | each touch met along its way (where: the tip's z where the force first rose, how far along, how far on, how soon at rest); from the onset to the arm at rest at most 150 ms, and at a touch's speed (10 mm/s or less) at most 1.5 mm on past the onset; `rammp touch-table` runs: the latest 3-5 touches' heights within 1.5 mm of each other. The same latency and overtravel rows appear in `force` for any guard's stop. Placeholders until robot numbers exist |
 | hold | stiffness 0.03 to 0.7 N/mm, offset at most 8 deg |
-| drink | the handle found with at least 1000 depth points (the engine takes 80; 95-124 came with a normal 71-78 deg wrong), its face at most 10 deg off vertical, its centre within 20 mm of the table (`drinking.table.height_m`, else `workspace.table_height_m`) + `drinking.mug.handle_centre_above_bottom_m` (signed error printed: the synthetic views found it 11-15 mm high), an opening found (its size printed); the cup set down within 15 mm of where it stood (needs `drinking.set_down.use`; else the row says "not judged" and why); the run folders are drinking's `drink_pick`, `drink_sip`, `drink_put_down`, `drink_drink`, `drink_find_handle` |
+| drink | the handle found with at least 1000 depth points (the engine takes 80; 95-124 came with a normal 71-78 deg wrong), its face at most 10 deg off vertical, its centre within 20 mm of the table (`drinking.table.height_m`, else `workspace.table_height_m`) + `drinking.mug.handle_centre_above_bottom_m` (signed error printed: the synthetic views found it 11-15 mm high), an opening found (its size printed); the cup set down within 15 mm of where it stood (needs `drinking.set_down.use`; else the row says "not judged" and why; with `drinking.set_down.touch` the landing is judged against the hang the bar's touch measured, the log's "landed N mm above where it would"); with `drinking.release_check`, the cup off the fingers after the put-down (the force in front of the handle within 1 N of the empty fingers' there before the pick; else "not judged"); the cup's walk (INFO) between each two finds of the handle that follow each other, in this run or from the previous drinking run's last; the run folders are drinking's `drink_pick`, `drink_sip`, `drink_put_down`, `drink_drink`, `drink_find_handle` |
 | overlook | pieces kept on the first look equal to `--answer pieces=N` (within `overlook.pieces_off_max`, 0); no piece kept (perceive's "no food in the bowl" or "no piece is pickable") is a FAIL; INFO: how many food detections the size filter (`perception.min_box_side_px`) dropped, and the kept boxes' short side in px |
 | bite, poses | the general checks plus that test's own events |
 
@@ -121,6 +145,9 @@ rammp kit calc touch-off                    the latest `rammp state` runs, finge
                                             tool-frame verdict (0.134 m with puck vs 0.120 m without)
 rammp kit calc force-threshold --key delivery.approach_n --gauge 6   the no-contact peaks and the gauge -> the threshold with margin
 rammp kit calc carry-caps --slip slid       food slid (or fell) on carrying moves -> lower carrying caps
+rammp kit calc cup-walk                     the handle found before a pick and after its put-down (rammp-drink find-handle,
+                                            the cup untouched between) -> drinking.set_down.yaw_back_deg and offset_m
+                                            moved against the walk; another cycle and again measures what is left
 rammp kit replay                            the blue finder again on the last run's saved frame (no robot)
 ```
 

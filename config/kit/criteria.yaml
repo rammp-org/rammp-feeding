@@ -8,7 +8,9 @@ move_overrun_s: 0.3           # a move's run time at most this over its planned 
                               # within 0.3 s of plan)
 
 find_fork:                    # sheet ORDER 2 (rammp find-fork from fork_look)
-  rim_z_m: 0.296              # the opening's rim height, base frame ...
+  rim_z_m: null               # the opening's rim height, base frame (a number: this, as before) ... null: the run's
+  rim_above_table_m: 0.116    # workspace.table_height_m (a touch-off) + this: the Fjork holder's lip by its CAD (the
+                              # sheet's 0.296 was a 0.18 m table + 0.116; Snorlax 12-03: 0.2636 on 0.145 by touch, 0.1186)
   rim_z_tol_m: 0.010
   mark_xy_m: [0.600, 0.040]   # ... its centre within mark_tol_m of the stand's tape mark
   mark_tol_m: 0.050
@@ -41,6 +43,11 @@ force:                        # feeding #5, drinking #4 (with --expect trip / cl
   bias_max_n: 3.0             # NOT noise: the zero, the mean of the 10 readings (0.2 s) a guarded move takes before it
                               # starts -- the observer's offset with the fork or cup in hand (force.py: ~0.5 N, a cup
                               # several N) -- its length at most this. A separate check, "zero offset", beside the std
+  latency_max_s: 0.15         # a guard's stop: its onset reading (the first over the limit) to the arm at rest, at most
+                              # this (the audit's estimate 70-130 ms: 2 readings, the poll, the cancel, the halt)
+  overtravel_max_mm: 1.5      # ... and the tool on along the way after the onset at most this -- judged at a touch's
+  touch_speed_max_mps: 0.012  # speed only (at most this at the onset: force.touch.mps 10 mm/s); faster, printed only
+  touch_repeat_mm: 1.5        # rammp kit eval touch: the touches' datum heights (where the force rose) within this
 
 drink:                        # drinking #4 (the cup's put-down, drinking.set_down.use on)
   landed_within_mm: 15.0      # the cup set down at most this far above where it stood (drinking.set_down.landed_within_m)

@@ -1,0 +1,16 @@
+title: "every force guard on a moving baseline: the change over the last 0.2-0.5 s, the first 0.4 s blanked (force.moving)"
+why: |
+  Snorlax 12-03/04: /ee_state's bias moves with pose (0.008-0.1 N per mm by the measure; the cause not settled) and it
+  lags 25-40 ms, so a guard's zero at its start
+  false-trips (the stand's: "3.1 N across, 70 mm above its depth" and "6.1 N across, 121 mm above" in free air). On,
+  every guard that names no baseline of its own judges the mean of its last 3 readings against its mean 0.5-0.2 s
+  before, nothing for the first 0.4 s (the rule of the robot's touch script: four table touches within 0.02 mm). The
+  stand's limits to 1.5 N along, 3 N across with it: replayed through that night's stand traces (tests/data/
+  snorlax_20261203), free air reached 0.75 N along and 2.2 N across (the fork held, going back into the stand), the
+  floor 3.2-6 N along. For the robot's site: keep it on with the site preset.
+test: force
+set:
+  record.enabled: true
+  force.moving.use: true
+  force.stand.along_n: 1.5
+  force.stand.across_n: 3.0
