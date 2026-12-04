@@ -21,3 +21,12 @@ set:
   drinking.handle.inlier_m: 0.12
   # 25 px was set for a camera with 3.26x the px/mm: here (fx 398.44, look 0.347 m) a 20 mm cube is 22.6-25 px; 15 = ~13 mm
   perception.min_box_side_px: 15
+  # demo cup's grasp depth: the printed fingertips end 130 mm from the camera glass (ruler, Snorlax): 21.6 mm past the
+  # tool frame by fingertips_in_tool (the twin's model: ~40). z 0.048 stops them 6-36 mm short of the handle's front
+  # face (the hold opens fully: "missed the handle"); 0.008 puts them 16-35 mm past it, the ridges in its 14 mm frame
+  drinking.grasp.inside_bottom_m: [0.005, 0.0, 0.008]
+  drinking.grasp.inside_top_m: [0.032, 0.0, 0.008]
+  drinking.grasp.lifted_m: [0.185, 0.0, 0.008]
+  drinking.mug.tip_in_tool_m: [-0.0853, 0.0713, 0.135]   # the cup 40 mm nearer the tool with that z (ruler-check it)
+  # the window placed from its top bar and front face (rammp-drinking#10): unset, the aim is 6-14 mm high from above
+  drinking.handle.window_m: [0.107, 0.064]
