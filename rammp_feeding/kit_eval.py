@@ -889,6 +889,12 @@ def ev_drink(run: Run, c: dict, o) -> list[Check]:
             out.append(Check(k, True, json.dumps({x: e[x] for x in e if x not in ("t", "kind", "handle")},
                                                  default=str)[:120]))
     out.append(cup_landing(run, c))
+    for e in run.kind("release_check"):                 # (drinking.release_check: the cup left the fingers)
+        out.append(Check("cup let go", bool(e.get("ok")), "%.1f N from the empty fingers' reading in front of the "
+                         "handle" % float(e.get("diff_n", float("nan"))), "<= %.1f N" % float(e.get("max_n", 1.0))))
+    if run.kind("put_down") and not run.kind("release_check"):
+        out.append(Check("cup let go", None, "not judged: drinking.release_check off (put_down reports the gripper "
+                         "closed, not the cup off the fingers)"))
     if force_traces(run) or run.kind("force_stop"):
         out += ev_force(run, c, o)
     for q, key in (("the cup stayed level, nothing spilled? y/n", "spill"), ("the straw reached the mouth? y/n", "straw")):

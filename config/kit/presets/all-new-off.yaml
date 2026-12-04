@@ -33,3 +33,4 @@ set:
   drinking.handle.z_from_table: false       # drinking #11 (touch)
   drinking.touch_bar.use: false
   drinking.set_down.touch: false
+  drinking.release_check.use: false

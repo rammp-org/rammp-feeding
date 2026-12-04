@@ -683,6 +683,18 @@ class DrinkRuns(unittest.TestCase):
         self.assertTrue(c.value.startswith("not judged: no 'set the cup down'"), c.value)
 
 
+class CupLetGo(unittest.TestCase):
+    def test_the_release_check_judged(self):
+        for ok, want in ((True, True), (False, False)):
+            d = mkrun("drink_put_down", [dict(kind="release_check", diff_n=0.3 if ok else 6.8, max_n=1.0, ok=ok),
+                                         dict(kind="done", command="put-down", rc=0)])
+            t, checks, run = kit_eval.evaluate(d, "drink")
+            self.assertIs({x.name: x for x in checks}["cup let go"].ok, want)
+        d = mkrun("drink_put_down", [dict(kind="put_down"), dict(kind="done", command="put-down", rc=0)])
+        t, checks, run = kit_eval.evaluate(d, "drink")
+        self.assertIsNone({x.name: x for x in checks}["cup let go"].ok)
+
+
 class DrinkHandle(unittest.TestCase):
     """drink's handle rows, from handle.json and the opening's log line (drinking's handle.find)."""
     UP = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]       # x up, the face's normal level (columns: x, y, n)
@@ -832,11 +844,12 @@ class Drinking(unittest.TestCase):
     def test_shipped_drink_presets_check_where_its_defaults_are_loaded(self):
         f = WORK / "drinking_defaults.yaml"
         f.write_text("drinking:\n  set_down:\n    use: false\n    touch: false\n  delivery:\n    wait_open: true\n"
-                     "  lift_check:\n    use: false\n  handle:\n    z_from_table: false\n  touch_bar:\n    use: false\n")
+                     "  lift_check:\n    use: false\n  handle:\n    z_from_table: false\n  touch_bar:\n    use: false\n"
+                     "  release_check:\n    use: false\n")
         os.environ["RAMMP_DEFAULTS"] = str(f)          # (drinking's config/drinking.yaml, the keys these presets set)
         base = kit.defaults()
         for n in ("drink-guard-approach", "drink-guard-back-off", "drink-hold", "drink-sensitive", "drink-set-down",
-                  "drink-touch-bar", "drink-set-down-touch", "drink-handle-z", "drink-lift-check", "all-new-off"):
+                  "drink-touch-bar", "drink-set-down-touch", "drink-handle-z", "drink-lift-check", "drink-release-check", "all-new-off"):
             for k, v in kit.load_preset(n)["set"].items():
                 self.assertIsNone(kit.check_value(k, v, base), "%s: %s" % (n, k))
 
