@@ -87,8 +87,9 @@ Without the datum, the fork's way in at `insert_m` 0.040 bottoms on the socket's
 stop, the floor ~41 mm under the found rim): the case `force.stand.datum` replaces.
 
 Calibration still to redo on Snorlax: `wrist_mount.json`'s `tip_px` / `image_region_px` and `local.yaml`'s
-`utensil.glass_to_tip_m` (0.285) are the 2026-11-13 values for the old 28.5 cm fork; redo them with the fjork
-(`rammp calibrate-wrist`, a ruler) before `feed` runs on the robot.
+`utensil.glass_to_tip_m` (0.285) are the 2026-11-13 values for the old 28.5 cm fork (`site-t18` now sets
+`glass_to_tip_m` 0.205; `tip_px` / `image_region_px` are unchanged); redo them with the fjork (`rammp calibrate-wrist`,
+a ruler) before `feed` runs on the robot.
 
 A guarded stop that does not back off leaves its preload on whatever it met: the next move's joint-torque step guard
 sees it let go as a step. On Snorlax the old stand guard bottomed at ~41 mm with 5.3 N, and the lift then tripped the

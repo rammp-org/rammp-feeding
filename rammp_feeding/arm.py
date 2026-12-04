@@ -26,6 +26,7 @@ from typing import Callable, Sequence
 import numpy as np
 
 from rammp_feeding import record
+from rammp_feeding import config
 from rammp_feeding.config import cfg, unmeasured
 from rammp_feeding.geometry import densify, fold, joint_delta, max_step, rot_log, sphere_box_clearance, tilt_deg
 from rammp_feeding.kinematics import Chain
@@ -315,6 +316,12 @@ class Arm:
         if cal_tff is not None and np.linalg.norm(np.asarray(cal_tff, float) - self.kin.tool_from_flange_m) > 1e-3:
             log.warning("wrist_mount.json was calibrated with tool_from_flange_m=%s, but this URDF has %s -- "
                         "re-run rammp calibrate-wrist", cal_tff, np.round(self.kin.tool_from_flange_m, 4).tolist())
+        for f in config.NO_TOOL_FRAME:                  # (nothing is converted: the camera is placed as the file says)
+            log.warning("%s does not record which tool frame it was calibrated in (no tool_from_flange_m); this arm's "
+                        "tool frame is %.3f m. Verify the camera's place with a touch-off (rammp kit calc touch-off) or "
+                        "re-run rammp calibrate-wrist; once verified, add \"tool_from_flange_m\": [0, 0, %.3f] to the file "
+                        "to silence this", f, float(np.linalg.norm(self.kin.tool_from_flange_m)),
+                        float(np.linalg.norm(self.kin.tool_from_flange_m)))
         if held is None:
             self.cam = robot.camera_model("camera") if measured else None
             self.tip_tool = tip_in_tool(self.cam) if measured else None

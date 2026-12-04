@@ -55,6 +55,7 @@ def read_json(p: Path) -> dict:
 
 
 UNREADABLE: list[str] = []      # the state files the latest load() ignored as unreadable, "path: reason"
+NO_TOOL_FRAME: list[str] = []   # a wrist_mount.json the latest load() took that has no tool_from_flange_m (made before 0.7.1)
 KIT_FILE = "kit.yaml"           # the session kit's layer (rammp_feeding/kit.py), in state_dir beside local.yaml
 
 
@@ -122,7 +123,8 @@ def _numbers(m: dict, key: str, n: int) -> list:
 
 
 def load() -> Cfg:
-    global UNREADABLE
+    global UNREADABLE, NO_TOOL_FRAME
+    NO_TOOL_FRAME = []
     UNREADABLE = []                     # an unreadable local.yaml or wrist_mount.json: loaded as missing, named here
     c = yaml.safe_load((CONFIG / "rammp.yaml").read_text())
     for f in filter(None, (v.strip() for v in os.environ.get("RAMMP_DEFAULTS", "").split(","))):
@@ -172,6 +174,8 @@ def load() -> Cfg:
         else:
             if mount:
                 c["camera"]["mount"].update(mount)
+                if "tool_from_flange_m" not in m:       # (arm.py and kit doctor say so: the frame it was made in is unknown)
+                    NO_TOOL_FRAME.append(str(wm))
             if pixels:
                 c["utensil"].update(pixels)
     for k, v in sets:

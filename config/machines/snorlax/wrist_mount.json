@@ -1,0 +1,31 @@
+{
+ "camera": "oak_d_pro",
+ "utensil": "fork",
+ "tip_px": [
+  335.2,
+  265.0
+ ],
+ "image_region_px": [
+  313,
+  291,
+  401,
+  400
+ ],
+ "camera_in_tool_m": [
+  0.00565,
+  0.07312,
+  -0.10241
+ ],
+ "rotation_quat_xyzw": [
+  -0.003915,
+  0.010272,
+  0.999934,
+  0.003192
+ ],
+ "spread_m": 0.0075,
+ "spread_deg": 0.688,
+ "poses": 7,
+ "square_m": 0.04,
+ "t": 1794597975.6437879,
+ "note": "the mount: 20261113_191754_calibrate-wrist's views; tip_px and image_region_px: its fork pass's frames read by rammp-feeding 0.5.2's finder (the fork end-on)"
+}

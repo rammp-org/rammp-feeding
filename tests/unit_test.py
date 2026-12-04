@@ -2138,6 +2138,46 @@ class Profiles(unittest.TestCase):
         np.testing.assert_allclose(T[:3, 3], pose["xyz"])
         np.testing.assert_allclose(T[:3, :3], g.rot("z", 90.0), atol=1e-6)
 
+    def test_a_mount_file_without_its_tool_frame_is_warned_about_every_time_and_nothing_moves(self):
+        """wrist_mount.json made before 0.7.1 has no tool_from_flange_m (its frame is not recorded): the arm
+        says so on every build, names the arm's tool frame, and places the camera as the file says."""
+        from unittest import mock
+        from rammp_feeding import config as C
+        kin = chain(FakeRobot(Scene(), [0.0] * 7))
+        tool = float(np.linalg.norm(kin.tool_from_flange_m))
+
+        class NoCam(Held):
+            camera = False
+        before = cfg.camera.mount.get("camera_in_tool_m", None)
+        for _ in range(2):
+            with mock.patch.object(C, "NO_TOOL_FRAME", ["/s/wrist_mount.json"]), self.assertLogs("rammp", "WARNING") as logs:
+                Arm(FakeRobot(Scene(), [0.0] * 7), kin=kin, held=NoCam())
+            text = "\n".join(logs.output)
+            self.assertIn("/s/wrist_mount.json does not record which tool frame", text)
+            self.assertIn("touch-off", text)
+            self.assertIn("%.3f m" % tool, text)
+            self.assertIn("calibrate-wrist", text)
+        self.assertEqual(cfg.camera.mount.get("camera_in_tool_m", None), before)
+
+    def test_a_mount_file_with_its_tool_frame_is_not_flagged(self):
+        from rammp_feeding import config as C
+        d = Path(tempfile.mkdtemp(dir=WORK))
+        m = dict(camera="realsense_d405", camera_in_tool_m=[0.0, 0.07, -0.12], rotation_quat_xyzw=[0, 0, 1, 0])
+        env = dict(os.environ)
+        try:
+            os.environ["RAMMP_STATE_DIR"] = str(d)
+            (d / "wrist_mount.json").write_text(json.dumps(m))
+            os.environ["RAMMP_SET"] = os.environ.get("RAMMP_SET", "") + ",profiles.camera=realsense_d405"
+            C.load()
+            self.assertEqual(C.NO_TOOL_FRAME, [str(d / "wrist_mount.json")])
+            (d / "wrist_mount.json").write_text(json.dumps(dict(m, tool_from_flange_m=[0, 0, 0.134])))
+            C.load()
+            self.assertEqual(C.NO_TOOL_FRAME, [])
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+            C.load()
+
     def test_an_unreadable_state_file_is_a_missing_one(self):
         """A state file that cannot be parsed loads as missing and is named (the node starts, its log says so, and the
         actions answer not_set_up); never a crash."""
