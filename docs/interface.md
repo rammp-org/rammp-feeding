@@ -257,6 +257,15 @@ box, so `site-t18` sets 0. `site-t18` carries the Fjork holder's.
 Each action's result is logged as it goes back to the engine library (`[feed] result to the engine library after N
 s: returned ... / raised ...`) and recorded (event `action_result`), on success and on failure.
 
+`node.reply_retry` (true) and `node.reply_retry_s` (10.0): the action server's goal and result responses are sent
+again until the client's reply reader is matched (`rammp_feeding/reply_retry.py`). Without it, a client that sends
+right after it starts (a fresh `ros2 action send_goal`, or a client sending just after the node restarted) can miss its
+accept: rclpy (Humble) sends it once, gets the rmw's 100 ms timeout as a warning only, and runs the goal anyway. The
+node logs `reply retry installed` at start-up, `reply retry: accept response for goal <id> sent` for each goal, a
+warning when a response needed more than one attempt, and an error naming the goal when one never went out (the goal
+still runs, its status on `/feeding/execute_action/_action/status`). With an rclpy other than the Humble one it was
+written against it logs `reply retry NOT installed` and leaves rclpy as it is.
+
 ## Parameters
 
 | Name | Default | Meaning |
