@@ -589,8 +589,12 @@ class StandDatum(unittest.TestCase):
         seat = held + 0.0005                                         # (the block on its seat, the fingers as held)
         robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, 5.0, 0, 0, 0]
                                                                  if r.kin.fk(r.joints())[0][2] < seat else 0)
-        with setting({"force.stand.use": True, "force.stand.datum": True}):
+        from unittest import mock
+        with setting({"force.stand.use": True, "force.stand.datum": True}), \
+                mock.patch.object(fork.record, "event", wraps=fork.record.event) as ev:
             self.assertTrue(fork.put_down(robot, Arm(robot), g)["put_down"])
+        meant = [c.kwargs for c in ev.call_args_list if c.args[:1] == ("stop_meant",)]
+        self.assertTrue(any(m.get("label") == "into the stand" for m in meant), meant)   # (kit eval: the move's end)
         lowered = [m for m in robot.goals if m["positions"].shape[0] > 1]
         self.assertTrue(any(abs(robot.kin.fk(np.degrees(m["positions"][-1]))[0][2] - held) < 1e-3 for m in lowered))
 

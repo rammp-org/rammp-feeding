@@ -588,6 +588,34 @@ class Expected(unittest.TestCase):
         c, ok = self.ev(self.guard_run(stopped=False), "force", expect="clear")
         self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
 
+    def seat_run(self, peak, meant=True):
+        """The put-back's way onto the seat stopped by its guard (force.stand, a 1.5 N limit back along) where the
+        holder took the block: fork.py's _into calls that the move's end (stop_meant) -- the twin's 2.9 N."""
+        ev = [dict(kind="move", label="into the stand", planned_s=4.0, seconds=3.9,
+                   outcome="%.1f N back against the way it goes (at most 1.5)" % peak),
+              dict(kind="force_stop", label="into the stand", felt=dict(kind="along", along_n=peak))]
+        if meant:
+            ev.append(dict(kind="stop_meant", label="into the stand", done="seated", short_m=0.0004, along_n=peak))
+        ev.append(dict(kind="done", command="put-fork", rc=0))
+        d = mkrun("put-fork", ev)
+        np.savez(d / "100001.000_force_into_the_stand.npz", trace=np.array([[0.0, 0, 0, 0.1], [3.9, 0, 0, peak]]),
+                 base=np.zeros(6), limits=np.array([np.nan, 1.5, 3.0]), axis=np.array([0.0, 0, -1]))
+        return d
+
+    def test_the_seat_reached_by_contact_is_not_a_failed_move(self):
+        """Snorlax 12-04 (runs 065228): the one guarded seat stop read 5.4 N against a 3 N limit; the twin 2.9 N against
+        1.5. The stop is the move's end: the move row passes and the stop is judged by its peak
+        (force.end_contact_max_n 6.0), with or without --expect clear."""
+        for expect in (None, "clear"):
+            c, ok = self.ev(self.seat_run(2.9), "force", expect=expect)
+            self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
+            self.assertTrue(c["move into the stand"].ok)
+            self.assertTrue(c["into_the_stand"].ok)
+        c, ok = self.ev(self.seat_run(7.0), "force", expect="clear")       # (harder than the robot ever saw: a FAIL)
+        self.assertFalse(c["into_the_stand"].ok)
+        c, ok = self.ev(self.seat_run(2.9, meant=False), "force")           # (a stop the engine did not call its end)
+        self.assertFalse(c["move into the stand"].ok)
+
     def test_rc8_without_a_guard_stop_is_not_excused(self):
         d = mkrun("deliver", [dict(kind="present_refused", why="no face"), dict(kind="done", command="deliver", rc=8)],
                   force=dict(trace=np.array([[0.0, 0, 0, 0.1], [0.5, 0, 0, 0.2]]), base=np.zeros(6),

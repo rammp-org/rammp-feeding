@@ -219,6 +219,7 @@ def general(run: Run, c: dict, o=None) -> list[Check]:
     guarded = bool(stops) and getattr(o, "expect", None) == "trip"
     stopped_labels = {s.get("label") for s in stops} if guarded else set()
     touched = {e.get("label") for e in run.kind("touch") if e.get("met") in ("along", "torque")}   # (force.touch: met on purpose)
+    meant = {e.get("label"): e for e in run.kind("stop_meant")}   # (a guarded move whose end is contact: seated, bottomed)
     refuses = getattr(o, "expect", None) == "refuse"      # (find-fork --expect refuse: the command's refusal is the pass)
     done = run.kind("done")
     if done:
@@ -259,6 +260,11 @@ def general(run: Run, c: dict, o=None) -> list[Check]:
         if m.get("outcome") != "done" and m["label"] in touched:
             out.append(Check("move " + m["label"], True, "met by touch (its datum): " + str(m.get("outcome"))[:120],
                              "a touch stops on contact"))
+        elif m.get("outcome") != "done" and m["label"] in meant:
+            e = meant[m["label"]]
+            out.append(Check("move " + m["label"], True, "%s %.0f mm above its depth: %s" % (
+                e.get("done"), 1000 * float(e.get("short_m", 0)), str(m.get("outcome"))[:100]),
+                "its end by contact (within its tolerance)"))
         elif m.get("outcome") != "done" and m["label"] in stopped_labels:
             out.append(Check("move " + m["label"], True, "stopped by its guard: " + str(m.get("outcome"))[:140],
                              "stop expected (--expect trip)"))
@@ -593,7 +599,13 @@ def ev_force(run: Run, c: dict, o) -> list[Check]:
                                                        "%.1f N" % lim if lim is not None else "?")
         if tripped:
             txt += "; STOPPED: %s" % tripped[-1]["felt"].get("kind")
-        if o.expect == "clear":
+        mine = [e for e in run.kind("stop_meant") if "".join(ch if ch.isalnum() else "_" for ch in e["label"])[:40] == label]
+        if mine and np.linalg.norm(ax) > 0:   # (seated, bottomed: the stop is the move's end -- judged by its peak)
+            pk = float(along.max())
+            out.append(Check(label, pk <= float(f["end_contact_max_n"]), txt + "; %s" % mine[-1].get("done"),
+                             "the end by contact: back along <= %.1f N (force.end_contact_max_n)"
+                             % float(f["end_contact_max_n"])))
+        elif o.expect == "clear":
             ok = not tripped and (lim is None or mag.max() <= float(f["clear_headroom"]) * lim)
             out.append(Check(label, ok, txt, "no stop, peak <= %.0f%% of the limit" % (100 * float(f["clear_headroom"]))))
         elif o.expect == "trip":
