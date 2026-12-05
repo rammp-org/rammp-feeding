@@ -389,6 +389,9 @@ def write_world(robot, w: dict) -> None:
     every box)."""
     from pathlib import Path
     p = Path(str(cfg.planner.world_file)).expanduser()
+    layers = [str(v) for v in (cfg.planner.get("base_layers", None) or [])]
+    if layers and "layers" not in w:                     # the robot world's own layers, listed again (a pushed world
+        w = dict(w, layers=layers)                       # replaces the planner's world.yaml and its floor with it)
     text = yaml.safe_dump(w)
     if not p.exists() or p.read_text() != text:          # (written only when it changes: a planned move is frequent)
         p.parent.mkdir(parents=True, exist_ok=True)
