@@ -1,0 +1,11 @@
+title: "start_meal: from the fork's holder straight to the bowl, not home first (utensil.pick.then_home false)"
+why: |
+  Watching the meal start, the arm took the fork from its holder to feeding_start and only then over to the bowl.
+  With this the meal's pick ends where the fork was lifted clear of the holder (after home_rise_m; a side holder: at
+  fork_look) and the first move to food_detect_start is planned from there, with the same checks and planner world
+  the move home used (the stand's column, the stand's block out of the planner's world). No way home is kept, so a
+  retrace_put_back put-back plans its way back. rammp pick-fork still goes home. Untried on the robot: watch the
+  first move from over the holder (hand on the e-stop), and that the put-back after the meal goes through.
+set:
+  record.enabled: true
+  utensil.pick.then_home: false

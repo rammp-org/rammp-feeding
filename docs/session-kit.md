@@ -61,7 +61,7 @@ until the robot's numbers exist: take those first (`touch-table`, below).
 | preset | what it turns on | run | judge |
 |---|---|---|---|
 | `force-moving` | `force.moving.use`, the stand's `along_n` 1.5, `across_n` 3 | any guarded move: the stand's descent first (`rammp pick-fork --start-at hover --stop-after in`) | `rammp kit eval force` |
-| `touch-table` | nothing (the record): `rammp touch-table` is a command | the closed fingertips about 30 mm over bare table, `rammp touch-table`, 5 times at the mark, once at x 0.75, once tilted (`rammp joint 6 30`) | `rammp kit eval touch` (latency, overtravel, repeatability), then `rammp kit calc touch-off` |
+| `touch-table` | nothing (the record): `rammp touch-table` is a command (its side limit `force.table.across_n`, 3 N: past it "a side force, not a contact", no height recorded) | the closed fingertips about 30 mm over bare table, `rammp touch-table`, 5 times at the mark, once at x 0.75, once tilted (`rammp joint 6 30`) | `rammp kit eval touch` (latency, overtravel, repeatability), then `rammp kit calc touch-off` |
 | `stand-datum` | `force.stand.use`, `force.stand.datum` | `rammp pick-fork --start-at hover --stop-after hold`, then `rammp put-fork` | `rammp kit eval touch`, `rammp kit eval put-fork` |
 | `lift-drag` | `force.stand.lift_n: 3.0` | `rammp pick-fork --start-at lift --stop-after lift` | `rammp kit eval force --expect clear` |
 | `rim-from-table` | `utensil.pick.rim_z_from_table`, `rim_above_table_m: 0.116` | `rammp find-fork` | `rammp kit eval find-fork` |
@@ -83,6 +83,7 @@ One switch each, all off by default; `all-new-off` turns them off again.
 |---|---|---|---|
 | `fork-held-check` | `utensil.pick.held_check.use`, `tol` 0.02 (two counts of the robot's flat hold reading) | `rammp pick-fork`, then `rammp feed` | the events `fork_held` (each reading against `held_meal_at`); a false stop: widen `tol` from them |
 | `home-rise` | `utensil.pick.home_rise_m: 0.05` | `rammp pick-fork`, then `rammp put-fork` | `rammp kit eval pick-fork` (the move home not refused or stopped) |
+| `pick-to-bowl` | `utensil.pick.then_home: false` (start_meal's pick ends over the holder, and goes from there straight to food_detect_start; `rammp pick-fork` still goes home) | start_meal from the touchscreen (Start the meal), one bite, Done eating | the meal's `move` events: after the pick, "to look at the bowl" with no "to feeding_start" before it; the put-back goes through |
 | `rim-looks` | `utensil.pick.back_look.frames: 3` (a top holder with `back_look.use`) | `rammp pick-fork`, then `rammp put-fork` | `rammp kit eval put-fork`; `rim_looks.json` (the spread, the time) |
 | `plan-again` | `motion.free_space.validation_replans: 2` | any planned move | the events `replan` |
 | `scoop-precheck` | `acquisition.precheck.arm_links`, `holder_padding_m: 0.010`, `joint_margin_deg: 2.0` | `rammp pick-fork`, then `rammp feed` | the events `precheck` (`clear`: the nearest the arm came to the holder; `refused`: the link, the box, how far along) |

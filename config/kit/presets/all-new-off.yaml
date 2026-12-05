@@ -25,6 +25,7 @@ set:
   utensil.pick.rim_z_from_table: false
   utensil.pick.held_check.use: false         # feeding (held check, rise, looks, plan again)
   utensil.pick.home_rise_m: 0.0
+  utensil.pick.then_home: true              # feeding (start_meal from the holder straight to the bowl)
   utensil.pick.back_look.frames: 1
   motion.free_space.validation_replans: 0
   acquisition.precheck.arm_links: false     # feeding (the scoop's check before the plunge)
