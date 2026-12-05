@@ -134,7 +134,7 @@ def detect(robot, arm, plan: bool = False, line_up=None) -> None:
     from rammp_feeding.scene_camera import refine
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look, %s)", *ws["bowl_xy"], ws["table_z"], ws["when"])
-    arm.travel(scene.overlook_joints(arm), "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q()))
+    over_bowl(arm, lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q())))
     if plan:
         return
     refine(robot, arm)
@@ -143,7 +143,23 @@ def detect(robot, arm, plan: bool = False, line_up=None) -> None:
         if line_up is None:
             raise reach.OutOfReach("REFUSED, nothing moved toward the bowl: %s" % short.line(), short.message)
         line_up(short)
-    arm.travel(scene.overlook_joints(arm), "to food_detect_start")
+    over_bowl(arm, lambda goal: arm.travel(goal, "to food_detect_start"))
+
+
+def over_bowl(arm, go) -> None:
+    """go(food_detect_start's joints) for the bowl as read. The bowl found, a refusal before anything moved -- no IK
+    to food_detect_start from the captured overlook, or the planner's (PlanError: GOAL_IN_LIMIT_MARGIN, no path) -- is
+    the bowl out of the arm's reach, not a bowl not found: reach.NoWayOver, with which way to move the chair."""
+    from rammp_feeding import reach
+    from rammp_feeding.arm import MoveError, PlanError
+    try:
+        goal = scene.overlook_joints(arm)
+    except MoveError as e:
+        raise reach.no_way_over(arm, e) from e
+    try:
+        go(goal)
+    except PlanError as e:
+        raise reach.no_way_over(arm, e) from e
 
 
 def reach_now(arm, xy=None) -> int:
@@ -375,8 +391,8 @@ def main(argv=None) -> int:
         if a.command == "find-fork":                 # (the wrist camera, without the fork's measurements)
             from rammp_feeding.fork import AtStand
             arm = Arm(robot, held=AtStand())
-        elif a.command in JOG_ARGS:                  # (what the gripper holds: the fork, or the empty gripper)
-            arm = Arm(robot, held=jog.held())
+        elif a.command in JOG_ARGS or a.command == "home" and not a.direct:   # (what the gripper holds: the fork,
+            arm = Arm(robot, held=jog.held())                                 # or the empty gripper, as pick-fork)
         else:
             arm = Arm(robot, measured=not (a.command in TIP_FREE or a.command == "home" and a.direct))
         from rammp_feeding.scene_camera import publish

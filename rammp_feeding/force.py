@@ -36,6 +36,7 @@ from typing import Sequence
 import numpy as np
 
 from rammp_feeding import record
+from rammp_feeding.arm import MoveError
 from rammp_feeding.config import cfg
 
 log = logging.getLogger("rammp")
@@ -61,9 +62,43 @@ def _err():
     return MoveError, RobotError
 
 
-def zero(robot, label: str) -> np.ndarray:
+class Unsettled(MoveError):
+    """zero's refusal for the readings' spread (someone touching the tool, the arm still settling), not for missing or
+    stale ones: the one refusal that waiting may cure."""
+
+
+def zero_wait_s() -> float:
+    """force.zero_wait_s: how long a guard's zero waits for readings that spread too much to settle before refusing."""
+    return float(cfg.force.get("zero_wait_s", 0.0) or 0.0)
+
+
+def zero(robot, label: str, wait_s: float | None = None) -> np.ndarray:
     """The wrench now, the arm still: the mean of force.zero_samples fresh readings ([fx fy fz tx ty tz]). MoveError
-    (REFUSED, nothing moved) when there are none fresh, or they spread more than force.zero_spread_n."""
+    (REFUSED, nothing moved) when there are none fresh. Readings that spread more than force.zero_spread_n (someone
+    touching the tool, the arm still settling): waited on for up to wait_s (None: force.zero_wait_s) for a window of
+    zero_samples' length that spreads no more (settled's rule), then Unsettled (a MoveError, REFUSED) if none did."""
+    try:
+        return _zero(robot, label)
+    except Unsettled as first:
+        wait = zero_wait_s() if wait_s is None else float(wait_s)
+        if wait <= 0:
+            raise
+        log.info("    %-28s the force on the tool not steady (%s): waiting up to %.1f s for it to settle", label,
+                 str(first).split("REFUSED: ", 1)[-1].split(" -- ")[0], wait)
+        F = cfg.force
+        try:                                         # (a window as long as the zero's: 50 Hz)
+            w = settled(robot, label, 0.02 * int(F.zero_samples), float(F.zero_spread_n), wait)
+        except MoveError as e:
+            if "did not settle" not in str(e):       # (stale or NaN readings: refused as before)
+                raise
+            raise Unsettled("%s REFUSED: the force on the tool still varies after %.1f s (at most %.1f N): someone "
+                            "touching it, or the arm still moving -- not moving" % (label, wait,
+                                                                                   float(F.zero_spread_n))) from e
+        log.info("    %-28s settled: zeroed", label)
+        return w
+
+
+def _zero(robot, label: str) -> np.ndarray:
     MoveError, RobotError = _err()
     F = cfg.force
     n, got, last = int(F.zero_samples), [], None
@@ -84,8 +119,9 @@ def zero(robot, label: str) -> np.ndarray:
     W = np.array(got)
     spread = float(np.linalg.norm(W[:, :3] - W[:, :3].mean(0), axis=1).max())
     if spread > float(F.zero_spread_n):
-        raise MoveError("%s REFUSED: the force on the tool varies %.1f N with the arm still (at most %.1f): someone "
-                        "touching it, or the arm still moving -- not moving" % (label, spread, float(F.zero_spread_n)))
+        raise Unsettled("%s REFUSED: the force on the tool varies %.1f N with the arm still (at most %.1f): "
+                           "someone touching it, or the arm still moving -- not moving" % (label, spread,
+                                                                                           float(F.zero_spread_n)))
     return W.mean(0)
 
 
@@ -127,8 +163,9 @@ class ForceGuard:
         self._onset = None                            # (arrival, joints) of the first reading of the run over a limit
         self._recent: list[np.ndarray] = []           # force.smooth_samples' window (1, the default: each reading alone)
 
-    def start(self) -> "ForceGuard":
-        self.base = zero(self.robot, self.label)
+    def start(self, wait_s: float | None = None) -> "ForceGuard":
+        """The zero (zero(): waits up to wait_s, None: force.zero_wait_s, for readings that spread too much)."""
+        self.base = zero(self.robot, self.label, wait_s)
         self.t0 = time.time()
         return self
 

@@ -35,7 +35,7 @@ from rammp_feeding import ui_text  # noqa: E402
 
 CODES = ("not_set_up", "robot_unavailable", "bowl_not_found", "perception_failed", "no_pickable_piece",
          "pickup_failed", "delivery_failed", "no_bite", "presentation_refused", "move_failed", "fork_not_found",
-         "fork_pickup_failed", "fork_putdown_failed", "not_lined_up")
+         "fork_pickup_failed", "fork_putdown_failed", "not_lined_up", "bowl_out_of_reach")
 
 
 class Failure(unittest.TestCase):
@@ -81,6 +81,28 @@ class Failure(unittest.TestCase):
         text = ui_text.failure("not_lined_up", raw)
         self.assertTrue(text.endswith("Move closer, about 5 cm. Then start the meal again."), text)
 
+    def test_the_fork_held_says_where_the_arm_is_and_what_the_put_back_does(self):
+        """Snorlax 2026-12-05: after a failed bite the user did not know what Put the fork back would do. The panel says
+        where the arm is and what the button does from there (engine._away_from_user: from near the user, back over
+        the bowl first)."""
+        raw = "back to the delivery look REFUSED: the force on the tool still varies after 300.0 s"
+        text = ui_text.failure("move_failed", raw, fork_held=True, food_on_fork=False, near_user=True)
+        self.assertTrue(text.endswith("The fork is still in the gripper, near you. Put the fork back: the arm moves "
+                                      "back over the bowl, then returns the fork to its holder."), text)
+        text = ui_text.failure("delivery_failed", "swing STOPPED", fork_held=True, food_on_fork=True, near_user=False)
+        self.assertEqual(text, "The arm couldn't bring the food to you. The food is still on the fork. The fork is "
+                               "still in the gripper. Put the fork back: the arm returns the fork to its holder.")
+        self.assertNotIn("near you", ui_text.failure("delivery_failed", "x", fork_held=False, near_user=True))
+
+    def test_the_bowl_found_but_out_of_reach_is_not_bowl_not_found(self):
+        raw = ("the move over the bowl refused (to food_detect_start: cuRobo found no collision-free path: "
+               "GOAL_IN_LIMIT_MARGIN) -- %sMove closer, about 5 cm" % ui_text.TOLD)
+        text = ui_text.failure("bowl_out_of_reach", raw, fork_held=True, near_user=False)
+        self.assertEqual(text, "The bowl was found, but the arm can't get over it from where the chair is. Move "
+                               "closer, about 5 cm. The fork is still in the gripper. Put the fork back: the arm "
+                               "returns the fork to its holder.")
+        self.assertNotIn("wasn't found", text)
+
     def test_stopped_note(self):
         self.assertIsNone(ui_text.stopped_note(False, False))
         self.assertIn("Put the fork back", ui_text.stopped_note(True, False))
@@ -92,8 +114,15 @@ class MealTexts(unittest.TestCase):
         self.assertEqual(ui_text.bite_question(), "Ready for the next bite? Tap Feed a bite or Done eating.")
         self.assertIn("No open mouth", ui_text.bite_question({"declined": True}))
         q = ui_text.bite_question(("no_bite", "no bite was felt; the food is still on the fork"))
-        self.assertTrue(q.startswith("No bite was felt. The food is still on the fork."), q)
-        self.assertTrue(q.endswith("Tap Feed a bite to try again, or Done eating."), q)
+        self.assertEqual(q, "No bite was felt. The food is still on the fork. The arm is back over the bowl. Tap Feed a "
+                            "bite to try again (the arm brings the same food to you again), or Done eating (the arm "
+                            "puts the fork back in its holder).")
+        q = ui_text.bite_question(("no_pickable_piece", "food is left in the bowl but no piece can be picked up"))
+        self.assertIn("(the arm looks for a piece in the bowl again)", q)
+        q = ui_text.bite_question({"declined": True})
+        self.assertTrue(q.startswith("No open mouth was seen. The food is still on the fork. The arm is back over "
+                                     "the bowl."), q)
+        self.assertIn("(the arm brings the same food to you again)", q)
 
     def test_done(self):
         self.assertEqual(ui_text.done("start_meal", {"bites": 3, "put_down": True}),

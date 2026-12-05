@@ -2937,5 +2937,36 @@ class PlannerBaseLayers(unittest.TestCase):
         self.assertNotIn("layers", self.push([]))
 
 
+class CliHomeHeld(unittest.TestCase):
+    """Snorlax 2026-12-05: `rammp home` with nothing held (utensil_state.json holding false) modelled the fork and was
+    refused just above the holder ("the path takes the utensil within -42 mm of fork_stand"). It now takes what the
+    gripper holds as pick-fork and the jog commands do (jog.held): the empty gripper (AtStand) when the fork is on its
+    stand, the fork when it is held."""
+
+    def run_home(self, holding):
+        from unittest import mock
+        from rammp_feeding import cli, fork
+        from rammp_feeding.config import _set
+        robot = FakeRobot(Scene(), scene.captured("home"))
+        seen = []
+        old = cfg.get("utensil.pick.use", False)
+        _set(cfg, "utensil.pick.use", True)
+        self.addCleanup(_set, cfg, "utensil.pick.use", old)
+        fork.save_state(dict(holding=holding, stand=dict(centre=[0.4, 0.2, 0.2], long_axis=[1.0, 0.0, 0.0], size_m=[0.03, 0.01])))
+        with mock.patch.object(cli, "_robot", lambda: robot), \
+                mock.patch.object(Arm, "travel", autospec=True, side_effect=lambda arm_, *a, **k: seen.append(arm_.held)):
+            self.assertEqual(cli.main(["home"]), 0)
+        return seen
+
+    def test_home_with_the_fork_on_its_stand_is_the_empty_gripper(self):
+        from rammp_feeding import fork
+        held = self.run_home(False)
+        self.assertIsInstance(held[0], fork.AtStand)
+        self.assertFalse(held[0].fork)
+
+    def test_home_holding_the_fork_is_the_meals_fork(self):
+        self.assertEqual(self.run_home(True), [None])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

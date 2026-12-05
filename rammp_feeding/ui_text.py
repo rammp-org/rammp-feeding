@@ -17,6 +17,10 @@ FEED = "Feed a bite"                      # the meal's two buttons (engine.FEED_
 FINISH = "Done eating"
 
 FORK_HELD = f"The fork is still in the gripper. When the arm is clear, tap {PUT_BACK}."
+# the same with where the arm is (failure's near_user): what the put-back will do from there (engine._away_from_user)
+FORK_HELD_NEAR = (f"The fork is still in the gripper, near you. {PUT_BACK}: the arm moves back over the bowl, then "
+                  "returns the fork to its holder.")
+FORK_HELD_AWAY = f"The fork is still in the gripper. {PUT_BACK}: the arm returns the fork to its holder."
 FOOD_ON_FORK = "The food is still on the fork."
 CHECK_ARM = "Check where the arm is before the next try."
 
@@ -44,6 +48,9 @@ WORDS = {
     # too (failure: after TOLD in the raw message)
     "not_lined_up": ("The bowl is out of the arm's reach from where the chair is.", None,
                      "Then start the meal again."),
+    # the bowl found, then the move over it refused (cli.detect): the chair's move as the line-up words it
+    "bowl_out_of_reach": ("The bowl was found, but the arm can't get over it from where the chair is.", None,
+                          "Then start the meal again."),
 }
 TOLD = "the user was told: "              # (engine._line_up's raw message: what the line-up said last, after this)
 
@@ -66,6 +73,10 @@ SAYS = (
 BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece")
 
 QUESTION = "Ready for the next bite?"
+# after a bite that did not end with a bite taken: what each button does next (bite_question)
+AGAIN_FOOD = "the arm brings the same food to you again"
+AGAIN_LOOK = "the arm looks for a piece in the bowl again"
+DONE_NEXT = "the arm puts the fork back in its holder"
 
 
 def _words():
@@ -73,10 +84,11 @@ def _words():
     return wording
 
 
-def failure(error_code, message, fork_held=False, food_on_fork=False):
+def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=None):
     """The failed notice for an EngineError (`error_code`, its raw `message`): the code's own words, a known message's
     own, else the shared rules' plain words for the raw message (an e-stop, a planner failure); then where the fork
-    and the food are, and what to do."""
+    and the food are, and what to do. near_user (the fork held): True, the arm at the user's side of a delivery; False,
+    away from them; None, not known -- what Put the fork back will do from there."""
     W = _words()
     reason, state, todo = WORDS.get(error_code, (None, None, None))
     text = str(message or "")
@@ -87,13 +99,14 @@ def failure(error_code, message, fork_held=False, food_on_fork=False):
     if reason is None:
         reason, rule_todo = W.explain(text)
         todo = todo or rule_todo or CHECK_ARM
-    if error_code == "not_lined_up" and TOLD in text:  # which way to move the chair, as the line-up said it
+    if error_code in ("not_lined_up", "bowl_out_of_reach") and TOLD in text:   # which way to move the chair, as
+                                                                               # the line-up words it
         state = text.split(TOLD, 1)[1].strip()
     if fork_held:
         # the meal is over and a new one is not offered while the fork is held: the one next step is the put-back
         if food_on_fork and state != FOOD_ON_FORK:
             state = " ".join(p for p in (state, FOOD_ON_FORK) if p)
-        todo = FORK_HELD
+        todo = FORK_HELD if near_user is None else FORK_HELD_NEAR if near_user else FORK_HELD_AWAY
     elif state == FOOD_ON_FORK:
         state = None                                   # (the fork, and the food on it, are back in the holder)
     return W.failure_text(reason, state, todo)
@@ -113,12 +126,13 @@ def bite_question(last=None):
     if last is None:
         return f"{QUESTION} Tap {FEED} or {FINISH}."
     if isinstance(last, dict):
-        said = "No open mouth was seen, so the arm went back. The food is still on the fork."
+        said, again = "No open mouth was seen. The food is still on the fork.", AGAIN_FOOD
     else:
         code, message = last
         reason, state, _ = WORDS.get(code, (str(message), None, None))
         said = " ".join(p for p in (reason, state) if p)
-    return f"{said} Tap {FEED} to try again, or {FINISH}."
+        again = AGAIN_FOOD if state == FOOD_ON_FORK else AGAIN_LOOK
+    return f"{said} The arm is back over the bowl. Tap {FEED} to try again ({again}), or {FINISH} ({DONE_NEXT})."
 
 
 def done(action_id, result):
