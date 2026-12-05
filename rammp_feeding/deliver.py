@@ -82,6 +82,34 @@ def measure_mouth(robot, arm: Arm, face, t_frame: float, rgb, out: Path | None, 
     return mouth
 
 
+class EarlyBite(MoveError):
+    """The approach stopped on contact near the mouth (delivery.early_bite_within_m of it, or half the way or more):
+    the user leaned in and took the food off the moving fork -- a bite taken, not a refused presentation. Raised once
+    backed off along the approach's line."""
+
+
+def _approach_stop(arm: Arm, guard, mouth, T0, Tg, yaw: float, e: MoveError) -> bool:
+    """Every approach stop on the tool's force, logged and recorded (event approach_stop): how far along the approach
+    (fraction of it), the tip's distance to the measured mouth, the turn toward the mouth so far (of the approach's
+    planned turn), and the force per axis at the trip (a false trip in the turn told from a real contact). Returns
+    whether it is a bite taken early (EarlyBite): within delivery.early_bite_within_m of the mouth or at least half
+    the way."""
+    T = arm.tool()[0]
+    d = np.asarray(Tg) - T0
+    frac = float(np.clip((T - T0) @ d / max(1e-12, float(d @ d)), 0.0, 1.0))
+    dist = float(np.linalg.norm(np.asarray(mouth) - arm.tip()))
+    hit = guard.hit or {}
+    f = [float(v) for v in hit.get("force_n", [np.nan] * 3)]
+    early = dist <= float(DL.get("early_bite_within_m", 0.15)) or frac >= 0.5
+    log.info("    the approach stopped %.0f%% of the way, the tip %.0f mm from the mouth, turned %.1f of %.1f deg; force "
+             "(%.2f, %.2f, %.2f) N, %.1f N (%s): %s", 100 * frac, 1000 * dist, yaw * frac, yaw, *f,
+             float(hit.get("magnitude_n", np.nan)), hit.get("kind"),
+             "a bite taken early (the food off the fork)" if early else "too far out to tell: refused")
+    record.event("approach_stop", fraction=round(frac, 3), mouth_m=round(dist, 4), turn_deg=round(yaw * frac, 2),
+                 turn_planned_deg=round(yaw, 2), force_n=f, trip=hit.get("kind"), early_bite=early, why=str(e)[:300])
+    return early
+
+
 def approach(arm: Arm, mouth: np.ndarray) -> None:
     q0 = arm.q()
     T0, R = arm.tool(q0)
@@ -112,23 +140,24 @@ def approach(arm: Arm, mouth: np.ndarray) -> None:
         except MoveError as e:
             if guard is None or guard.hit is None:
                 raise
-            _back_from_contact(arm, T0, Tg, e)
+            _back_from_contact(arm, T0, Tg, e, early=_approach_stop(arm, guard, mouth, T0, Tg, yaw, e))
         finally:
             if guard is not None:
                 guard.save()
     log.info("    presented: the tip %.0f mm from the mouth", 1000 * np.linalg.norm(mouth - arm.tip()))
 
 
-def _back_from_contact(arm: Arm, T0, Tg, e: MoveError) -> None:
+def _back_from_contact(arm: Arm, T0, Tg, e: MoveError, early: bool = False) -> None:
     """The approach stopped on the tool's force (delivery.guard_approach): straight back along its line by
-    approach_retreat_m (no further than it came), then MoveError saying so -- the presentation refused."""
+    approach_retreat_m (no further than it came), then MoveError saying so -- the presentation refused; early (near
+    the mouth: _approach_stop), EarlyBite -- the bite taken."""
     T, R = arm.tool()
     line = (np.asarray(Tg) - T0) / max(1e-9, float(np.linalg.norm(np.asarray(Tg) - T0)))
     back = min(float(cfg.delivery.approach_retreat_m), max(0.0, float((T - T0) @ line)))
     log.info("    the approach stopped on contact (%s): backing off %.0f mm along its line", e, 1000 * back)
     arm.straight(T - back * line, R, float(DL.approach_mps), "back off the contact", inside=("user",), carrying=True,
                  torque_stop=False)
-    raise MoveError("%s -- backed off %.0f mm along the approach" % (e, 1000 * back))
+    raise (EarlyBite if early else MoveError)("%s -- backed off %.0f mm along the approach" % (e, 1000 * back))
 
 
 LET_GO = "Waiting for the fork to be let go before the arm moves back"   # (the panel, while the back-off's zero waits)
@@ -438,6 +467,12 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
             step("retract")
             retract(robot, arm, say)
             raise
+        except EarlyBite as e:                         # (the food taken off the fork on the way in: the bite)
+            log.info("    a bite taken early (%s) -- retracting", e)
+            record.event("early_bite", why=str(e)[:300])
+            step("retract")
+            retract(robot, arm, say)
+            return 0
         except MoveError as e:
             log.info("    the presentation stopped (%s) -- retracting", e)
             record.event("present_refused", why=str(e))

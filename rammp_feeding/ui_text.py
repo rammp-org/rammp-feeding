@@ -22,6 +22,10 @@ FORK_HELD_NEAR = (f"The fork is still in the gripper, near you. {PUT_BACK}: the 
                   "returns the fork to its holder.")
 FORK_HELD_AWAY = f"The fork is still in the gripper. {PUT_BACK}: the arm returns the fork to its holder."
 FOOD_ON_FORK = "The food is still on the fork."
+FOOD_UNKNOWN = "The arm can't tell whether the food is still on the fork."    # (presentation_refused: stopped on the
+                                                                              # way in, the food maybe taken)
+AGAIN = "Try again"                       # ... then the meal's three buttons (engine.AGAIN_BUTTON, NEW_BUTTON)
+NEW = "New bite"
 CHECK_ARM = "Check where the arm is before the next try."
 
 # error_code (engine.error_code and the engine's own EngineErrors) -> (what happened, the state left in, what to do).
@@ -39,7 +43,7 @@ WORDS = {
     "pickup_failed": ("The fork couldn't pick up a piece of food.", None, CHECK_ARM),
     "delivery_failed": ("The arm couldn't bring the food to you.", None, CHECK_ARM),
     "no_bite": ("No bite was felt.", FOOD_ON_FORK, None),
-    "presentation_refused": ("The arm couldn't bring the food close enough to your mouth.", FOOD_ON_FORK, None),
+    "presentation_refused": ("The arm couldn't bring the food close enough to your mouth.", FOOD_UNKNOWN, None),
     "fork_not_found": ("The fork's holder wasn't found.", "Nothing was picked up.",
                        "Check the fork is in its holder in view of the camera, then try again."),
     "fork_pickup_failed": ("The fork couldn't be picked up.", None, CHECK_ARM),
@@ -107,7 +111,7 @@ def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=
         if food_on_fork and state != FOOD_ON_FORK:
             state = " ".join(p for p in (state, FOOD_ON_FORK) if p)
         todo = FORK_HELD if near_user is None else FORK_HELD_NEAR if near_user else FORK_HELD_AWAY
-    elif state == FOOD_ON_FORK:
+    elif state in (FOOD_ON_FORK, FOOD_UNKNOWN):
         state = None                                   # (the fork, and the food on it, are back in the holder)
     return W.failure_text(reason, state, todo)
 
@@ -131,6 +135,9 @@ def bite_question(last=None):
         code, message = last
         reason, state, _ = WORDS.get(code, (str(message), None, None))
         said = " ".join(p for p in (reason, state) if p)
+        if state == FOOD_UNKNOWN:
+            return (f"{said} The arm is back over the bowl. Tap {AGAIN} (the arm brings the fork to you again as it "
+                    f"is), {NEW} (the arm picks up another piece first), or {FINISH} ({DONE_NEXT}).")
         again = AGAIN_FOOD if state == FOOD_ON_FORK else AGAIN_LOOK
     return f"{said} The arm is back over the bowl. Tap {FEED} to try again ({again}), or {FINISH} ({DONE_NEXT})."
 

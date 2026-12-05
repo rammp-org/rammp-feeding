@@ -48,6 +48,9 @@ log = logging.getLogger("rammp")
 FORK_PERCEPTION_CLASS = "fork"          # the world-state object this engine itself creates on pick-up (issue #8)
 FEED_BUTTON = {"button_id": "feed", "label": "Feed a bite"}
 FINISH_BUTTON = {"button_id": "finish", "label": "Done eating"}
+# after a presentation refused, what is on the fork is not known (the food may have been taken on the way in): both
+AGAIN_BUTTON = {"button_id": "again", "label": "Try again"}      # the fork brought again as it is
+NEW_BUTTON = {"button_id": "new", "label": "New bite"}           # a new piece picked up first
 
 
 
@@ -94,7 +97,7 @@ class Feeding(CapabilityEngine):
         self._static = StaticTransformBroadcaster(self)      # (publishers for the node's life: what it publishes)
         self._reset = self.create_publisher(Empty, str(config.cfg.ros.planner_reset), 1)
         self._meal = False                                   # this meal's bowl found (start_meal, or its first feed)
-        self._holding = False                                # a piece on the fork, not yet taken
+        self._holding = False                                # a piece on the fork, not yet taken (None: not known)
         self._fork_id = None                                 # the fork's world-state object while we say it is held
         self._held_seen = None                               # the held object's class, as availability() last saw it
         self._run_ui = None                                  # the running action's (RunUI, ctx): the line-up's panel
@@ -344,7 +347,12 @@ class Feeding(CapabilityEngine):
             ctx.checkpoint()
             ctx.progress("wait_tap", 0.65, "Waiting for Feed a bite or Done eating", pausable=False)
             t0 = time.monotonic()
-            tapped = ui.ask(ui_text.bite_question(last), [FEED_BUTTON, FINISH_BUTTON], timeout_s=poll_s)
+            unknown = getattr(self, "_holding", False) is None          # (after presentation_refused: _feed)
+            buttons = [AGAIN_BUTTON, NEW_BUTTON, FINISH_BUTTON] if unknown else [FEED_BUTTON, FINISH_BUTTON]
+            tapped = ui.ask(ui_text.bite_question(last), buttons, timeout_s=poll_s)
+            if unknown and tapped in (AGAIN_BUTTON["button_id"], NEW_BUTTON["button_id"]):
+                self._holding = tapped == AGAIN_BUTTON["button_id"]       # (the user says which: as it is, or new)
+                tapped = FEED_BUTTON["button_id"]
             if tapped == FEED_BUTTON["button_id"]:
                 last = None
                 try:
@@ -507,15 +515,16 @@ class Feeding(CapabilityEngine):
                      step=lambda name: step("deliver", *stages[name]),
                      fingers=self._gripper().position if fork.held_check_on() else None,
                      say=lambda text: step("deliver", 0.9, text))
-        if rc == 0:
+        if rc == 0:                                         # (a bite felt, or taken early on the way in)
             self._holding = False
             return {"bite_taken": True}
         if rc == 7:
             return {"bite_taken": False, "declined": True, "food_on_fork": True}
         if rc == 4:
             raise EngineError("no_bite", "no bite was felt; the food is still on the fork", recoverable=True)
-        raise EngineError("presentation_refused", "the arm could not present the food at the mouth; the food is "
-                          "still on the fork", recoverable=True)
+        self._holding = None                                # (stopped on the way in: the food may have been taken)
+        raise EngineError("presentation_refused", "the arm could not present the food at the mouth; whether the food "
+                          "is still on the fork is not known", recoverable=True)
 
     def _label(self, action_id: str) -> str:
         return next(a.label for a in self.actions if a.action_id == action_id)

@@ -328,6 +328,37 @@ class MealLoop(unittest.TestCase):
         self.assertIn("No open mouth", asked[2])
         self.assertTrue(asked[3].startswith("Ready for the next bite?"), asked[3])
 
+    def test_after_a_refused_presentation_three_choices_and_new_bite_acquires(self):
+        """presentation_refused: what is on the fork is not known (_holding None). The question has Try again, New
+        bite and Done eating; New bite sets the fork empty (the next _feed acquires), Try again sets it held (presents
+        it as it is)."""
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._holding = True
+        buttons, holding = [], []
+        taps = ["feed", "new", "feed", "again", "finish"]
+
+        def feed(robot, arm, step):
+            holding.append(e._holding)
+            if len(holding) in (1, 3):
+                e._holding = None
+                raise _Error("presentation_refused", "the arm could not present the food at the mouth")
+            e._holding = False
+            return {"bite_taken": True}
+
+        def ask(message, b, timeout_s):
+            buttons.append([x["button_id"] for x in b])
+            return taps.pop(0)
+        ui = types.SimpleNamespace(ask=ask, connected=True)
+        ctx = types.SimpleNamespace(checkpoint=lambda: None, progress=lambda *a, **k: None)
+        with mock.patch.object(engine.Feeding, "_feed", side_effect=feed):
+            got = e._feed_loop(None, None, ctx, lambda *a: None, ui)
+        self.assertEqual(got, {"bites": 2})
+        self.assertEqual(buttons[0], ["feed", "finish"])
+        self.assertEqual(buttons[1], ["again", "new", "finish"])
+        self.assertEqual(buttons[3], ["again", "new", "finish"])
+        self.assertEqual(holding[1], False)                              # New bite: a new piece picked up
+        self.assertEqual(holding[3], True)                               # Try again: the fork as it is
+
     def test_any_other_failure_ends_the_meal(self):
         with self.assertRaises(_Error):
             self.run_loop(["feed"], [_Error("pickup_failed", "acquire STOPPED")])

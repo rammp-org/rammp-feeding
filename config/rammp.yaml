@@ -539,6 +539,10 @@ delivery:
   approach_n: 4.0               # approach_n: about twice the observer's in-motion error on a fast tour, 1.9 N median),
   approach_retreat_m: 0.03      # backs off approach_retreat_m straight back along its line and is reported (the
                                 # presentation refused: retracted)
+  early_bite_within_m: 0.15     # an approach contact stop with the tip within this of the measured mouth, or at least
+                                # half the way in, is a bite taken early (the user leaned in and took the food off the
+                                # fork: Snorlax 12-05, the same empty fork presented three times): backed off, retracted,
+                                # counted as a bite; the next Feed picks a new piece. Further out: refused, as before
   guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
   back_off_n: 5.0               # the user biting down on the fork), waits for it to let go (under half of it for 0.3 s:
   back_off_wait_s: 5.0          # each try this long, the panel and progress said again each try, for up to
