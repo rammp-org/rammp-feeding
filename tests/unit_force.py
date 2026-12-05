@@ -466,6 +466,114 @@ class Plunge(unittest.TestCase):
         self.assertAlmostEqual(arm.tip()[2], end, delta=0.002)
 
 
+class PlungeCompliant(unittest.TestCase):
+    """acquisition.plunge.impedance: off, the plunge's commands as before; on, compliant, a touch across ridden through
+    under across_n and off_line_m, past either stopped and backed up. The fake arm follows its setpoints exactly (no
+    spring): a deflection is put in by hand (Deflected)."""
+
+    def setUp(self):
+        from unittest import mock
+        from rammp_feeding import record
+        record.event = mock.MagicMock(wraps=record.event)
+        self.addCleanup(setattr, record, "event", record.event._mock_wraps)
+
+    def events(self):
+        from rammp_feeding import record
+        return [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == "plunge_compliant"]
+
+    def _over(self, robot_cls=FakeRobot):
+        sc = Scene()
+        site(sc)
+        robot = robot_cls(sc, scene.captured("home"))
+        arm = Arm(robot)
+        robot.raw = np.radians(scene.overlook_joints(arm))
+        H = arm.tip()[2] - sc.table_z
+        u = dict(top_z=sc.table_z + 0.03, gap_top=H - 0.03, floor_z=sc.table_z, gap_floor=H, height=0.03)
+        return sc, robot, arm, u
+
+    def _plunge(self, arm, u, on=True, **more):
+        from rammp_feeding.acquire import plunge
+        with setting({"acquisition.plunge.impedance.use": on, **more}):
+            return plunge(arm, u, Path(tempfile.mkdtemp(dir=WORK)), scoop_after=False)
+
+    def test_off_the_commands_are_as_before(self):
+        """Off (the default), its other keys changed: the same goals as with them at their defaults, position control,
+        nothing read from /ee_state."""
+        self.assertFalse(cfg.acquisition.plunge.impedance.use)
+        sent = []
+        for more in ({}, {"acquisition.plunge.impedance.gains": "soft_hold", "acquisition.plunge.impedance.across_n": 0.1,
+                          "acquisition.plunge.impedance.off_line_m": 1e-4}):
+            sc, robot, arm, u = self._over()
+            robot.wrench_fn = lambda r: np.full(6, np.nan)                  # (read, it would refuse)
+            self._plunge(arm, u, on=False, **more)
+            self.assertEqual(robot.ee_reads, 0)
+            self.assertEqual(robot.moves, ["position"])
+            sent.append(robot.goals[0])
+        np.testing.assert_array_equal(sent[0]["positions"], sent[1]["positions"])
+        np.testing.assert_array_equal(sent[0]["times"], sent[1]["times"])
+        self.assertEqual(self.events(), [])
+
+    def test_a_light_touch_across_is_ridden_through(self):
+        sc, robot, arm, u = self._over()
+        rim = sc.table_z + sc.rim_height
+        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[1.5, 0, 0, 0, 0, 0] if arm.tip(r.joints())[2]
+                                                                 < rim else 0)
+        end = sc.table_z + float(cfg.bowl.floor_above_table_m) + float(cfg.utensil.punch_floor_margin_m)
+        self._plunge(arm, u)
+        self.assertAlmostEqual(arm.tip()[2], end, delta=0.002)               # pierced to its end
+        g = robot.goals[0]
+        self.assertEqual(list(g["impedance"]["kq"]), list(cfg.motion.impedance.plunge.kq))
+        ev = self.events()[-1]
+        self.assertGreater(np.abs(ev["offset_deg"]).max(), 0.01)              # the springs carry the fork's weight
+        self.assertEqual(ev["outcome"], "done")
+        self.assertTrue(1.0 < ev["peak_across_n"] < 3.0, ev)
+        self.assertLess(ev["peak_off_line_m"], 0.002)
+
+    def test_a_hard_touch_across_stops_and_backs_up(self):
+        sc, robot, arm, u = self._over()
+        T0 = arm.tool()[0]
+        rim = sc.table_z + sc.rim_height
+        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 5.0, 0, 0, 0, 0] if arm.tip(r.joints())[2]
+                                                                 < rim else 0)
+        with self.assertRaisesRegex(MoveError, "across the way it goes.*backed up to where the plunge started"):
+            self._plunge(arm, u)
+        np.testing.assert_allclose(arm.tool()[0], T0, atol=0.002)
+        self.assertEqual(robot.moves, ["impedance", "impedance"])            # the back-up compliant too
+        self.assertIn("across", self.events()[-1]["outcome"])
+
+    def test_pushed_off_its_line_stops_and_backs_up(self):
+        test = self
+
+        class Deflected(FakeRobot):
+            """The tines' tips pushed 10 mm across (+x) once under the rim, while the plunge runs."""
+            def joint_sample(self, wait_s=2.0):
+                t, raw, eff = super().joint_sample(wait_s)
+                if len(self.goals) == 1 and not self.traj.done():
+                    q = np.degrees(raw)
+                    if test.arm.tip(q)[2] < test.rim:
+                        J = self.kin.jacobian(q, test.arm.tip_tool)[:3]
+                        self.raw = raw = raw + np.linalg.pinv(J) @ np.array([0.010, 0.0, 0.0])
+                return t, raw.copy(), eff
+        sc, robot, self.arm, u = self._over(Deflected)
+        self.rim = sc.table_z + sc.rim_height
+        T0 = self.arm.tool()[0]
+        robot.wrench_fn = lambda r: FORK_N + observer_noise()
+        with self.assertRaisesRegex(MoveError, "pushed 1[0-9].[0-9] mm off the plunge's line.*backed up"):
+            self._plunge(self.arm, u)
+        np.testing.assert_allclose(self.arm.tool()[0], T0, atol=0.002)
+        self.assertGreater(self.events()[-1]["peak_off_line_m"], 0.006)
+
+    def test_where_it_cannot_be_compliant_it_runs_as_before(self):
+        sc, robot, arm, u = self._over()
+        arm.crosses_180 = lambda path: 0
+        robot.wrench_fn = lambda r: FORK_N + observer_noise()
+        self._plunge(arm, u)
+        self.assertEqual(robot.moves, ["position"])
+        ev = self.events()[-1]
+        self.assertEqual(ev["outcome"], "position control")
+        self.assertIn("joint 1 crosses", ev["why"])
+
+
 class Stand(unittest.TestCase):
     """The fork's stand (the level test site): the fingers into the block, and the fork back onto its seat."""
 

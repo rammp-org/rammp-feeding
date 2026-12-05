@@ -10,6 +10,7 @@ set:
   utensil.pick.retrace_put_back: false      # feeding #4
   force.moving.use: false                   # feeding #17 (the sliding reference)
   force.plunge.use: false                   # feeding #5
+  acquisition.plunge.impedance.use: false   # feeding (the compliant plunge)
   delivery.guard_approach: false
   delivery.guard_back_off: false
   delivery.bite_source: joint_torques
