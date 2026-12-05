@@ -509,12 +509,20 @@ class Feeding(CapabilityEngine):
         stages = {"swing": (0.5, "Bringing the food over"), "present": (0.6, "Waiting for an open mouth"),
                   "bite": (0.8, "Waiting for the bite"), "retract": (0.9, "Going back to the bowl")}
         stage_dir = record.stage("deliver")
-        rc = deliver(robot, arm, sensing.now().face(arm), stage_dir,
+        info = {}
+        rc = deliver(robot, arm, sensing.now().face(arm), stage_dir, info=info,
                      open_timeout_s=max(float(N.open_mouth_timeout_s) - found_s, float(N.open_mouth_min_s)),
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),
                      step=lambda name: step("deliver", *stages[name]),
                      fingers=self._gripper().position if fork.held_check_on() else None,
                      say=lambda text: step("deliver", 0.9, text))
+        after = "early_bite" if rc == 0 and info.get("early_bite") else {4: "no_bite", 8: "presentation_refused"}.get(rc)
+        seen = self._food_on_fork(robot, arm, after) if after else None
+        if after == "early_bite" and seen is True:          # (stopped near the mouth, the food still there: not a bite)
+            self._holding = True
+            return {"bite_taken": False, "food_on_fork": True}
+        if after == "no_bite" and seen is False:            # (no bite felt, but the food gone: taken)
+            rc = 0
         if rc == 0:                                         # (a bite felt, or taken early on the way in)
             self._holding = False
             return {"bite_taken": True}
@@ -522,9 +530,27 @@ class Feeding(CapabilityEngine):
             return {"bite_taken": False, "declined": True, "food_on_fork": True}
         if rc == 4:
             raise EngineError("no_bite", "no bite was felt; the food is still on the fork", recoverable=True)
-        self._holding = None                                # (stopped on the way in: the food may have been taken)
+        self._holding = seen                                # (stopped on the way in: the food may have been taken;
+                                                            # None, not known: the user asked, _feed_loop)
         raise EngineError("presentation_refused", "the arm could not present the food at the mouth; whether the food "
                           "is still on the fork is not known", recoverable=True)
+
+    @staticmethod
+    def _food_on_fork(robot, arm, after: str) -> bool | None:
+        """food_check.food_on_fork, the bite loop's one call site for "is there food on the fork?" (after: early_bite,
+        presentation_refused, no_bite): True / False, or None -- off (food_check.use), unsure, or the check failed
+        (logged) -- for today's behaviour."""
+        from rammp_feeding import food_check, record
+        if not food_check.on():
+            return None
+        try:
+            seen = food_check.food_on_fork(robot, arm, after)
+        except Exception as e:  # noqa: BLE001              (never in the way of the meal: not known)
+            log.warning("  food on the fork: the check failed after %s (%s: %s) -- not known", after, type(e).__name__, e)
+            seen = None
+        log.info("  food on the fork after %s: %s", after, {True: "yes", False: "no", None: "not known"}[seen])
+        record.event("food_check", after=after, seen=seen)
+        return seen
 
     def _label(self, action_id: str) -> str:
         return next(a.label for a in self.actions if a.action_id == action_id)

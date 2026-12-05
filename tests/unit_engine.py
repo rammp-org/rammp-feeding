@@ -359,6 +359,49 @@ class MealLoop(unittest.TestCase):
         self.assertEqual(holding[1], False)                              # New bite: a new piece picked up
         self.assertEqual(holding[3], True)                               # Try again: the fork as it is
 
+    def feed_after(self, rc, early=False, seen=None, use=True):
+        """_feed with the food on the fork (presented again), deliver ending rc (early: a bite taken early), and the
+        food check (food_check.use) answering seen: (_feed's result or its EngineError's code, _holding after, the
+        checks asked)."""
+        from rammp_feeding import deliver as dv, food_check, sensing
+        from unit_motion import setting
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._meal, e._holding = True, True
+        asked = []
+
+        def deliver(*a, info=None, **k):
+            if early:
+                info["early_bite"] = True
+            return rc
+
+        def check(robot, arm, after):
+            asked.append(after)
+            return seen
+        with setting({"food_check.use": use}), mock.patch.object(dv, "deliver", deliver), \
+                mock.patch.object(food_check, "food_on_fork", check), \
+                mock.patch.object(engine.Feeding, "_recover", lambda *a, **k: None), mock.patch.object(record, "stage", lambda name: None), \
+                mock.patch.object(engine.Feeding, "_gripper", lambda self_: types.SimpleNamespace(position=None)), \
+                mock.patch.object(sensing, "now", lambda: types.SimpleNamespace(face=lambda arm: None)):
+            try:
+                got = e._feed(None, None, lambda *a: None)
+            except _Error as err:
+                got = err.error_code
+        return got, e._holding, asked
+
+    def test_the_food_check_hook_after_each_uncertain_end(self):
+        """food_check.food_on_fork, called once after an early bite, a refused presentation and no bite; off or
+        unsure (None): as before."""
+        self.assertEqual(self.feed_after(0, early=True, use=False), ({"bite_taken": True}, False, []))
+        self.assertEqual(self.feed_after(0, early=True), ({"bite_taken": True}, False, ["early_bite"]))
+        self.assertEqual(self.feed_after(0, early=True, seen=True),
+                         ({"bite_taken": False, "food_on_fork": True}, True, ["early_bite"]))
+        self.assertEqual(self.feed_after(8), ("presentation_refused", None, ["presentation_refused"]))
+        self.assertEqual(self.feed_after(8, seen=True), ("presentation_refused", True, ["presentation_refused"]))
+        self.assertEqual(self.feed_after(8, seen=False), ("presentation_refused", False, ["presentation_refused"]))
+        self.assertEqual(self.feed_after(4), ("no_bite", True, ["no_bite"]))
+        self.assertEqual(self.feed_after(4, seen=False), ({"bite_taken": True}, False, ["no_bite"]))
+        self.assertEqual(self.feed_after(0), ({"bite_taken": True}, False, []))          # (a bite felt: not asked)
+
     def test_any_other_failure_ends_the_meal(self):
         with self.assertRaises(_Error):
             self.run_loop(["feed"], [_Error("pickup_failed", "acquire STOPPED")])

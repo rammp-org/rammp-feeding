@@ -83,7 +83,7 @@ def measure_mouth(robot, arm: Arm, face, t_frame: float, rgb, out: Path | None, 
 
 
 class EarlyBite(MoveError):
-    """The approach stopped on contact near the mouth (delivery.early_bite_within_m of it, or half the way or more):
+    """The approach stopped on contact near the mouth (within delivery.early_bite_within_m of it):
     the user leaned in and took the food off the moving fork -- a bite taken, not a refused presentation. Raised once
     backed off along the approach's line."""
 
@@ -92,15 +92,15 @@ def _approach_stop(arm: Arm, guard, mouth, T0, Tg, yaw: float, e: MoveError) -> 
     """Every approach stop on the tool's force, logged and recorded (event approach_stop): how far along the approach
     (fraction of it), the tip's distance to the measured mouth, the turn toward the mouth so far (of the approach's
     planned turn), and the force per axis at the trip (a false trip in the turn told from a real contact). Returns
-    whether it is a bite taken early (EarlyBite): within delivery.early_bite_within_m of the mouth or at least half
-    the way."""
+    whether it is a bite taken early (EarlyBite): within delivery.early_bite_within_m of the mouth (0.8.9 also took
+    half the way: two stops 195 mm out, nobody touching, were counted as bites -- removed)."""
     T = arm.tool()[0]
     d = np.asarray(Tg) - T0
     frac = float(np.clip((T - T0) @ d / max(1e-12, float(d @ d)), 0.0, 1.0))
     dist = float(np.linalg.norm(np.asarray(mouth) - arm.tip()))
     hit = guard.hit or {}
     f = [float(v) for v in hit.get("force_n", [np.nan] * 3)]
-    early = dist <= float(DL.get("early_bite_within_m", 0.15)) or frac >= 0.5
+    early = dist <= float(DL.get("early_bite_within_m", 0.15))
     log.info("    the approach stopped %.0f%% of the way, the tip %.0f mm from the mouth, turned %.1f of %.1f deg; force "
              "(%.2f, %.2f, %.2f) N, %.1f N (%s): %s", 100 * frac, 1000 * dist, yaw * frac, yaw, *f,
              float(hit.get("magnitude_n", np.nan)), hit.get("kind"),
@@ -108,6 +108,22 @@ def _approach_stop(arm: Arm, guard, mouth, T0, Tg, yaw: float, e: MoveError) -> 
     record.event("approach_stop", fraction=round(frac, 3), mouth_m=round(dist, 4), turn_deg=round(yaw * frac, 2),
                  turn_planned_deg=round(yaw, 2), force_n=f, trip=hit.get("kind"), early_bite=early, why=str(e)[:300])
     return early
+
+
+def approach_guard(arm: Arm) -> force.ForceGuard:
+    """The approach's guard, zeroed. With delivery.approach_along_n set: judged along the fork's own axis as it turns
+    (axis_of: the tool's z at each reading) -- a contact at the mouth pushes the fork back along it, stopped at
+    approach_along_n; the force across it (the observer's bias as the wrist turns: Snorlax 12-05, 0.4 N back and
+    2.8-3.3 N across in the 30 deg turn, nobody touching) stopped only at approach_across_n; no limit on the
+    magnitude. null: the magnitude against approach_n, as before 0.8.10."""
+    D = cfg.delivery
+    along = D.get("approach_along_n", None)
+    if along is None:
+        return force.ForceGuard(arm.robot, "approach", limit_n=float(D.approach_n)).start()
+    across = D.get("approach_across_n", None)
+    return force.ForceGuard(arm.robot, "approach", axis=axis(arm.tool()[1]), along_n=float(along),
+                            across_n=None if across is None else float(across),
+                            axis_of=lambda q: axis(arm.tool(q)[1])).start()
 
 
 def approach(arm: Arm, mouth: np.ndarray) -> None:
@@ -132,8 +148,7 @@ def approach(arm: Arm, mouth: np.ndarray) -> None:
         raise MoveError("the approach: %s -- the user out of reach from here" % err)
     arm.check_world(path, "approach", inside=("user",), carrying=True)
     with force.contact_profile(arm.robot, "approach"):
-        guard = (force.ForceGuard(arm.robot, "approach", limit_n=float(cfg.delivery.approach_n)).start()
-                 if force.on("delivery.guard_approach") else None)
+        guard = approach_guard(arm) if force.on("delivery.guard_approach") else None
         try:
             arm.run(path, "approach", dps=dps_for(path, L, float(DL.approach_mps)), torque_limit=float(G.approach),
                     impedance=DL.get("approach_impedance"), check=guard)
@@ -430,7 +445,7 @@ def retract(robot, arm: Arm, say=None) -> None:
 
 def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start_at: str = "swing",
             wait_open: bool = True, open_timeout_s: float | None = None, bite_timeout_s: float | None = None,
-            settle_s: float | None = None, step=None, fingers=None, say=None) -> int:
+            settle_s: float | None = None, step=None, fingers=None, say=None, info: dict | None = None) -> int:
     """swing -> look -> approach (alias: present) -> bite -> retract.
     4: no bite (retracted); 7: declined (retracted); 8: the presentation refused (retracted).
     fingers: the gripper's position reader (None: the robot's gripper_position, where it has one), for
@@ -470,6 +485,8 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
         except EarlyBite as e:                         # (the food taken off the fork on the way in: the bite)
             log.info("    a bite taken early (%s) -- retracting", e)
             record.event("early_bite", why=str(e)[:300])
+            if info is not None:
+                info["early_bite"] = True
             step("retract")
             retract(robot, arm, say)
             return 0

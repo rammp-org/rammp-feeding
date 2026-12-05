@@ -128,7 +128,8 @@ def _zero(robot, label: str) -> np.ndarray:
 class ForceGuard:
     """A move's check on the tool's force, from its zero (start(), before the move): stops it when the force passes
     limit_n in any direction, or, given the way the move goes (axis), when the force back against it passes along_n or
-    the force across it passes across_n. hit: what was felt ({kind: contact / along / across, force_n [3], along_n,
+    the force across it passes across_n (axis_of(q): the way recomputed at each reading from the joints, for a move
+    that turns as it goes -- the approach's fork axis). hit: what was felt ({kind: contact / along / across, force_n [3], along_n,
     across_n, magnitude_n}), None until it trips.
     baseline_s (lo, hi): a moving baseline -- the force judged against its own mean from hi to lo seconds earlier, not
     against the zero: a change, not a level. The estimate's bias moves with the arm's pose (Snorlax: ~0.1 N per mm
@@ -140,8 +141,9 @@ class ForceGuard:
     def __init__(self, robot, label: str, limit_n: float | None = None, axis: Sequence[float] | None = None,
                  along_n: float | None = None, across_n: float | None = None,
                  baseline_s: Sequence[float] | None = None, now_samples: int | None = None,
-                 blank_s: float | None = None):
+                 blank_s: float | None = None, axis_of=None):
         self.robot, self.label = robot, label
+        self.axis_of = axis_of                        # (q, deg) -> the way the move goes there, where it turns on the way
         MV = cfg.force.get("moving", None) or {}
         if baseline_s is None and bool(MV.get("use", False)):           # (every guard on the moving baseline)
             baseline_s = MV.get("baseline_s")
@@ -207,6 +209,9 @@ class ForceGuard:
         if n > 1:                                     # the mean of the last n readings judged (noise in motion)
             self._recent = (self._recent + [f])[-n:]
             f = np.mean(self._recent, axis=0)
+        if self.axis_of is not None and q is not None:          # the way judged turns with the tool (the approach)
+            a = np.asarray(self.axis_of(q), float)
+            self.axis = a / max(1e-12, float(np.linalg.norm(a)))
         back, across = self.parts(f)
         self.peak_across = max(self.peak_across, across or 0.0)
         mag = float(np.linalg.norm(f))

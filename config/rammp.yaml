@@ -536,13 +536,21 @@ delivery:
                                 # (the driver's observer, force.*: 0.1-0.2 N at rest on a bench), with bite_ee_n
   bite_ee_n: 2.0                # ee_state: the force change felt as the bite (the same 2 N, now ~10x the noise at rest)
   guard_approach: false         # the approach stops when the tool meets anything (its force from its zero over
-  approach_n: 4.0               # approach_n: about twice the observer's in-motion error on a fast tour, 1.9 N median),
+  approach_n: 4.0               # approach_n -- with approach_along_n null: about twice the observer's in-motion error
+                                # on a fast tour, 1.9 N median),
   approach_retreat_m: 0.03      # backs off approach_retreat_m straight back along its line and is reported (the
                                 # presentation refused: retracted)
-  early_bite_within_m: 0.15     # an approach contact stop with the tip within this of the measured mouth, or at least
-                                # half the way in, is a bite taken early (the user leaned in and took the food off the
-                                # fork: Snorlax 12-05, the same empty fork presented three times): backed off, retracted,
-                                # counted as a bite; the next Feed picks a new piece. Further out: refused, as before
+  approach_along_n: 2.0         # guard_approach: the force back along the fork's own axis (as it turns toward the
+                                # mouth) that stops the approach -- a contact at the mouth pushes the fork back along it.
+                                # Snorlax 12-05 contacts: 2.3, 6.5, 4.8 N back along the fork; the turn's false trips,
+                                # nobody touching: 0.4 and 0.45 N. null: the magnitude against approach_n, as before 0.8.10
+  approach_across_n: 4.0        # ... and the force across the fork that stops it (the observer's bias as the wrist turns
+                                # 30 deg: 2.8 and 3.3 N across, nobody touching; a cheek pushed: 5.7 N across). null: none
+  early_bite_within_m: 0.15     # an approach contact stop with the tip within this of the measured mouth is a bite
+                                # taken early (the user leaned in and took the food off the fork: Snorlax 12-05, the
+                                # same empty fork presented three times): backed off, retracted, counted as a bite; the
+                                # next Feed picks a new piece. Further out: refused, as before (0.8.9 also took half the
+                                # way in: removed, two stops 195 mm out with nobody touching were counted as bites)
   guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
   back_off_n: 5.0               # the user biting down on the fork), waits for it to let go (under half of it for 0.3 s:
   back_off_wait_s: 5.0          # each try this long, the panel and progress said again each try, for up to
@@ -574,6 +582,10 @@ delivery:
                                 # it, the utensil level and pointing its way: "at the user" (deliver.at_user) -- a
                                 # put-back from there first retracts over the bowl, and the user's boxes stay in the
                                 # planner's world into the next action only from there
+
+food_check:                     # "is there food on the fork?" after an approach stop near the mouth, a refused
+  use: false                    # presentation or no bite felt (rammp_feeding/food_check.py: the bite loop's one call site;
+                                # no check yet, it answers "not known"). false: as before
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them
