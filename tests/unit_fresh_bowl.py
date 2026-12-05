@@ -134,6 +134,103 @@ class FreshAtStart(Day):
             self.assertIsNone(fork.bowl_from_here(robot, arm, hole))
 
 
+class Faster(Day):
+    """0.8.11: the bowl's look beside the holder's find (beside_find), the wrist look skipped on a fresh fork_look
+    reading (skip_wrist_look, off by default), the face landmarker loaded at the meal's start (node.warm_face)."""
+
+    def test_the_bowl_read_beside_the_find_is_the_same_reading_on_another_thread(self):
+        import threading
+        from rammp_feeding import fork
+        robot, arm = at_fork_look()
+        hole = fork.Hole(np.array([0.45, 0.05, 0.25]), np.array([1.0, 0.0, 0.0]), (0.024, 0.058), 0.046)
+        after = fork.bowl_from_here(robot, arm, hole)
+        threads, detect = [], robot.detect
+
+        def on_which(*a, **k):
+            threads.append(threading.current_thread().name)
+            return detect(*a, **k)
+        robot.detect = on_which
+        fut = fork.bowl_look_started(robot, arm)
+        self.assertIsNotNone(fut)
+        beside = fork.bowl_from_here(robot, arm, hole, reading=fut)
+        self.assertTrue(threads and threads[0].startswith("fork_look_bowl"), threads)
+        for k in ("bowl_xy", "rim_radius_m", "table_z", "bowl_top_z", "range_m", "label", "joints"):
+            self.assertEqual(np.round(beside[k], 6).tolist() if k != "label" else beside[k],
+                             np.round(after[k], 6).tolist() if k != "label" else after[k], k)
+        robot.detect = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SAM3 is not up"))   # (never stops the pick)
+        self.assertIn("SAM3 is not up", fork.bowl_from_here(robot, arm, hole, reading=fork.bowl_look_started(
+            robot, arm))["none"])
+        with setting({"perception.fork_look_bowl.beside_find": False}):
+            self.assertIsNone(fork.bowl_look_started(robot, arm))
+        with setting({"perception.fork_look_bowl.use": False}):
+            self.assertIsNone(fork.bowl_look_started(robot, arm))
+
+    def test_the_holders_opening_still_keeps_the_holder_out_of_the_bowls_fits(self):
+        from rammp_feeding import fork
+        robot, arm = at_fork_look()
+        hole = fork.Hole(np.array([BOWL[0] + 0.02, BOWL[1], 0.25]), np.array([1.0, 0.0, 0.0]), (0.024, 0.058), 0.046)
+        seen = fork.bowl_from_here(robot, arm, hole, reading=fork.bowl_look_started(robot, arm))
+        self.assertIn("none", seen)
+        self.assertRegex(seen["none"], r"holder")
+
+    def _detect_with(self, robot, arm, skip: bool):
+        from rammp_feeding import cli, reach
+        scene_camera.locate(robot, None, fresh=scene_camera.from_fork_look(robot, arm))
+        arm.travel = lambda *a, **k: None
+        refined = []
+        with setting({"perception.fork_look_bowl.skip_wrist_look": skip}), \
+                mock.patch.object(scene, "overlook_joints", lambda arm, bowl_xy=None: arm.q()), \
+                mock.patch.object(reach, "on", lambda: False), \
+                mock.patch.object(scene_camera, "refine", lambda *a, **k: refined.append(1)):
+            cli.detect(robot, arm)
+        return refined
+
+    def test_skip_wrist_look_takes_the_fresh_fork_look_reading_as_the_wrist_cameras(self):
+        robot, arm = at_fork_look()
+        self.assertEqual(self._detect_with(robot, arm, skip=False), [1])            # off (the default): as before
+        robot, arm = at_fork_look()
+        with self.assertLogs("rammp", "INFO") as logs:
+            self.assertEqual(self._detect_with(robot, arm, skip=True), [])
+        self.assertRegex("\n".join(logs.output), r"wrist camera's look over the bowl skipped")
+        st = state()
+        self.assertEqual(st["refined_by"], "fork_look (wrist look skipped)")
+        self.assertAlmostEqual(st["rim_radius_m"], st["measured"]["rim_radius_m"])
+        self.assertLess(np.hypot(*np.subtract(st["bowl_xy"], BOWL)), 0.005)
+        self.assertAlmostEqual(scene.workspace()["error_m"], float(cfg.perception.wrist_bowl_error_m))
+
+    def test_skip_wrist_look_never_skips_on_the_laid_places_fallback(self):
+        robot, arm = at_fork_look((0.95, -0.55))                           # (no container from fork_look)
+        scene_camera.locate(robot, None, fresh=scene_camera.from_fork_look(robot, arm))
+        with setting({"perception.fork_look_bowl.skip_wrist_look": True}):
+            self.assertIsNone(scene_camera.skip_wrist_look())
+        self.assertNotIn("refined_by", state())
+
+    def test_the_face_landmarker_loads_on_a_thread_and_the_delivery_gets_the_same_one(self):
+        import threading
+        from rammp_feeding import face, sensing
+        made = []
+
+        class Slow:
+            def __init__(self):
+                time.sleep(0.2)
+                made.append(threading.current_thread().name)
+        sensing._FACE.clear()
+        self.addCleanup(sensing._FACE.clear)
+        with mock.patch.object(face, "Face", Slow), mock.patch.object(sensing, "now", sensing.configured):
+            with setting({"node.warm_face": False}):
+                self.assertIsNone(sensing.warm_face())
+            t = sensing.warm_face()
+            self.assertIsNotNone(t)
+            got = sensing.configured().face(None)                       # (waits for the thread's, makes no second)
+            t.join()
+            self.assertIs(got, sensing._FACE["face"])
+            self.assertEqual(made, ["warm_face"])
+            self.assertIsNone(sensing.warm_face())                       # (loaded: nothing more)
+        sensing._FACE.clear()
+        with setting({"fakes.mouth": True}):
+            self.assertIsNone(sensing.warm_face())                       # (a fake face: nothing loaded)
+
+
 def fit(xy=BOWL, r=0.054, table=TABLE, top=TABLE + 0.056):
     return dict(bowl_xy=list(xy), rim_radius_m=r, table_z=table, bowl_top_z=top)
 

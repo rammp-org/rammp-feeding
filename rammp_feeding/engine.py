@@ -312,6 +312,8 @@ class Feeding(CapabilityEngine):
         """The whole meal, one continuous action: the fork picked up (its world-state object created and the gripper
         set to hold it, issue #8), the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out,
         then the fork put back (gripper.holding cleared)."""
+        from rammp_feeding import sensing
+        sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
         step("pick_up_fork", 0.05, "Picking up the fork")
         picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
         if not picked.get("holding"):

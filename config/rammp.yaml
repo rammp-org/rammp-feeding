@@ -461,6 +461,13 @@ perception:
     extent_margin_m: 0.10       # ... and on the table (workspace.table_extent_m), widened by this: the table's edges
                                 # were measured with the chair where it was then
     max_age_s: 300.0            # never another meal's: a reading older than this is not used
+    beside_find: true           # its frames and SAM3 run on a thread beside the holder's find (the same still frames),
+                                # the arm waiting at fork_look for both; false: one after the other, as before 0.8.11
+    skip_wrist_look: false      # OFF by default. true: rammp detect's second look (the wrist camera over the bowl,
+                                # about 3 s) skipped where this meal's bowl was read from fork_look (fresh, through the
+                                # limits above; never the laid place's fallback): its rim radius and table taken as
+                                # fork_look read them, the bowl's error perception.wrist_bowl_error_m as after that look
+                                # (Snorlax 2026-12-05: the two 1-4 mm apart). The reach check still runs
   wrist_calibration:            # the ChArUco board: rammp calibrate-wrist (the wrist camera's mount) and calibrate-scene
     squares: [7, 9]             # across, down (rammp calibrate-wrist --board prints it)
     square_m: 0.025             # SITE: a square's side as printed -- measure across all of them (printers scale)
@@ -606,6 +613,8 @@ node:                           # the node's feed action (rammp_feeding/engine.p
   open_mouth_min_s: 10.0        # that wait in the meal's first feed, less the time it took to find the bowl, at least
   bite_timeout_s: 25.0          # no bite felt by then: back to the bowl, the food still on the fork
   bite_settle_s: 5.0            # after the bite: at most this long for the force to settle
+  warm_face: true               # the face landmarker (MediaPipe, 1.5-2.5 s) loaded on a thread at start_meal's start,
+                                # not at the first delivery (sensing.warm_face); false: as before 0.8.11
   feed_wait_poll_s: 60.0        # start_meal's Feed/Finish wait: re-asked (and a fresh progress heartbeat sent) this
                                 # often while idle between bites, well under the orchestrator's 120 s silence timeout
   reply_retry: true             # the action server's goal and result responses sent again until the client's reply
