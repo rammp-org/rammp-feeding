@@ -165,6 +165,14 @@ While the question waits, the node sends the orchestrator a progress item every 
 under its 120 s silence limit. With no UI to ask (standalone), the meal ends at the first question: the fork picked
 up, the bowl found, the fork put back.
 
+**Food on the fork** (`rammp_feeding/food_check.py`, `food_check.*` in `config/rammp.yaml`, **on by default**, from
+0.8.12). After an approach stop near the mouth, a refused presentation or no bite felt, with the arm back at
+food_detect_start, one wrist frame's box round the tine tips is compared with this meal's frame of the empty fork
+(taken at food_detect_start right after the fork pick, where the bowl is found). Food seen: the next Feed presents it
+again; none: the bite counts (or a new piece is picked); not known (between the thresholds, no reference, the arm off
+the reference's joints): as before, the user asked. Each check: one log line with its score and verdict, the event
+`fork_food`, and `fork_food_<n>.jpg` (reference | now | changed pixels) in the run record.
+
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
 from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
 checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge
