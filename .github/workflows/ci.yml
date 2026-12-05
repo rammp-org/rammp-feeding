@@ -38,7 +38,7 @@ jobs:
   image:
     name: Build, smoke-test, and publish the image
     needs: offline-tests
-    # rammp-base:2.0.0-jp6 (this image's FROM) is a Jetson/JetPack base -- arm64 only.
+    # rammp-base:2.4.0-jp6 (this image's FROM) is a Jetson/JetPack base -- arm64 only.
     runs-on: ubuntu-22.04-arm
     permissions:
       contents: read
