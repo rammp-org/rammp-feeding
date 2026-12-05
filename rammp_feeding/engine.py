@@ -233,7 +233,7 @@ class Feeding(CapabilityEngine):
         start_meal (both ends) and finish_feeding (put-down only)."""
         from rammp_feeding import fork
         if action_id == "pick_up_fork":
-            return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"))
+            return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"), home=fork.then_home())
         return fork.put_down(robot, arm, self._gripper(), step)
 
     def _gripper(self):
@@ -264,7 +264,10 @@ class Feeding(CapabilityEngine):
         self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
                                                      # its way home, the steps after the grip: a no-op then)
         fork_id = self._fork_id
-        st = self._find_bowl(robot, arm, step, (0.2, 0.4))
+        st = self._find_bowl(robot, arm, step, (0.2, 0.4),   # (then_home off: its first move from over the holder,
+                             over=picked.get("home") is False)  # planned as the move home is, AtStand's checks)
+        arm.hold(None)                               # the meal's fork from here: the pick's AtStand (the stand's
+                                                     # column, its world without the stand) is for leaving the holder
         meal = self._feed_loop(robot, arm, ctx, step, ui)
         step("put_down_fork", 0.9, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
@@ -367,16 +370,17 @@ class Feeding(CapabilityEngine):
         ctx.write_world_state(gripper={"holding": fork_id})
         return fork_id
 
-    def _find_bowl(self, robot, arm, step, pct: tuple[float, float]) -> dict:
+    def _find_bowl(self, robot, arm, step, pct: tuple[float, float], over: bool = False) -> dict:
         """This meal's bowl: the scene camera's reading, then the wrist camera's from over it (scene_state.json), the arm
-        left at food_detect_start. Once a meal (start_meal, or the meal's first feed); every bite after it uses it."""
+        left at food_detect_start. Once a meal (start_meal, or the meal's first feed); every bite after it uses it.
+        over: the arm still over the fork's holder (utensil.pick.then_home off), the move to the bowl said so."""
         from rammp_feeding import record
         from rammp_feeding.cli import detect
         from rammp_feeding.scene_camera import locate
         record.end_session()
         step("locate", pct[0], "Finding the bowl")
         st = locate(robot, record.session("meal"))
-        step("detect", pct[1], "Looking at the bowl")
+        step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
         detect(robot, arm)
         self._meal = True
         return st

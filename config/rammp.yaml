@@ -294,6 +294,10 @@ force:                          # the arm driver's own estimate of the force on 
   table:                        # rammp touch-table: the closed fingertips straight down onto the table where the arm is,
     max_m: 0.06                 # at most this far, the onset recorded as `rammp state` records (rammp kit calc touch-off
     back_off_m: 0.005           # reads it), then back off this far
+    across_n: 3.0               # ... stopped as a side force (not a contact: no height recorded) where the force across the
+                                # way down changes by this (force.touch's moving baseline). Snorlax 2026-12-05: its
+                                # observer drifted 1.9-3.3 N sideways in free air on a slow straight descent; the 1.0 N
+                                # this was before (force.touch.along_n) stopped it 9-10 mm above the table
 
 acquisition:
   over_speed_mps: 0.15

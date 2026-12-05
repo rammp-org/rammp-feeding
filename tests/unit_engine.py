@@ -398,5 +398,140 @@ class FingersInFeed(unittest.TestCase):
             self.feed(0.20)
 
 
+class MealPickThenBowl(unittest.TestCase):
+    """start_meal's own code on the fake arm (the level site's stand beside the bowl): the pick, the bowl found, a
+    bite's perceive and acquire, the put-back. utensil.pick.then_home (on by default) home first; off, from over the holder
+    straight to food_detect_start, planned as the move home is (the pick's AtStand), no way home kept (retrace_put_back
+    on: the put-back plans), and the put-back still goes through. Either way the bite runs as the meal's fork
+    (arm.hold(None)): kept as the pick's AtStand, the scoop was refused under its floor."""
+
+    def meal(self, then_home, **more):
+        import json
+        import time
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import cli, fork, scene, scene_camera
+        from rammp_feeding.acquire import acquire
+        from rammp_feeding.arm import Arm
+        from rammp_feeding.config import state_dir
+        from unit_motion import setting
+        sc = Scene()
+        robot = FakeRobot(sc, scene.captured("home"))
+        fork.save_state(dict(holding=False))
+        travels, bite = [], {}
+        real_travel = Arm.travel
+
+        def travel(arm_, goal, label, *a, **k):
+            travels.append((label, list(arm_.q()), k.get("tilt_cap"), arm_.held, arm_.tip()))
+            return real_travel(arm_, goal, label, *a, **k)
+
+        def located(robot_, out):
+            st = dict(bowl_xy=list(sc.bowl_xy), table_z=sc.table_z, bowl_top_z=sc.table_z + sc.rim_height,
+                      rim_radius_m=sc.bowl_radius, t=time.time())
+            (state_dir() / "scene_state.json").write_text(json.dumps(st))
+            return st
+
+        def feed_loop(robot_, arm_, ctx_, step_, ui_):
+            bite["held"] = arm_.held
+            self.assertEqual(cli.perceive(robot_, arm_), 0)
+            acquire(robot_, arm_, cli._target(), record.stage("acquire"))
+            return {"bites": 1}
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen, e._meal = None, None, False
+        ctx = types.SimpleNamespace(update_object=lambda *a, **k: True, write_world_state=lambda **k: True,
+                                    cancelled=lambda: False)
+        steps = []
+        arm = Arm(robot)
+        with setting({"utensil.pick.then_home": then_home, **more}), \
+                mock.patch.object(engine.Feeding, "_gripper", lambda self_: fork.Gripper(robot.gripper,
+                                                                                      robot.gripper_position)), \
+                mock.patch.object(engine.Feeding, "_feed_loop", side_effect=feed_loop), \
+                mock.patch.object(scene_camera, "locate", side_effect=located), \
+                mock.patch.object(Arm, "travel", autospec=True, side_effect=travel):
+            got = e._start_meal(robot, arm, ctx, lambda *a: steps.append(a[:3]), None)
+        return got, travels, steps, bite
+
+    def test_home_first_by_default(self):
+        got, travels, steps, bite = self.meal(True)
+        labels = [t[0] for t in travels]
+        self.assertLess(labels.index("to feeding_start"), labels.index("to look at the bowl"))
+        self.assertIn(("home", 0.8, "Going home with the fork"), steps)
+        self.assertIn(("detect", 0.4, "Looking at the bowl"), steps)
+        self.assertIsNone(bite["held"])                                # (the bite as the meal's fork)
+        self.assertTrue(got["put_down"] and got["bites"] == 1, got)
+
+    def test_off_straight_from_over_the_holder_to_the_bowl(self):
+        from rammp_feeding import cli, fork, scene
+        from rammp_feeding.geometry import max_step
+        from unit_motion import setting
+        got, travels, steps, bite = self.meal(False, **{"utensil.pick.retrace_put_back": True,
+                                                            "motion.home_max_tilt_deg": 135.0})
+        labels = [t[0] for t in travels]
+        i = labels.index("to look at the bowl")
+        self.assertNotIn("to feeding_start", labels[:i])               # (holder -> bowl: never home on the way)
+        self.assertFalse(any(s[0] == "home" for s in steps[:steps.index(("put_down_fork", 0.9, "Putting the fork "
+                                                                          "back"))]), steps)
+        self.assertIn(("detect", 0.4, "Taking the fork over the bowl"), steps)
+        label, start, cap, held, _ = travels[i]
+        self.assertIsInstance(held, fork.AtStand)                      # (planned away from the holder as home is)
+        self.assertTrue(held.fork)
+        self.assertGreater(max_step(start, scene.captured("home")), 5.0)
+        self.assertIsNone(cap)                                         # (neither end at feeding_start: no home cap)
+        with setting({"motion.home_max_tilt_deg": 135.0}):
+            self.assertIsNone(cli.home_tilt_cap(start))
+        self.assertIsNone(bite["held"])
+        self.assertTrue(got["put_down"] and got["bites"] == 1, got)
+        self.assertNotIn("way_home", fork.state())
+
+    def test_off_a_top_holder_from_where_the_lift_ended(self):
+        """A top holder: the pick ends where the lift (and home_rise_m) left it over the opening; the first planned move
+        starts there, the fork's tip in the stand's column."""
+        import math
+        from rammp_feeding.config import cfg
+        got, travels, _, bite = self.meal(False, **{"utensil.pick.holder": "top", "utensil.pick.open_side": None,
+                                                    "utensil.pick.home_rise_m": 0.03})
+        labels = [t[0] for t in travels]
+        i = labels.index("to look at the bowl")
+        self.assertEqual(labels[:i], ["to fork_look", "over the fork"])   # (nothing planned after the lift)
+        _, _, cap, held, tip = travels[i]
+        self.assertIsNone(cap)
+        self.assertTrue(held.fork)                                      # (the fork's tip in the stand's column:
+        self.assertLess(math.hypot(tip[0] - held.at[0], tip[1] - held.at[1]),   # AtStand's floor lets it start there)
+                        float(cfg.utensil.pick.stand_radius_m))
+        self.assertIsNone(bite["held"])
+        self.assertTrue(got["put_down"], got)
+
+    def test_off_no_older_way_home_is_retraced(self):
+        from rammp_feeding import fork
+        from unit_motion import setting
+        with setting({"utensil.pick.retrace_put_back": True}):
+            self.meal(True)                                            # (a pick home: its way home kept ...)
+        fork.save_state(dict(fork.state(), way_home=dict(points=[[0.0] * 7] * 2, durations=[1.0])))
+        self.meal(False, **{"utensil.pick.retrace_put_back": True})    # (... and the next pick, straight on: dropped)
+        self.assertNotIn("way_home", fork.state())
+
+    def test_finish_feeding_after_a_stop_over_the_holder(self):
+        """then_home off and the meal stopped before it moved on (the bowl not found): finish_feeding puts the fork back
+        from over the holder (lifted, never moved on: straight back down)."""
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import fork, scene
+        from rammp_feeding.arm import Arm
+        from unit_motion import setting
+        robot = FakeRobot(Scene(), scene.captured("home"))
+        fork.save_state(dict(holding=False))
+        g = fork.Gripper(robot.gripper, robot.gripper_position)
+        with setting({"utensil.pick.then_home": False}):
+            out = fork.pick_up(robot, Arm(robot), g, home=fork.then_home())
+        self.assertFalse(out["home"])
+        self.assertTrue(fork.holding())
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen = "fork_1", "fork"
+        ctx = types.SimpleNamespace(update_object=lambda *a, **k: True, write_world_state=lambda **k: True,
+                                    cancelled=lambda: False)
+        with mock.patch.object(engine.Feeding, "_gripper", lambda self_: g):
+            got = e._finish_feeding(robot, Arm(robot), ctx, lambda *a: None)
+        self.assertTrue(got["put_down"])
+        self.assertFalse(fork.holding())
+
+
 if __name__ == "__main__":
     unittest.main()

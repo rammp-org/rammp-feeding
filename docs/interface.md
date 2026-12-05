@@ -121,7 +121,10 @@ joint-torque step guard stays on during a touch at `torque_limit_nm` (6); `Arm.r
 touch it stops is still a contact (`met: torque`, its onset the force's first reading over the limit if one came, else
 where the arm stopped). `rammp touch-table` (no switch: a command)
 uses it to find the table under the closed fingertips at `force.table.max_m` (60 mm) at most, recording where for
-`rammp kit calc touch-off`. Every number is a placeholder until the robot's noise in motion and overtravel are measured
+`rammp kit calc touch-off`. Its side limit is its own, `force.table.across_n` (3 N; Snorlax's observer drifted 1.9-3.3 N
+sideways in free air on a slow descent, and the 1 N it used before stopped it 9-10 mm above the table): past it the
+touch stops as "a side force, not a contact", logs no "met", and records no height for touch-off. Every number is a
+placeholder until the robot's noise in motion and overtravel are measured
 (`rammp kit eval touch`). Every move's telemetry now carries its absolute start (`t0`), and a stopped move where the arm
 came to rest (`stop_t`, `stop_q`, `stop_tool`, `tool`, `cmd_tool`), for the evaluators' latency and overtravel.
 
@@ -230,6 +233,14 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
 - `utensil.pick.home_rise_m` (0): held and clear of the holder (a side holder: after the slide out), straight up this
   much more at `home_rise_mps` (null: `lift_mps`) before the first planned move (event `home_rise`). Unlike `lift_m` it
   leaves the put-back's way down, from where the lift ended, and the way-in check alone.
+- `utensil.pick.then_home` (`true`, as before): `false` ends start_meal's pick where the fork was lifted clear of the
+  holder (after `home_rise_m`; a side holder: at fork_look) instead of at feeding_start, and the meal's first move
+  (`rammp detect`'s, to food_detect_start) is planned from there, with the checks and world the move home uses (the
+  pick's `AtStand`: the fork's tip may start in the stand's column, the planner's world without the stand's block).
+  The panel says "Taking the fork over the bowl" for that move; there is no "Going home with the fork". No way home is
+  kept (an older one is dropped), so `retrace_put_back`'s put-back plans. The meal's bites then run as the meal's fork
+  (`arm.hold(None)` after the bowl is found, both ways). `rammp pick-fork` always goes home (`--stop-after out` ends it
+  over the holder). Preset `pick-to-bowl`.
 - `utensil.pick.back_look.frames` (1): the put-back's look at the empty holder takes this many looks (each a colour
   frame and its own depth median): the centres' median, the long sides averaged once turned the notch's way; refused
   where fewer than `back_look.min_found` (null: more than half) find it. Each look recorded (`rim.json`, `rim1.json`,
