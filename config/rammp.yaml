@@ -327,6 +327,12 @@ acquisition:
     ramp_m: 0.015               # and eases (smoothstep) to slow_mps over ease_m before the slow zone
     ease_m: 0.015
     food_height_range_m: [0.010, 0.060]
+    bite_m: 0.0                 # 0: as before. >0: the plunge ends exactly this far under the piece's measured top,
+                                # whatever the floor read beside it (Snorlax 2026-12-05, 20 mm cubes: in a flat layer
+                                # that "floor" is the neighbours' tops, "1 mm tall"; on a heap, 38 mm tall, 4 mm over it
+                                # went through two cubes), never under the bowl's own floor bound; food_height_range_m is
+                                # then not checked (still refused: no depth reading, its top under the bowl's floor, or
+                                # a piece under the range with its top over the rim)
     impedance:                  # OFF by default; untried on the robot. use: the plunge runs compliant (motion.impedance's
       use: false                # gains entry), so a touch of the fork's neck or block on the bowl's rim deflects it
       gains: plunge             # instead of stopping it: the setpoints offset to carry what the tool reads at rest (as
