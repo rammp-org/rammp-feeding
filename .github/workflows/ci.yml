@@ -68,6 +68,12 @@ jobs:
       - name: Integration smoke test against a simulated arm (tests/test_ros.sh)
         run: IMG=rammp_feeding:ci bash tests/test_ros.sh
 
+      - name: The panels' plain words with the engine library's own capability_ui.wording (tests/unit_ui_text.py)
+        run: |
+          docker run --rm --network none -v "$PWD/tests:/tests:ro" -w /tests rammp_feeding:ci \
+            python3 -c "import capability_ui.wording" && \
+          docker run --rm --network none -v "$PWD/tests:/tests:ro" -w /tests rammp_feeding:ci python3 /tests/unit_ui_text.py
+
       - name: MediaPipe face landmarker smoke test (the shipped model, blank frame and face photos)
         run: |
           docker run --rm --network none -v "$PWD/sim/assets/cad:/faces:ro" -v "$PWD/tests:/tests:ro" \

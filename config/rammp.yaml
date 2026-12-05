@@ -92,6 +92,12 @@ planner:                         # the shared planner: the arm's paths; the uten
   world_file: /config/planner_world.yaml   # our collision world (scene.world), pushed before each planned move ...
   world_file_in_planner: /feeding/planner_world.yaml   # ... where the planner's container reads it: the deployment
                                            # mounts this state directory into the planner at /feeding
+  base_layers: [/config/robot/curobo/layer_mebot_floor.yaml]   # the layers of the robot's own world.yaml that our
+                                # world lists again, as the planner's container sees them: a set_world replaces
+                                # world.yaml with ours, so without them the planner loses the floor while our world is
+                                # in (its planner.yaml's layers, the seat and the person, stay in every world). The
+                                # kitchen engines' planner_base_layers. []: none (a robot whose planner has no such
+                                # file refuses a world that lists it)
 
 arm:
   base_frame: arm_mount         # the model's root: every position here, the planner's world, the scene camera's parent

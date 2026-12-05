@@ -20,7 +20,8 @@ import fixture  # noqa: F401  (the test site: before rammp_feeding is imported)
 class _Error(Exception):
     def __init__(self, code="", message="", recoverable=False):
         super().__init__(message)
-        self.code = code
+        self.code = self.error_code = code
+        self.recoverable = recoverable
 
 
 for name, attrs in (("capability_engine", dict(Action=lambda *a, **k: types.SimpleNamespace(action_id=a[0]),
@@ -284,6 +285,59 @@ class ForkWorldStateSync(unittest.TestCase):
         with mock.patch("rammp_feeding.fork.holding", return_value=False):
             self.e._finish_feeding(None, None, self.ctx, mock.Mock())
         self.assertEqual(self.calls, [])
+
+
+class MealLoop(unittest.TestCase):
+    """start_meal's bites: one per Feed a bite, until Done eating or the bowl is empty; a bite that ends no_bite,
+    presentation_refused or no_pickable_piece is said in the next question and the meal goes on; any other failure
+    ends the meal; a question that could not be sent is not asked again at once."""
+
+    def run_loop(self, taps, feeds, connected=True):
+        e = engine.Feeding.__new__(engine.Feeding)
+        asked, progress = [], []
+        taps = list(taps)
+
+        def ask(message, buttons, timeout_s):
+            asked.append(message)
+            return taps.pop(0) if taps else "finish"
+        ui = types.SimpleNamespace(ask=ask, connected=connected)
+        ctx = types.SimpleNamespace(checkpoint=lambda: None, progress=lambda *a, **k: progress.append(a))
+        with mock.patch.object(engine.Feeding, "_feed", side_effect=list(feeds)), \
+                mock.patch.object(engine.time, "sleep") as sleep:
+            got = e._feed_loop(None, None, ctx, lambda *a: None, ui)
+        return got, asked, progress, sleep
+
+    def test_bites_until_done_eating(self):
+        got, asked, progress, _ = self.run_loop(["feed", "feed", "finish"], [{"bite_taken": True}] * 2)
+        self.assertEqual(got, {"bites": 2})
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(len(progress), 3)                              # (a heartbeat before every question)
+
+    def test_the_bowl_empty_ends_the_meal(self):
+        got, _, _, _ = self.run_loop(["feed", "feed"], [{"bite_taken": True}, {"bite_taken": False,
+                                                                               "bowl_empty": True}])
+        self.assertEqual(got, {"bites": 1, "bowl_empty": True})
+
+    def test_a_missed_bite_is_said_and_the_meal_goes_on(self):
+        got, asked, _, _ = self.run_loop(
+            ["feed", "feed", "feed", "finish"],
+            [_Error("no_bite", "no bite was felt; the food is still on the fork"), {"bite_taken": False,
+             "declined": True, "food_on_fork": True}, {"bite_taken": True}])
+        self.assertEqual(got, {"bites": 1})
+        self.assertTrue(asked[1].startswith("No bite was felt."), asked[1])
+        self.assertIn("No open mouth", asked[2])
+        self.assertTrue(asked[3].startswith("Ready for the next bite?"), asked[3])
+
+    def test_any_other_failure_ends_the_meal(self):
+        with self.assertRaises(_Error):
+            self.run_loop(["feed"], [_Error("pickup_failed", "acquire STOPPED")])
+
+    def test_no_ui_ends_at_once_and_a_question_not_sent_waits(self):
+        got, asked, _, _ = self.run_loop([None], [], connected=False)
+        self.assertEqual((got, len(asked)), ({"bites": 0}, 1))
+        got, asked, _, sleep = self.run_loop([None, "finish"], [], connected=True)
+        self.assertEqual(len(asked), 2)
+        sleep.assert_called_once_with(1.0)
 
 
 class _Reached(Exception):

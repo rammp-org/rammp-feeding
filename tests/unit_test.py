@@ -2911,5 +2911,31 @@ class FirstSample(unittest.TestCase):
         self.assertGreater(time.time() - t0, 1.4)
 
 
+class PlannerBaseLayers(unittest.TestCase):
+    """The world we push lists the robot world's own layers again (planner.base_layers: the floor), as the kitchen
+    engines' planner_base_layers do: set_world replaces the planner's world.yaml, floor and all."""
+
+    def push(self, layers):
+        from rammp_feeding import config
+        old = cfg.planner.get("base_layers", None)
+        config._set(cfg, "planner.base_layers", layers)
+        sent = []
+        robot = type("R", (), {"set_world": lambda self, path: sent.append(path)})()
+        try:
+            scene.write_world(robot, {"base_frame": "arm_mount", "obstacles": []})
+        finally:
+            config._set(cfg, "planner.base_layers", old)
+        import yaml
+        return yaml.safe_load(Path(sent[-1]).read_text())
+
+    def test_the_floor_listed_by_default(self):
+        self.assertEqual(cfg.planner.base_layers, ["/config/robot/curobo/layer_mebot_floor.yaml"])
+        self.assertEqual(self.push(["/config/robot/curobo/layer_mebot_floor.yaml"])["layers"],
+                         ["/config/robot/curobo/layer_mebot_floor.yaml"])
+
+    def test_none_lists_none(self):
+        self.assertNotIn("layers", self.push([]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
