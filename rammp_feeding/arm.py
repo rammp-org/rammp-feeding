@@ -333,8 +333,13 @@ class Arm:
             self.tip_tool = np.asarray(held.tip_in_tool, float)
         self.limits = {i: min(-lo, hi) for i, (lo, hi) in self.kin.limits.items()}   # J2 / J4 / J6, the model's
 
-    def hold(self, held: Held) -> None:
-        """What the gripper holds from here on (a grasp, a release): its tip and checks."""
+    def hold(self, held: Held | None) -> None:
+        """What the gripper holds from here on (a grasp, a release): its tip and checks. None: the meal's fork (its tip
+        from the wrist camera's calibration; the scene's floor, boxes and world), as an Arm made without one."""
+        if held is None:
+            from rammp_feeding.scene import tip_in_tool
+            self.held, self.tip_tool = None, tip_in_tool(self.cam)
+            return
         self.held, self.tip_tool = held, np.asarray(held.tip_in_tool, float)
 
     @property

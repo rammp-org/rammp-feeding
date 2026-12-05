@@ -69,6 +69,12 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # before). Unlike lift_m it leaves the put-back's way down (from where the lift ended)
                                 # and the way-in check alone
   home_rise_mps: null           # ... at this speed (null: lift_mps)
+  then_home: true               # the meal's pick (start_meal) ends at feeding_start, as before. false: it ends where the
+                                # fork was lifted clear of the holder (after home_rise_m; a side holder: at fork_look),
+                                # and the meal's first move (detect's, to food_detect_start) is planned from there as
+                                # the move home would have been (the stand's column and world): holder -> bowl, not
+                                # holder -> feeding_start -> bowl. No way home kept for retrace_put_back (the put-back
+                                # plans). rammp pick-fork always goes home (--stop-after out ends it over the holder)
   open_side: null               # SITE (a side holder): [x, y], base frame: the way its open side faces (away from the
                                 # stand's post); the fork leaves and comes back across the opening's long side, this way
   slide_m: 0.08                 # lifted, the fork this far out through the holder's open side, and back in

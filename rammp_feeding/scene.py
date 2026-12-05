@@ -167,10 +167,11 @@ def deliver_joints() -> list[float]:
     return q
 
 
-def overlook_goal(arm) -> tuple[np.ndarray, np.ndarray]:
+def overlook_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     """food_detect_start's tool pose: the captured overlook's orientation, the wrist camera overlook_camera_height_m
     above the table with the bowl's centre on its optical axis -- the whole bowl in the middle of its image, which a
-    bowl reading a few cm off still leaves in view (the tip over the bowl instead left it at the image's edge)."""
+    bowl reading a few cm off still leaves in view (the tip over the bowl instead left it at the image's edge).
+    bowl_xy: the bowl's centre there instead of the reading's (rammp_feeding/reach.py: a place the bowl might be)."""
     from rammp_feeding.arm import MoveError
     _, R = arm.tool(captured("overlook"))
     ws = workspace()
@@ -180,17 +181,18 @@ def overlook_goal(arm) -> tuple[np.ndarray, np.ndarray]:
         raise MoveError("the wrist camera does not look down from the overlook (its axis %.0f deg off vertical)"
                         % np.degrees(np.arccos(min(1.0, -a[2]))))
     off = cam[:2] + a[:2] * h / -a[2]                           # where the axis meets the table, from the tool point
-    return np.array([ws["bowl_xy"][0] - off[0], ws["bowl_xy"][1] - off[1], ws["table_z"] + h - cam[2]]), R
+    bx, by = ws["bowl_xy"] if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
+    return np.array([bx - off[0], by - off[1], ws["table_z"] + h - cam[2]]), R
 
 
 _RESOLVED: dict[tuple, list[float]] = {}
 
 
-def overlook_joints(arm) -> list[float]:
+def overlook_joints(arm, bowl_xy=None) -> list[float]:
     """food_detect_start's joints: continuous IK from the captured overlook, its orientation held (one seeded IK can
-    land on another arm shape)."""
+    land on another arm shape). bowl_xy: over a bowl there instead of the reading's (overlook_goal)."""
     from rammp_feeding.arm import MoveError
-    T1, R = overlook_goal(arm)
+    T1, R = overlook_goal(arm, bowl_xy)
     name = "food_detect_start"
     seed = captured("overlook")
     key = tuple(np.round(T1, 5)) + tuple(np.round(seed, 3))      # (a new capture is a new shape)
@@ -200,7 +202,8 @@ def overlook_joints(arm) -> list[float]:
         path, why = arm.homotopy(seed, lambda s: (T0 + (T1 - T0) * s, R), n)
         if path is None:
             raise MoveError("%s over the bowl at (%.3f, %.3f) is not reachable from the captured overlook without "
-                            "changing the arm's shape (%s)" % (name, *workspace()["bowl_xy"], why))
+                            "changing the arm's shape (%s)" % (name, *(workspace()["bowl_xy"] if bowl_xy is None
+                                                                        else bowl_xy), why))
         _RESOLVED[key] = path[-1]
     return list(_RESOLVED[key])
 

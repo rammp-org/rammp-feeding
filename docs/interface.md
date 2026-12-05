@@ -68,6 +68,7 @@ None has been tried on a robot yet.
 | `force.plunge.use` | `false` | The plunge stops on force up the fork: `above_food_n` (3 N) above the food, `in_food_n` (10 N) in it; near the planned end that is the floor and the scoop goes on from there |
 | `force.stand.datum` | `false` | The fingers go into the fork's block by touch (`force.touch`): aimed `extra_m` (20 mm) past the floor the finder implies, stopped where the force back up changes by `force.touch.along_n` (1 N, against its moving baseline; met higher than halfway down the opening: the block's top, a miss), raised `floor_gap_m` (2 mm, the CAD's floor gap: the tips 36 mm under the block's top, the ridge in its groove) from where the force first rose, then opened. The floor and the hold's height are kept in `utensil_state.json` (`socket_floor`, `held_tool_z`); the put-back seats the block at the hold's height instead of the finder's rim |
 | `force.stand.lift_n` | `null` | A number: the lift off the stand stops when the force on the tool changes by more than it (against the moving baseline, `force.touch.baseline_s`): the block dragging the stand |
+| `acquisition.plunge.bite_m` | `0.0` | `>0`: the plunge ends exactly this far under the piece's measured top, whatever the floor read beside it (a heap, a layer of pieces), never under the bowl's own floor bound; `food_height_range_m` is then not checked. The piece is then `Food(the bite, 0)` for the break and the scoop |
 | `force.plunge.persist_floor` | `false` | With `force.plunge.use`: the bowl floor the plunge meets is kept in `scene_state.json` (`bowl_floor_touched`, until the next `locate-scene`), and later plunges go no deeper than it + `utensil.punch_floor_margin_m` |
 | `utensil.pick.rim_z_from_table` | `false` | Both fork finders take the holder's rim height as `workspace.table_height_m` + `utensil.pick.rim_above_table_m` (a ruler), not from the depth or the opening's size; the mask or outline is laid on that height along the camera's rays (where it is across the table, and its turn, as found). Refused without both numbers |
 
@@ -121,7 +122,10 @@ joint-torque step guard stays on during a touch at `torque_limit_nm` (6); `Arm.r
 touch it stops is still a contact (`met: torque`, its onset the force's first reading over the limit if one came, else
 where the arm stopped). `rammp touch-table` (no switch: a command)
 uses it to find the table under the closed fingertips at `force.table.max_m` (60 mm) at most, recording where for
-`rammp kit calc touch-off`. Every number is a placeholder until the robot's noise in motion and overtravel are measured
+`rammp kit calc touch-off`. Its side limit is its own, `force.table.across_n` (3 N; Snorlax's observer drifted 1.9-3.3 N
+sideways in free air on a slow descent, and the 1 N it used before stopped it 9-10 mm above the table): past it the
+touch stops as "a side force, not a contact", logs no "met", and records no height for touch-off. Every number is a
+placeholder until the robot's noise in motion and overtravel are measured
 (`rammp kit eval touch`). Every move's telemetry now carries its absolute start (`t0`), and a stopped move where the arm
 came to rest (`stop_t`, `stop_q`, `stop_tool`, `tool`, `cmd_tool`), for the evaluators' latency and overtravel.
 
@@ -161,6 +165,18 @@ While the question waits, the node sends the orchestrator a progress item every 
 under its 120 s silence limit. With no UI to ask (standalone), the meal ends at the first question: the fork picked
 up, the bowl found, the fork put back.
 
+**The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
+from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
+checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge
+to `utensil.punch_floor_margin_m` over the bowl's floor and the lift back, with `acquisition.precheck`'s joint-margin
+rule. Out of reach, it searches the smallest move of the bowl in the base frame that brings it in (rings of
+`reach.step_m` to `reach.max_m`), adds `reach.margin_m`, and runs box opening's line-up on the action's panel:
+"Move closer, about 5 cm" (its guide's words and rounding), a new look every `reach.look_s`, "Hold still, checking",
+then "Ready. Start eating?" with Start; the meal goes on only at Start. Progress phase `line_up` at every look. With no
+UI, or after `reach.line_up_s` (300 s), the action fails `not_lined_up` with the last instruction. A check that cannot
+run is logged and the meal goes on as before. `reach.use: false` turns it off. `rammp reach [X Y]` prints the same
+answer for the bowl as last read (never moves); `rammp detect` refuses at the first look with it.
+
 **`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper.
 
 **World state.** As the fingers take the fork (the fork's state, `utensil_state.json`, read at each step) the engine
@@ -178,7 +194,8 @@ in the log (`[<action>] failed at <step>: <code>: <raw>`) and the run record (`a
 
 Error codes: `bowl_not_found`, `perception_failed`, `no_pickable_piece`, `pickup_failed`, `delivery_failed`,
 `no_bite`, `presentation_refused`, `move_failed`, `robot_unavailable`, `not_set_up`, `fork_not_found`,
-`fork_pickup_failed`, `fork_putdown_failed`. A cancel stops the move in flight and waits for the arm to settle.
+`fork_pickup_failed`, `fork_putdown_failed`, `not_lined_up` (from 0.8.4, recoverable: box opening's code for a
+line-up that ended without the user in place). A cancel stops the move in flight and waits for the arm to settle.
 
 The fork's pick and put-back (both actions; `rammp pick-fork` and `rammp put-fork` by hand). The pick: the
 fingers go closed into the opening on the fork's block, open there, lift it, and take it out through the holder's open
@@ -230,6 +247,14 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
 - `utensil.pick.home_rise_m` (0): held and clear of the holder (a side holder: after the slide out), straight up this
   much more at `home_rise_mps` (null: `lift_mps`) before the first planned move (event `home_rise`). Unlike `lift_m` it
   leaves the put-back's way down, from where the lift ended, and the way-in check alone.
+- `utensil.pick.then_home` (`true`, as before): `false` ends start_meal's pick where the fork was lifted clear of the
+  holder (after `home_rise_m`; a side holder: at fork_look) instead of at feeding_start, and the meal's first move
+  (`rammp detect`'s, to food_detect_start) is planned from there, with the checks and world the move home uses (the
+  pick's `AtStand`: the fork's tip may start in the stand's column, the planner's world without the stand's block).
+  The panel says "Taking the fork over the bowl" for that move; there is no "Going home with the fork". No way home is
+  kept (an older one is dropped), so `retrace_put_back`'s put-back plans. The meal's bites then run as the meal's fork
+  (`arm.hold(None)` after the bowl is found, both ways). `rammp pick-fork` always goes home (`--stop-after out` ends it
+  over the holder). Preset `pick-to-bowl`.
 - `utensil.pick.back_look.frames` (1): the put-back's look at the empty holder takes this many looks (each a colour
   frame and its own depth median): the centres' median, the long sides averaged once turned the notch's way; refused
   where fewer than `back_look.min_found` (null: more than half) find it. Each look recorded (`rim.json`, `rim1.json`,

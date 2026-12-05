@@ -7,7 +7,11 @@
                                    planner -- only for a workspace someone has checked is clear)
     rammp detect [--plan]          to food_detect_start, the wrist camera centred on the bowl: first on the scene
                                    camera's reading, then on the bowl the wrist camera measures from there (cuRobo
-                                   paths; --plan: the first, planned only)
+                                   paths; --plan: the first, planned only); the bowl out of the engine's reach from
+                                   there (rammp reach): refused at the first look, with which way to move the chair
+    rammp reach [X Y]              the engine's chain (food_detect_start, OVER, the plunge, the lift) at the bowl as
+                                   last read, or at X Y (m, base frame), and what the user would be told ("Move
+                                   closer, about 5 cm"): rammp_feeding/reach.py. Never moves.
     rammp perceive                 at food_detect_start: the target piece (a new bite). Never moves.
     rammp acquire [--stop-after over|hover30|hover10|plunge] [--start-at over|scoop]
     rammp rise                     after a hover: straight back up to the overlook height
@@ -40,7 +44,8 @@
     rammp joint J DEG              joint J (1..7) alone by DEG
     rammp touch-table              straight down from here onto the table by touch (force.touch, force.table): where the
                                    force first rose recorded as `rammp state` records it, for rammp kit calc touch-off;
-                                   then back off. The closed fingertips (or the fork) over bare table
+                                   then back off. The closed fingertips (or the fork) over bare table. A side force
+                                   past force.table.across_n stops it: not a touch, no height recorded
     rammp tip DX DY                the utensil's tip seen DX, DY m (base frame) from where the tip model puts it, at the
                                    arm's pose now: tip_px moved to match (state_dir/wrist_mount.json). Never moves.
     rammp gripper open|close       open: the fork held; close: not held (in the opening after a stopped step: that step
@@ -118,10 +123,14 @@ def home_tilt_cap(*ends) -> float | None:
     return None if cap is None or not any(max_step(q, home) <= float(cfg.motion.near_pose_deg) for q in ends) else float(cap)
 
 
-def detect(robot, arm, plan: bool = False) -> None:
+def detect(robot, arm, plan: bool = False, line_up=None) -> None:
     """To food_detect_start, the wrist camera centred on the bowl: on the first look's reading (coarse), then on the
     bowl as the wrist camera measures it from there (fine). Both moves end settled onto food_detect_start's joints: the
-    utensil as the captured overlook holds it, the camera looking down."""
+    utensil as the captured overlook holds it, the camera looking down. Between them the engine's chain is checked at
+    the bowl as measured (reach.judge, reach.use): out of reach, line_up(short) guides the user until it is (the
+    engine's line-up: it returns at their yes), or with no line_up (the CLI) the move is refused with what to do, the
+    arm left at the first look."""
+    from rammp_feeding import reach
     from rammp_feeding.scene_camera import refine
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look, %s)", *ws["bowl_xy"], ws["table_z"], ws["when"])
@@ -129,7 +138,24 @@ def detect(robot, arm, plan: bool = False) -> None:
     if plan:
         return
     refine(robot, arm)
+    short = reach.judge(arm) if reach.on() else None
+    if short is not None:
+        if line_up is None:
+            raise reach.OutOfReach("REFUSED, nothing moved toward the bowl: %s" % short.line(), short.message)
+        line_up(short)
     arm.travel(scene.overlook_joints(arm), "to food_detect_start")
+
+
+def reach_now(arm, xy=None) -> int:
+    """rammp reach: the engine's chain at the bowl as last read (or at xy), and what the user would be told. Never
+    moves. 0: in reach (or not checked); 1: out of reach."""
+    from rammp_feeding import reach
+    short = reach.judge(arm, xy)
+    if short is None:
+        log.info("  in reach (or not checked: the line above says which)")
+        return 0
+    log.info("  OUT OF REACH -- the user is told: %s", short.message)
+    return 1
 
 
 def home(robot, arm, direct: bool = False, dps: float | None = None) -> None:
@@ -279,11 +305,12 @@ def main(argv=None) -> int:
         from rammp_feeding.site import main as site_main
         return site_main(raw_args[1:])
     ap = argparse.ArgumentParser(prog="rammp", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["check", "state", "home", "detect", "perceive", "acquire", "rise", "deliver",
-                                        "retract", "feed", "locate-scene", "calibrate-scene", "calibrate-wrist",
-                                        "capture", "setup", "pick-fork", "put-fork", "find-fork", "gripper", "tip",
+    ap.add_argument("command", choices=["check", "state", "home", "detect", "reach", "perceive", "acquire", "rise",
+                                        "deliver", "retract", "feed", "locate-scene", "calibrate-scene",
+                                        "calibrate-wrist", "capture", "setup", "pick-fork", "put-fork", "find-fork", "gripper", "tip",
                                         *JOG_ARGS])
     ap.add_argument("name", nargs="*", help="capture: " + " | ".join(POSES) + "; setup: its steps (default: all); "
+                    "reach: X Y (m); "
                     "gripper: open | close; tip: DX DY (m); move: DX DY DZ (m); up, down: D (m); turn: DEG; "
                     "joint: J DEG")
     ap.add_argument("--plan", action="store_true")
@@ -310,11 +337,15 @@ def main(argv=None) -> int:
         ap.error("rammp setup [%s ...]" % " | ".join(STEPS))
     if a.command == "gripper" and (len(a.name) != 1 or a.name[0] not in ("open", "close")):
         ap.error("rammp gripper open | close")
-    if a.command in ("tip", *JOG_ARGS):
+    if a.command == "reach" and len(a.name) not in (0, 2):
+        ap.error("rammp reach [X Y] (m, base frame; none: the bowl as last read)")
+    if a.command in ("tip", "reach", *JOG_ARGS):
         try:
             nums = [float(v) for v in a.name]
         except ValueError:
             nums = []
+        if a.command == "reach" and len(nums) != len(a.name):
+            ap.error("rammp reach [X Y] (m, base frame)")
         if a.command == "tip" and len(nums) != 2:
             ap.error("rammp tip DX DY (m, base frame: where the tip is seen, less where the model puts it)")
         if a.command in JOG_ARGS and len(nums) != JOG_ARGS[a.command]:
@@ -359,6 +390,8 @@ def main(argv=None) -> int:
             home(robot, arm, a.direct, a.dps)
         elif c == "detect":
             detect(robot, arm, a.plan)
+        elif c == "reach":
+            rc = reach_now(arm, nums or None)
         elif c == "perceive":
             rc = perceive(robot, arm)
         elif c == "acquire":

@@ -9,7 +9,8 @@ where its own guard applies instead) and runs under the contact guard.
     rammp point-down        turned about the tip until the tool points straight down (its turn about the vertical kept)
     rammp joint J DEG       joint J (1..7) alone by DEG
     rammp touch-table       straight down onto the table by touch (rammp_feeding/force.py touch, force.table): the onset
-                            recorded as an `at` event named touch (rammp kit calc touch-off reads it), then back off
+                            recorded as an `at` event named touch (rammp kit calc touch-off reads it), then back off; a
+                            side force past force.table.across_n stops it, not a touch (no height recorded)
 
 What the gripper holds is the utensil's state's (rammp_feeding/fork.py): the fork, or, where the fork is picked from a
 stand and is on it, the empty gripper (its closed fingers' ends the tip). A move longer than jog.max_m or turning more
@@ -112,11 +113,18 @@ def joint(arm: Arm, j: int, deg: float, into=()) -> None:
 def touch_table(arm: Arm) -> None:
     """Straight down from here onto the table by touch (force.touch, at most force.table.max_m), the floor's check off
     for it ('table'): where the force first rose recorded as `rammp state` records where the arm is (an `at` event,
-    name touch), for rammp kit calc touch-off; then back off force.table.back_off_m. Nothing met: MoveError."""
+    name touch), for rammp kit calc touch-off; then back off force.table.back_off_m. Nothing met: MoveError. A force
+    across the way down past force.table.across_n stops it as a side force, not a contact: no height recorded."""
     from rammp_feeding import force, record
     T = cfg.force.table
-    t = force.touch(arm, [0.0, 0.0, -1.0], float(T.max_m), "onto the table", across_n=float(cfg.force.touch.along_n),
-                    back_off_m=float(T.back_off_m), inside=("table",))
+    try:
+        t = force.touch(arm, [0.0, 0.0, -1.0], float(T.max_m), "onto the table",
+                        across_n=float(T.get("across_n", 3.0)), back_off_m=float(T.back_off_m), inside=("table",))
+    except MoveError as e:
+        if "a side force, not a contact" not in str(e):
+            raise
+        raise MoveError("%s -- the table NOT touched, no height recorded (the side limit: "
+                        "force.table.across_n)" % e) from e
     if t is None:
         raise MoveError("onto the table: nothing met in %.0f mm (force.table.max_m) -- the table further down? `rammp "
                         "down` nearer it, then again" % (1000 * float(T.max_m)))
