@@ -329,6 +329,13 @@ acquisition:
                                 # scoop_route (continuation / planned, and why). The planned move starts where
                                 # the tips clear: give turn_after_tip_clears_m more than min_tip_above_bowl_m + the
                                 # camera's error, or it starts under the floor its own check keeps
+    roll_deg: 0.0               # 0: as before. 180 (with turn_after_tip_clears_m): at the top of the straight rise,
+                                # the utensil still upright, it rolls this far about its own axis through the food
+                                # point (joint 7, whichever way keeps the joints furthest from their limits; event
+                                # scoop_roll), then turns level rolled: a fork held curved side toward the holder ends
+                                # curved side up. The delivery look is rolled with it (scene.deliver_joints: joint 7 of
+                                # rammp capture deliver's joints + this), the wrist camera too (the face's image turned
+                                # upright from the camera's pose, face.orient)
   break:                       # OFF by default. true: where the plunge ends, before the scoop's rise, the utensil tilts
     use: false                  # in place, nothing risen -- a stab's piece pried off the bowl's floor (its suction) before
     turn_deg: 3.0               # it is lifted. turn_deg about the base's x axis, the scoop's sign rule (+: the tines

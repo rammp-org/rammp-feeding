@@ -479,7 +479,7 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.deliver import retract
         from rammp_feeding.geometry import axis
         T, R = arm.tool()
-        Te, Re = arm.tool(scene.captured("deliver"))
+        Te, Re = arm.tool(scene.deliver_joints())
         if abs(axis(R)[2]) <= float(cfg.delivery.level_tol) and float((T - Te) @ axis(Re)) > float(cfg.motion.arrived_m):
             if to_bowl:
                 retract(robot, arm)

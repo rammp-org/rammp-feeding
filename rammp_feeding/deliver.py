@@ -47,7 +47,7 @@ def swing(arm: Arm) -> None:
     delivery.swing_to_joints.use to the captured joints themselves where every limited joint is its margin_deg clear of
     its limit -- the same tool pose, so the same camera view (scene.camera_pose is the tool's): to the pose as before
     when they are not, or the planner refuses them (logged, recorded: swing_goal)."""
-    goal, kw = scene.captured("deliver"), dict(tilt_cap=float(DL.swing_max_tilt_deg), carrying=True, short_way=True)
+    goal, kw = scene.deliver_joints(), dict(tilt_cap=float(DL.swing_max_tilt_deg), carrying=True, short_way=True)
     if cfg.get("delivery.swing_to_joints.use", False):
         margin, need = arm.margin(goal), float(cfg.get("delivery.swing_to_joints.margin_deg"))
         why = None if margin >= need else "the delivery look's joints %.1f deg from a limit (under %.1f)" % (margin, need)
@@ -319,7 +319,7 @@ def take_bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) 
 def retract(robot, arm: Arm) -> None:
     R_ = DL.retract
     T0, R0 = arm.tool()
-    Te, Re = arm.tool(scene.captured("deliver"))
+    Te, Re = arm.tool(scene.deliver_joints())
     ahead = float((T0 - Te) @ axis(Re))                  # how far in front of the delivery look, along its utensil
     if abs(axis(R0)[2]) <= float(DL.level_tol) and ahead > float(cfg.motion.arrived_m):   # at the user: back the way
         back_off(arm, Te, Re, float(R_.back_off_mps), "back to the delivery look")         # (back the way it came)

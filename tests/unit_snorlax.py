@@ -11,7 +11,7 @@ notch toward -x). The engine's own plan from food_detect_start over the bowl's c
     fitted wrist and gripper's nearest to the stand at lift_m 0.04 / 0.06 / 0.07 / 0.08 as the twin's table has them,
     the scoop-precheck preset refusing 0.04 naming the holder and passing 0.08, and fingers open past the spheres refused
   - the stab preset (a 3 deg break in place about the tips and back, straight up until the tips are 50 mm over the
-    bowl, the -90 turn to level over it): from the saved overlook the turn planned instead (plan_level) and the
+    bowl, rolled 180 deg there, the -90 turn to level over it, curved side up): from the saved overlook the turn planned instead (plan_level) and the
     stand-in planner's path refused before the plunge; from the twin's, for the piece at the centre and 30 mm off it,
     followed, checked against the holder and run, joint 6's margin printed
 The wrist mount's tip pixel is the 28.5 cm fork's (calibrated 2026-11-13), the fjork's tip is not calibrated: the
@@ -208,8 +208,9 @@ STAB = yaml.safe_load((fixture.ROOT / "config" / "kit" / "presets" / "stab.yaml"
 
 
 class SnorlaxStab(unittest.TestCase):
-    """The stab preset: the break in place, straight up until the tips are 50 mm over the bowl, the -90 turn to level
-    over the bowl's centre (planned where the arm cannot follow it), lift_m 0.08, scoop-precheck's arm_links."""
+    """The stab preset: the break in place, straight up until the tips are 50 mm over the bowl, rolled 180 deg there,
+    the -90 turn to level over the bowl's centre (planned where the arm cannot follow it), lift_m 0.12, scoop-precheck's
+    arm_links."""
     ON = {k: v for k, v in STAB.items() if k != "record.enabled"}
 
     def run_stab(self, piece=(0.0, 0.0)):
@@ -230,6 +231,7 @@ class SnorlaxStab(unittest.TestCase):
             acq.plunge(arm, u, None)
         self.assertEqual([c.kwargs for c in event.call_args_list if c.args[0] == "scoop_route"][-1]["route"],
                          "continuation")
+        self.roll = [c.kwargs for c in event.call_args_list if c.args[0] == "scoop_roll"]
         return robot, arm, parts, [c.kwargs for c in event.call_args_list if c.args[0] == "break"][-1]
 
     def test_from_the_saved_overlook_the_turn_is_planned_and_checked_before_the_plunge(self):
@@ -248,19 +250,21 @@ class SnorlaxStab(unittest.TestCase):
                     mock.patch.object(record, "event", wraps=record.event) as event:
                 with self.assertRaisesRegex(MoveError, r"the planner's turn to level: the path takes the utensil tip "
                                                        r".*under the floor .*nothing moved" if plan_level else
-                                            r"no continuous scoop path .*IK fails at 9\d% \(joint 6 "):
+                                            r"joint 6 at -?[\d.]+ deg, [\d.]+ deg from its limit|no continuous scoop "
+                                            r"path .*joint 6"):
                     acq.plunge(arm, u, None)
             self.assertEqual(len(robot.moves), n)
             route = [c.kwargs for c in event.call_args_list if c.args[0] == "scoop_route"]
             if plan_level:
                 self.assertEqual(route[-1]["route"], "planned")
-                self.assertRegex(route[-1]["why"], r"joint 6")
+                self.assertRegex(route[-1]["why"], r"joint 6|a joint [\d.]+ deg from its limit")
 
-    def test_from_the_proposed_overlook_upright_until_the_tips_are_50_mm_over_then_level_over_the_bowl(self):
+    def test_from_the_proposed_overlook_upright_until_50_mm_over_rolled_then_level_curved_side_up(self):
         """From [59.702, 2.689, 154.039, -48.173, -15.888, -103.064, 26.769], the piece at the bowl's centre and 30 mm
         off it each way: the arm follows the turn (scoop_route continuation), checked (holder included) and run; the
-        fork upright (within 0.5 deg) until its tips are 50 mm over the bowl's top, level at the scoop's end over the
-        bowl's centre; joint 6 at least 10 deg from its limit."""
+        fork upright (within 0.5 deg) until its tips are 50 mm over the bowl's top, rolled 180 deg there (joint 7), level
+        at the scoop's end over the bowl's centre, tines toward the user and the neck's bend up; joint 6 at least 10 deg
+        from its limit."""
         rim = 0.145 + 0.08
         for piece in ((0.0, 0.0), (0.03, 0.0), (-0.03, 0.0), (0.0, 0.03), (0.0, -0.03)):
             robot, arm, parts, ev = self.run_stab(piece)
@@ -272,10 +276,14 @@ class SnorlaxStab(unittest.TestCase):
             R0 = arm.tool(parts[0][1][0])[1]
             for q in densify(parts[2][1], 0.25):                       # (as the arm runs it: straight between waypoints)
                 T, R = arm.tool(q)
-                if (T + R @ arm.tip_tool)[2] <= rim + 0.050:
-                    self.assertLess(abs(acq.turned_deg(R, R0)), 0.5, piece)
+                if (T + R @ arm.tip_tool)[2] <= rim + 0.050:            # upright: the tines' axis as the plunge held it
+                    self.assertLess(np.degrees(np.arccos(min(1.0, R[:, 2] @ R0[:, 2]))), 0.5, piece)
             T, R = arm.tool(parts[2][1][-1])
-            self.assertAlmostEqual(acq.turned_deg(R, R0), -90.0, delta=0.5)
+            np.testing.assert_allclose(R[:, 2], [0.0, -1.0, 0.0], atol=0.02)     # level, the tines toward the user (-y)
+            bend = R @ R0.T @ np.array([0.0, 1.0, 0.0])               # (the neck's bend: toward +y while pointing down)
+            self.assertGreater(bend[2], 0.99, piece)                   # rolled: the curved side up
+            self.assertAlmostEqual(abs(self.roll[-1]["roll_deg"]), 180.0)
+            self.assertLess(self.roll[-1]["j7_travel_deg"], 185.0)
             self.assertLess(np.hypot(*(T + R @ arm.tip_tool - np.array([0.60, -0.15, 0.0]))[:2]), 0.130)
             j6 = {n: min(arm.limits[5] - abs(q[5]) for q in p) for n, p in parts}
             print("  stab, the piece at %+.2f, %+.2f: joint 6 at least %.1f deg from its limit (%s)" % (

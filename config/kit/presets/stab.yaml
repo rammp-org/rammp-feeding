@@ -1,4 +1,4 @@
-title: "stab: a 3 deg break in place about the tips, straight up with the fork upright until the tips are 50 mm over the bowl, then level over the bowl before the swing (planned there if the arm cannot follow)"
+title: "stab: a 3 deg break in place about the tips, straight up with the fork upright until the tips are 50 mm over the bowl, rolled 180 deg there, then level (curved side up) over the bowl before the swing (planned there if the arm cannot follow)"
 why: |
   The demo stabs the piece. The break (acquisition.break) turns the fork 3 deg in place where the plunge ends, about
   the tines' tips: the piece is levered off the bowl's floor (its suction) with nothing risen, held 0.2 s, turned back.
@@ -7,15 +7,20 @@ why: |
   44 mm under its tips, so lower it would come down on the rim), and the turn to level (the site's -90) in the rest of
   the rise, ending lift_m over the bowl's centre where the swing starts: the fork crosses nothing level but the bowl.
   end_over bowl_centre: the turn happens over the bowl's centre, not over a piece near its wall (offline, a piece 30 mm
-  toward -y with end_over plunge put the wrist into the holder). lift_m 0.08: the wrist and gripper clear the holder
-  with scoop-precheck's arm_links, padding and joint margin (set here too). plan_level: where the arm cannot follow
+  toward -y with end_over plunge put the wrist into the holder). roll_deg 180: at the top of the straight rise the fork
+  rolls about its own axis (joint 7, about 180 deg), so the level fork has its curved side up and its tines toward the
+  user (held with grip_notch_side -y its neck bends toward the holder, +y, while it points down; unrolled, the level
+  turn took that side down). The delivery look and the wrist camera roll with it (scene.deliver_joints). lift_m 0.12:
+  rolled, the gripper ends on the holder's side; offline with scoop-precheck's arm_links, padding and joint margin
+  (set here too) 0.10 is refused (18 mm into the holder), 0.12 clears. plan_level: where the arm cannot follow
   the turn from where it is (from the saved overlook joint 6 reaches its limit at 96 %), the turn is a planned
   free-space move to the same end pose, the planner free to change the arm's shape -- untested with the real planner
   until the robot; offline the stand-in planner's straight joint line goes under the tip floor and the pre-check
   refuses it before the plunge. The proposed overlook [59.702, 2.689, 154.039, -48.173, -15.888, -103.064, 26.769]
-  follows the turn with joint 6 at least 14 deg from its limit (offline). Untried on the robot: whether 3 deg frees
-  stuck food -- watch the piece as the fork tilts, the events break, scoop_route and precheck. Undo with `rammp kit
-  revert` (all-new-off turns the break, the straight start, plan_level and arm_links off; turn_deg and rot_exp are
+  follows the rolled turn with joint 6 at least 10 deg from its limit (offline). Untried on the robot: whether 3 deg frees
+  stuck food -- watch the piece as the fork tilts, the events break, scoop_roll, scoop_route and precheck. Before the first bite with it,
+  check the face from the rolled look (rammp deliver --start-at swing --stop-after look). Undo with `rammp kit
+  revert` (all-new-off turns the break, the straight start, the roll, plan_level and arm_links off; turn_deg and rot_exp are
   the site's).
 test: bite
 set:
@@ -24,7 +29,8 @@ set:
   acquisition.scoop.rot_exp: 1.0
   acquisition.scoop.waypoints: 80
   acquisition.scoop.end_over: bowl_centre
-  acquisition.scoop.lift_m: 0.08
+  acquisition.scoop.lift_m: 0.12
+  acquisition.scoop.roll_deg: 180.0
   acquisition.scoop.turn_after_tip_clears_m: 0.05
   acquisition.scoop.plan_level: true
   utensil.punch_floor_margin_m: 0.012

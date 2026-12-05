@@ -32,6 +32,7 @@ set:
                                             # site's: rammp kit revert)
   acquisition.scoop.turn_after_tip_clears_m: null   # feeding (the stab: upright until the tips clear the bowl)
   acquisition.scoop.plan_level: false
+  acquisition.scoop.roll_deg: 0.0               # (the stab: curved side up; the delivery look rolled with it)
   force.smooth_samples: 1                   # the session kit's own contingency switches
   motion.free_space.retime.dps: null
   motion.free_space.retime.accel_dps2: null

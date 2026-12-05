@@ -21,6 +21,7 @@ from fake_robot import FakeRobot, Scene  # noqa: E402
 from rammp_feeding import acquire as acq, record, scene  # noqa: E402
 from rammp_feeding.arm import Arm, MoveError  # noqa: E402
 from rammp_feeding.config import cfg  # noqa: E402
+from rammp_feeding.geometry import rot  # noqa: E402
 from unit_motion import setting  # noqa: E402
 from unit_test import site  # noqa: E402
 
@@ -539,6 +540,79 @@ class LevelAfterTheRim(unittest.TestCase):
             self.assertAlmostEqual(acq.turned_deg(R, Rg), 0.0, delta=0.5)     # level, as the scoop would have ended
             np.testing.assert_allclose(T[:2], Tg[:2], atol=0.002)
             self.assertGreater(T[2], Tg[2])                              # (then the lift)
+
+
+class Rolled(unittest.TestCase):
+    """acquisition.scoop.roll_deg: the fork rolled about its own axis at the top of the straight rise; the delivery
+    look rolled with it (scene.deliver_joints) and the wrist camera's image still turned upright (face.orient)."""
+    ROLL = {"acquisition.scoop.turn_after_tip_clears_m": 0.03, "acquisition.scoop.waypoints": 80,
+            "acquisition.scoop.rot_exp": 1.0, "acquisition.scoop.roll_deg": 180.0}
+
+    def test_default_none(self):
+        self.assertEqual(float(cfg.acquisition.scoop.roll_deg), 0.0)
+        self.assertEqual(scene.deliver_joints(), scene.captured("deliver"))
+
+    def test_the_roll_in_place_then_level_rolled(self):
+        robot, arm, u = at_over()
+        q0, T0, R0, food = plunge_end(arm, u)
+        turn = float(cfg.acquisition.scoop.turn_deg)
+        with mock.patch.object(record, "event", wraps=record.event) as event, setting(self.ROLL):
+            sc = acq.plan_scoop(arm, q0, T0, R0, food)
+        ev = [c.kwargs for c in event.call_args_list if c.args[0] == "scoop_roll"][-1]
+        self.assertAlmostEqual(abs(ev["roll_deg"]), 180.0)
+        self.assertTrue(150.0 < ev["j7_travel_deg"] < 190.0, ev)            # (most of the roll on joint 7)
+        pv = [arm.tool(q)[0] + arm.tool(q)[1] @ sc["o_piv"] for q in sc["path"]]
+        def tilt(q):
+            return np.degrees(np.arccos(min(1.0, arm.tool(q)[1][:, 2] @ R0[:, 2])))
+        P = sc["path"]                                          # the roll: upright, joint 7 turning
+        rolling = [k for k in range(1, len(P)) if tilt(P[k]) < 0.1 and tilt(P[k - 1]) < 0.1 and
+                   abs(P[k][6] - P[k - 1][6]) > 1.0]
+        self.assertGreaterEqual(len(rolling), 20)
+        for k in rolling:                                       # in place: the food point still
+            np.testing.assert_allclose(pv[k], pv[k - 1], atol=2e-4)
+        Re = arm.tool(sc["path"][-1])[1]
+        np.testing.assert_allclose(Re, rot("x", turn) @ R0 @ rot("z", 180.0), atol=2e-3)
+        with setting(dict(self.ROLL, **{"acquisition.scoop.turn_after_tip_clears_m": None})):
+            with self.assertRaisesRegex(MoveError, r"roll_deg needs turn_after_tip_clears_m"):
+                acq.plan_scoop(arm, q0, T0, R0, food)
+
+    def test_the_delivery_look_rolled_about_the_tools_axis(self):
+        robot, arm, u = at_over()
+        q = scene.captured("deliver")
+        with setting({"acquisition.scoop.roll_deg": 180.0}):
+            qr = scene.deliver_joints()
+        self.assertEqual(qr[:6], q[:6])
+        (T, R), (Tr, Rr) = arm.tool(q), arm.tool(qr)
+        np.testing.assert_allclose(Tr, T, atol=1e-9)                # the same tool point, the same axis ...
+        np.testing.assert_allclose(Rr, R @ rot("z", 180.0), atol=1e-9)   # ... rolled half a turn about it
+        off = float(np.hypot(*arm.tip_tool[:2]))                    # (the tip moves twice its offset off the axis)
+        self.assertAlmostEqual(float(np.linalg.norm(arm.tip(qr) - arm.tip(q))), 2 * off, places=6)
+
+    def test_the_faces_image_upright_from_a_rolled_camera(self):
+        """At the delivery look and at it rolled 180 deg: face.orient turns the image so that the world's up is up, and
+        to_image takes an upright pixel back to the camera's own (the depth looked up there)."""
+        from rammp_feeding.face import Face
+        robot, arm, u = at_over()
+        cam = arm.cam.colour
+        for roll in (0.0, 180.0):
+            with setting({"acquisition.scoop.roll_deg": roll}):
+                q = scene.deliver_joints()
+            o, Rc = scene.camera_pose(arm, q)
+            f = Face.__new__(Face)
+            f.orient(Rc)
+            ahead = o + Rc[:, 2] * 0.4                                  # a mouth 0.4 m ahead, and 5 cm over it
+            px = [arm.cam.pixel(Rc.T @ (p - o)) for p in (ahead, ahead + [0.0, 0.0, 0.05])]
+            img = np.zeros((cam.height, cam.width), np.uint8)
+            for i, (x, y) in enumerate(px):
+                img[int(round(y)), int(round(x))] = i + 1
+            up = f.upright(img)
+            (y0, x0), (y1, x1) = (np.argwhere(up == i + 1)[0] for i in range(2))
+            self.assertLess(y1, y0, "roll %.0f: the point above the mouth is not above it upright" % roll)
+            H, W = img.shape
+            self.assertEqual(f.to_image(x0, y0, H, W), (int(round(px[0][0])), int(round(px[0][1]))))
+            if roll:
+                self.assertEqual((f.k - k0) % 4, 2)                    # (half a turn more)
+            k0 = f.k
 
 if __name__ == "__main__":
     unittest.main()
