@@ -594,6 +594,75 @@ class Plunge(unittest.TestCase):
         with self.assertRaises(MoveError):
             plunge_depth(dict(gap_top=0.15, top_z=sc.table_z + 0.05), sc.table_z + 0.20)
 
+    def _depth(self, gap_top, gap_floor, tip_up=0.13, **keys):
+        """plunge_depth on the robot's readings (2026-12-05, 20 mm cubes in a tub), the tip tip_up over the table,
+        utensil.punch_floor_margin_m 0.004 and the given keys."""
+        from rammp_feeding import config
+        from rammp_feeding.acquire import plunge_depth
+        sc = Scene()
+        site(sc)
+        tip_z = sc.table_z + tip_up
+        u = dict(gap_top=gap_top, gap_floor=gap_floor, height=gap_floor - gap_top, top_z=tip_z - gap_top,
+                 floor_z=tip_z - gap_floor)
+        keys = {"utensil.punch_floor_margin_m": 0.004, **keys}
+        old = {k: cfg.get(k, None) for k in keys}
+        for k, v in keys.items():
+            config._set(cfg, k, v)
+        try:
+            down, food = plunge_depth(u, tip_z)
+        finally:
+            for k, v in old.items():
+                config._set(cfg, k, v)
+        return sc, tip_z, down, food
+
+    def test_min_bite_off_by_default_as_before(self):
+        self.assertEqual(float(cfg.acquisition.plunge.min_bite_m), 0.0)
+        _, _, down, food = self._depth(0.082, 0.096)                     # a cube on a pile: 4 mm over the floor read
+        self.assertAlmostEqual(down, 0.092, places=9)
+        self.assertAlmostEqual(food.height, 0.014, places=9)
+        self.assertAlmostEqual(food.floor_m, 0.004, places=9)
+        with self.assertRaisesRegex(MoveError, "1 mm tall is implausible"):   # a flat layer: refused, as before
+            self._depth(0.096, 0.097)
+        with self.assertRaisesRegex(MoveError, "1 mm tall is implausible"):
+            self._depth(0.096, 0.097, **{"acquisition.plunge.min_bite_m": 0.0})
+
+    def test_min_bite_into_a_flat_layer(self):
+        """The floor read beside the cube is its neighbours' tops (1 mm 'tall'): 12 mm under its top instead."""
+        _, tip_z, down, food = self._depth(0.096, 0.097, **{"acquisition.plunge.min_bite_m": 0.012})
+        self.assertAlmostEqual(down, 0.096 + 0.012, places=9)
+        self.assertAlmostEqual(food.height, 0.012, places=9)          # the bite over the tips' end
+        self.assertAlmostEqual(food.floor_m, 0.0, places=9)
+
+    def test_min_bite_on_a_pile(self):
+        """A cube on a pile still goes past the 4 mm-over-the-floor-read end it picked from (92 mm), 12 mm in."""
+        _, _, down, food = self._depth(0.082, 0.096, **{"acquisition.plunge.min_bite_m": 0.012})
+        self.assertAlmostEqual(down, 0.094, places=9)
+        self.assertLess(down, 0.096)                                    # still over the floor read beside it
+        self.assertAlmostEqual(food.height, 0.012, places=9)
+        _, _, down, food = self._depth(0.070, 0.096, **{"acquisition.plunge.min_bite_m": 0.012})   # a tall piece:
+        self.assertAlmostEqual(down, 0.092, places=9)                   # the floor read is deeper: as before
+        self.assertAlmostEqual(food.height, 0.026, places=9)
+        self.assertAlmostEqual(food.floor_m, 0.004, places=9)
+
+    def test_min_bite_never_under_the_bowls_own_floor(self):
+        on = {"acquisition.plunge.min_bite_m": 0.012}
+        sc = Scene()
+        lowest = sc.table_z + float(cfg.bowl.floor_above_table_m) + 0.004
+        tip_up = 0.13
+        gap_top = sc.table_z + tip_up - (lowest + 0.005)                # the top 5 mm over the bound
+        _, tip_z, down, food = self._depth(gap_top, gap_top + 0.001, **on)
+        self.assertAlmostEqual(tip_z - down, lowest, places=9)
+        self.assertAlmostEqual(food.height, 0.005, places=9)
+        self.assertAlmostEqual(food.floor_m, 0.0, places=9)
+        with self.assertRaisesRegex(MoveError, "under the bowl's own floor bound"):
+            self._depth(gap_top + 0.006, gap_top + 0.007, **on)          # the top read under it
+        with self.assertRaisesRegex(MoveError, "over the bowl's rim"):   # a layer's top over the rim (+ its error)
+            self._depth(0.010, 0.011, **on)
+        with self.assertRaises(MoveError):                                # no depth reading: refused as before
+            from rammp_feeding.acquire import plunge_depth
+            site(sc)
+            plunge_depth(dict(gap_top=0.096), sc.table_z + tip_up)
+
 
 class World(unittest.TestCase):
     def test_world(self):

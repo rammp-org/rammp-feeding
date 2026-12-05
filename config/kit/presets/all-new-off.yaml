@@ -30,6 +30,7 @@ set:
   motion.free_space.validation_replans: 0
   acquisition.precheck.arm_links: false     # feeding (the scoop's check before the plunge)
   acquisition.precheck.joint_margin_deg: 0.0
+  acquisition.plunge.min_bite_m: 0.0        # feeding (the stab's bite into a layer of pieces)
   acquisition.break.use: false              # feeding (the stab's break in place; the stab's scoop values are the
                                             # site's: rammp kit revert)
   acquisition.scoop.turn_after_tip_clears_m: null   # feeding (the stab: upright until the tips clear the bowl)
