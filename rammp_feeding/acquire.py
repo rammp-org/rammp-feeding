@@ -335,14 +335,25 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False) -> dict:
     td = S.get("turn_deg", None)
     turn_deg = float(90.0 * (scene.user_y_sign() or 1.0) if td is None else td)
     s0 = turn_from(S, float((T0 + R0 @ tip)[2]), ws, rise, int(S.waypoints))
+    roll = float(S.get("roll_deg", 0.0) or 0.0)
+    if roll and s0 is None:
+        raise MoveError("acquisition.scoop.roll_deg needs turn_after_tip_clears_m (the roll is made there, the utensil "
+                        "upright) -- nothing moved")
 
-    def at(s):
+    def at(s, r=None):
+        """The pose at s; rolled r deg about the utensil's own axis through the food point (None: roll once past s0)."""
         x = s if s0 is None else max(0.0, (s - s0) / (1.0 - s0))
         R = rot("x", turn_deg * x ** float(S.rot_exp)) @ R0
+        r = (roll if s0 is not None and s > s0 + 1e-9 else 0.0) if r is None else r
+        if r:
+            R = R @ rot("z", r)
         return piv_at(s) - R @ o_piv, R
     if planned:
         return plan_level(arm, q0, at, piv_at, o_piv, s0, piv0)
-    path, why = arm.homotopy(q0, at, int(S.waypoints))
+    if roll:
+        path, why = rolled_scoop(arm, q0, at, s0, roll, int(S.waypoints))
+    else:
+        path, why = arm.homotopy(q0, at, int(S.waypoints))
     if path is None:
         raise MoveError("no continuous scoop path from here (%s) -- nothing moved" % why)
     log.info("    scoop: the food rises %.0f mm, %.0f mm across to over the bowl's centre, turning %.0f deg; joint margin "
@@ -352,6 +363,41 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False) -> dict:
         log.info("    scoop: straight up until the tips are %.0f mm over the bowl's top (%.0f%% of the rise), turning from "
                  "there", 1000 * float(S.turn_after_tip_clears_m), 100 * s0)
     return dict(path=path, o_piv=o_piv, plan=np.array([piv_at(k / 400) for k in range(401)]), piv0=piv0)
+
+
+def rolled_scoop(arm: Arm, q0, at, s0: float, roll: float, n: int) -> tuple[list | None, str | None]:
+    """acquisition.scoop.roll_deg: straight up to s0, the roll in place about the utensil's axis through the food point
+    (the utensil upright), then the turn with it rolled -- whichever way round (roll, or roll - 360 the other way: the
+    same end pose) keeps the limited joints, over it and its lift, the furthest from their limits. (path, None) or
+    (None, why); event scoop_roll (the way, joint 7's travel, the margin)."""
+    from rammp_feeding.arm import sweep
+    k = max(1, int(round(s0 * n)))
+    up, why = arm.homotopy(q0, lambda s: at(s * s0), k)
+    if up is None:
+        return None, why
+    best, whys = None, []
+    for r in (roll, roll - math.copysign(360.0, roll)):
+        rl, why = arm.homotopy(up[-1], lambda f: at(s0, r * f), max(2, int(math.ceil(abs(r) / 6.0))))
+        turn, why = (arm.homotopy(rl[-1], lambda s: at(s0 + (1.0 - s0) * s, r), max(2, n - k)) if rl is not None
+                     else (None, why))
+        if turn is None:
+            whys.append("rolled %+.0f: %s" % (r, why))
+            continue
+        path = up + rl[1:] + turn[1:]
+        try:
+            margin = min(arm.margin(q) for q in path + lift_path(arm, path[-1]))
+        except MoveError as e:
+            whys.append("rolled %+.0f: %s" % (r, e))
+            continue
+        if best is None or margin > best[1]:
+            best = (path, margin, r, float(sweep(rl)[6]))
+    if best is None:
+        return None, "; ".join(whys)
+    path, margin, r, j7 = best
+    log.info("    scoop: rolled %+.0f deg about the utensil's axis at the top of the straight rise (joint 7 %.0f deg); joint "
+             "margin >= %.1f deg", r, j7, margin)
+    record.event("scoop_roll", roll_deg=r, j7_travel_deg=round(j7, 1), joint_margin_deg=round(margin, 2))
+    return path, None
 
 
 def turn_from(S, tip_z: float, ws: dict, rise: float, n: int) -> float | None:

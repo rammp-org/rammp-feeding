@@ -138,6 +138,7 @@ class Presets(unittest.TestCase):
         self.assertFalse(C.cfg.acquisition.precheck.arm_links)
         self.assertIsNone(C.cfg.acquisition.scoop.turn_after_tip_clears_m)
         self.assertFalse(C.cfg.acquisition.scoop.plan_level)
+        self.assertEqual(C.cfg.acquisition.scoop.roll_deg, 0.0)
         self.assertEqual(C.cfg.acquisition.scoop.turn_deg, -90.0)
 
     BASE = ("site-t18", "force-stand", "record-on", "quick-way-in", "pick-speed")    # (the robot's kit layer, 12-04)

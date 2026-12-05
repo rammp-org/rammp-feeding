@@ -160,6 +160,14 @@ def captured(name: str) -> list[float]:
     return [float(v) for v in calibration(name)["joints_deg"]]
 
 
+def deliver_joints() -> list[float]:
+    """The delivery look: rammp capture deliver's joints, with acquisition.scoop.roll_deg added to joint 7 -- the
+    utensil rolled about its own axis as the scoop left it (the tool's z is joint 7's axis), the same look otherwise."""
+    q = captured("deliver")
+    q[6] += float(cfg.get("acquisition.scoop.roll_deg", 0.0) or 0.0)
+    return q
+
+
 def overlook_goal(arm) -> tuple[np.ndarray, np.ndarray]:
     """food_detect_start's tool pose: the captured overlook's orientation, the wrist camera overlook_camera_height_m
     above the table with the bowl's centre on its optical axis -- the whole bowl in the middle of its image, which a
