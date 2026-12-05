@@ -16,13 +16,14 @@ Free-space moves are the shared RAMMP-CuRobo planner's paths; one that sweeps a 
 Straight-line and contact moves are computed on the arm's model. Both kinds are checked, before they run, against one
 collision world: the table, the bowl, the user once measured, and the fork's stand once found. The planner checks the
 arm's links; we check the fork's tip and length on every path. It commands the gripper only to pick the fork up from
-its stand and put it back (pick_up_fork, put_down_fork).
+its stand and put it back (start_meal at both ends, finish_feeding).
 
 Deploying: the [deployment checklist](porting.md). ROS interfaces: the [interface reference](interface.md).
 
 ## Commands
 `rammp <command>`, by hand. Under sheppy, the `feeding` node is a capability engine: the orchestrator starts its
-actions (`start_meal`, `feed` for one bite, `finish_meal`) and nothing moves otherwise ([interface](interface.md)).
+actions (`start_meal`: the whole meal, one bite per tap on its panel; `finish_feeding`: the fork put back) and nothing
+moves otherwise ([interface](interface.md), [UI runbook](ui_runbook.md)).
 
 | Command | What it does |
 | --- | --- |
