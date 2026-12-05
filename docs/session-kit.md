@@ -66,6 +66,7 @@ until the robot's numbers exist: take those first (`touch-table`, below).
 | `lift-drag` | `force.stand.lift_n: 3.0` | `rammp pick-fork --start-at lift --stop-after lift` | `rammp kit eval force --expect clear` |
 | `rim-from-table` | `utensil.pick.rim_z_from_table`, `rim_above_table_m: 0.116` | `rammp find-fork` | `rammp kit eval find-fork` |
 | `plunge-floor` | `force.plunge.use`, `force.plunge.persist_floor` | `rammp acquire` twice | `rammp kit eval force` |
+| `plunge-compliant` | `acquisition.plunge.impedance.use` (the plunge in `motion.impedance.plunge`: about 1.1 N/mm along the fork, 0.25-0.4 across on Snorlax's model; stopped and backed up past `across_n` 3 N or `off_line_m` 6 mm) | `rammp acquire --stop-after plunge` over an empty bowl, at half speed (`--set acquisition.plunge.fast_mps=0.025`, `slow_mps=0.004`), in free air first, then with the piece by the wall | the event `plunge_compliant` (`peak_across_n`, `peak_off_line_m`, `outcome`; `position control` with `why`: not compliant there), `rammp kit eval force` |
 | `drink-touch-bar` | `drinking.touch_bar.use` | `rammp-drink pick --stop-after hold` (empty cup first) | `rammp kit eval touch` |
 | `drink-set-down-touch` | `drinking.set_down.touch` | `rammp-drink put-down` | `rammp kit eval drink` |
 | `drink-handle-z` | `drinking.handle.z_from_table` | `rammp-drink find-handle` | `rammp kit eval drink` |

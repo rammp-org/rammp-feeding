@@ -42,7 +42,7 @@ log = logging.getLogger("rammp")
 
 # the switches that read /ee_state (sensitive_contact does not: it only calls the driver's thresholds service)
 EE_SWITCHES = ("force.stand.use", "force.plunge.use", "delivery.guard_approach", "delivery.guard_back_off",
-               "delivery.hold.use")
+               "delivery.hold.use", "acquisition.plunge.impedance.use")
 
 
 def on(key: str) -> bool:
@@ -121,6 +121,7 @@ class ForceGuard:
         self.axis = None if a is None or np.linalg.norm(a) < 1e-9 else a / np.linalg.norm(a)
         self.base: np.ndarray | None = None
         self.hit: dict | None = None
+        self.peak_across = 0.0                        # the most across the way judged (a touch it rode through)
         self.trace: list[list[float]] = []
         self._last, self._over = None, 0
         self._onset = None                            # (arrival, joints) of the first reading of the run over a limit
@@ -170,6 +171,7 @@ class ForceGuard:
             self._recent = (self._recent + [f])[-n:]
             f = np.mean(self._recent, axis=0)
         back, across = self.parts(f)
+        self.peak_across = max(self.peak_across, across or 0.0)
         mag = float(np.linalg.norm(f))
         kind = ("across" if self.across_n is not None and across is not None and across > self.across_n else
                 "along" if self.along_n is not None and back is not None and back > self.along_n else

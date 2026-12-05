@@ -1,0 +1,10 @@
+title: "the plunge compliant: a touch of the fork's neck on the bowl's rim ridden through (untried on the robot)"
+why: |
+  rammp acquire --stop-after plunge, an empty bowl first, at half speed (--set acquisition.plunge.fast_mps=0.025 and
+  slow_mps=0.004, reverted after). Stiff along the fork, soft across it (motion.impedance.plunge); stopped and backed up
+  past 3 N across or 6 mm off its line. Read the event plunge_compliant (peak_across_n, peak_off_line_m) in free air
+  before trying it near the wall.
+test: force
+set:
+  record.enabled: true
+  acquisition.plunge.impedance.use: true

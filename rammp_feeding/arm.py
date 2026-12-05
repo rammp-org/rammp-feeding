@@ -407,10 +407,12 @@ class Arm:
     def run(self, path: Sequence[Sequence[float]], label: str, dps: float | None = None,
             durations: Sequence[float] | None = None, torque_limit: float | None = None, torque_stop: bool = True,
             tilt_cap: float | None = None, check: Callable | None = None, impedance: str | None = None,
-            path_tolerance_deg: float = float(M.path_tolerance_deg)) -> float:
+            path_tolerance_deg: float = float(M.path_tolerance_deg), offset_rad=None) -> float:
         """Execute a joint path from where the arm is (path[0] must be within near_pose_deg of it), at a cruise of
         `dps` deg/s on the furthest joint (or at the given segment durations), watched as above. check(q, tau, t) ->
-        a reason to stop, or None. impedance: the motion.impedance entry to run it compliant. Returns its seconds."""
+        a reason to stop, or None. impedance: the motion.impedance entry to run it compliant; offset_rad: its springs'
+        setpoints this much under the path from its second point on (force.payload_offset: what the tool carries).
+        Returns its seconds."""
         if len(path) < 2:
             return 0.0
         self.last_run = None                            # (a later move: the kept path no longer leads back from here)
@@ -425,12 +427,13 @@ class Arm:
         for p, q in zip(path, path[1:]):
             cur = cur + np.radians(joint_delta(p, q))
             pos.append(cur.copy())
-        if impedance:                                  # the driver's compliant mode takes a continuous joint the long
-            wrapped = fold(np.degrees(np.array(pos)))  # way round once its target crosses +-180 (it spun joint 1)
-            for i in (i for i in range(7) if i not in self.kin.limits):
-                if np.any(np.abs(np.diff(wrapped[:, i])) > 180.0):
-                    raise MoveError("%s REFUSED: joint %d would cross +-180 deg in compliant mode, which the arm driver "
-                                    "runs the long way round -- not moving" % (label, i + 1))
+        if impedance:
+            j = self.crosses_180(fold(np.degrees(np.array(pos))))
+            if j is not None:
+                raise MoveError("%s REFUSED: joint %d would cross +-180 deg in compliant mode, which the arm driver "
+                                "runs the long way round -- not moving" % (label, j + 1))
+            if offset_rad is not None:
+                pos = pos[:1] + [p - np.asarray(offset_rad, float) for p in pos[1:]]
         times = np.concatenate([[0.0], np.cumsum(durations)])
         total = float(times[-1])
         gains = dict(cfg.motion.impedance[impedance]) if impedance else None
@@ -495,6 +498,14 @@ class Arm:
                          outcome=why or "done")
         log.info("    %-28s done in %.1f s", label, time.time() - t0)
         return time.time() - t0
+
+    def crosses_180(self, path) -> int | None:
+        """The first continuous joint (0-based) a joint path (deg) takes across +-180, or None: the driver's compliant
+        mode took such a joint the long way round (it spun joint 1; kinova-gen3-driver 2.0.0 #75 fixed it, the rule
+        kept for older drivers)."""
+        P = np.asarray(path, float)
+        return next((i for i in range(7) if i not in self.kin.limits and np.any(np.abs(np.diff(P[:, i])) > 180.0)),
+                    None)
 
     def goto(self, goal: Sequence[float], label: str, dps: float | None = None, **kw) -> None:
         """A joint-space line to a complete 7-joint goal (every joint the short way), refused if the goal is past a

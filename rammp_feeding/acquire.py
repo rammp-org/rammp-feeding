@@ -5,7 +5,9 @@
   plunge   straight down through the piece to utensil.punch_floor_margin_m over the floor read beside it (never
            under bowl.floor_above_table_m: a clear bowl reads the table through it), in one move: fast, easing to slow
            above the piece; the contact guard strict above the food, a firm piece's piercing allowed once the tines
-           are in it; the wrist camera's view where it stops saved (acquire/plunge_end.jpg)
+           are in it; the wrist camera's view where it stops saved (acquire/plunge_end.jpg). acquisition.plunge.impedance
+           (off by default): run compliant, stiff along the fork and soft across it, a touch across ridden through up to
+           its limits, past them backed up the way it came (Compliant)
   break    (acquisition.break.use, off by default) where the plunge ends, the utensil tilted turn_deg in place about
            the tines' tips or the piece's centre, nothing risen (a stab's piece pried off the floor), held, and turned
            back (back) or the scoop starting tilted; planned with the plunge and the scoop, the pre-check covers it;
@@ -158,9 +160,13 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     arm.check_world(path, "plunge", inside=("bowl",))
     if fg is not None:
         fg.start()
+    soft = compliant(arm, path, R0, T0 + R0 @ arm.tip_tool, fg)
     try:
-        arm.run(path, "plunge", durations=durations, torque_stop=False, check=contact)
+        arm.run(path, "plunge", durations=durations, torque_stop=False, check=force.both(contact, soft),
+                **({} if soft is None else dict(impedance=soft.gains, offset_rad=soft.offset)))
     except MoveError as e:
+        if soft is not None and soft.why is not None:
+            soft.back_up(T0, R0, e)
         if fg is None or fg.hit is None:
             raise
         left = float(arm.tip()[2] - (T0 + R0 @ arm.tip_tool)[2] + down)
@@ -181,6 +187,8 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     finally:
         if fg is not None:
             fg.save()
+        if soft is not None:
+            soft.done()
     record.save_json(out, "food.json", dict(height=food.height, floor_m=food.floor_m, joints_deg=arm.q()))
     if out is not None:
         record.save_image(out, "plunge_end.jpg", arm.robot.cameras["camera"].frame(after=time.time())[1])
@@ -229,6 +237,71 @@ def after_parts(arm: Arm, brk: dict | None, scoop: dict) -> list:
     end = (level or [("scoop", scoop["path"])])[-1][1][-1]
     return ([("break", brk["path"])] if brk is not None else []) + [("scoop", scoop["path"])] + level + [
         ("lift", lift_path(arm, end))]
+
+
+# ------------------------------------------------------------------ the compliant plunge (acquisition.plunge.impedance)
+class Compliant:
+    """The plunge in the driver's joint impedance (motion.impedance[gains]: the shoulder and elbow stiff, the wrist soft
+    -- the tines stiff along the fork, soft across it), the springs' setpoints offset to carry what the tool reads at
+    rest (force.payload_offset, as delivery.hold). A check of the plunge's: a stop when the force across the fork
+    changes by more than across_n against force.touch's moving baseline, or the tines' tips are pushed more than
+    off_line_m off the plunge's vertical line (from the joints: no drift); under both, ridden through, the peaks kept
+    (event plunge_compliant). The floor stays where the plunge's path ends: a spring never reaches past its setpoint."""
+
+    def __init__(self, arm: Arm, R0, tip0, base):
+        P, TC = A.plunge.impedance, cfg.force.touch
+        self.arm, self.gains, self.tip0, self.why = arm, str(P.gains), np.asarray(tip0, float), None
+        self.offset = force.payload_offset(arm.kin, arm.q(), base, cfg.motion.impedance[self.gains]["kq"])
+        self.side = force.ForceGuard(arm.robot, "plunge across", axis=axis(R0), across_n=float(P.across_n),
+                                     baseline_s=TC.baseline_s, now_samples=TC.get("now_samples"),
+                                     blank_s=TC.get("blank_s"))
+        self.side.base, self.side.t0, self.peak_off = np.asarray(base, float), time.time(), 0.0
+
+    def __call__(self, q, tau, t) -> str | None:
+        off = float(np.hypot(*(self.arm.tip(q)[:2] - self.tip0[:2])))
+        self.peak_off = max(self.peak_off, off)
+        lim = float(A.plunge.impedance.off_line_m)
+        self.why = ("the tines' tips pushed %.1f mm off the plunge's line (at most %.1f): they would miss the piece" % (
+            1000 * off, 1000 * lim)) if off > lim else self.side(q, tau, t)
+        return self.why
+
+    def back_up(self, T0, R0, e: MoveError) -> None:
+        """Stopped by this check: straight back up to where the plunge started, compliant, then MoveError."""
+        try:
+            self.arm.straight(T0, R0, float(A.stepped.rise_mps), "plunge back up", inside=("bowl",), torque_stop=False,
+                              impedance=self.gains, offset_rad=self.offset)
+        except MoveError as e2:
+            raise MoveError("%s; NOT backed up: %s" % (e, e2))
+        raise MoveError("%s -- backed up to where the plunge started" % e)
+
+    def done(self) -> None:
+        self.side.save()
+        ev = dict(gains=self.gains, peak_across_n=round(self.side.peak_across, 2), peak_off_line_m=round(self.peak_off, 4),
+                  offset_deg=np.degrees(self.offset).round(3).tolist(), outcome=self.why or "done")
+        record.event("plunge_compliant", **ev)
+        log.info("    plunge compliant (%s): at most %.1f N across, %.1f mm off its line; %s", self.gains,
+                 ev["peak_across_n"], 1000 * self.peak_off, ev["outcome"])
+
+
+def compliant(arm: Arm, path, R0, tip0, fg) -> Compliant | None:
+    """acquisition.plunge.impedance.use: the plunge's Compliant; None when off (as before), or when it cannot be here --
+    a continuous joint across +-180 (Arm.run refuses that compliant), or what the tool carries offsetting a spring
+    past max_offset_deg -- then position control as before, said so (event plunge_compliant)."""
+    if not bool(cfg.get("acquisition.plunge.impedance.use", False)):
+        return None
+    j, soft = arm.crosses_180(path), None
+    why = "joint %d crosses +-180 deg on it" % (j + 1) if j is not None else None
+    if why is None:
+        soft = Compliant(arm, R0, tip0, fg.base if fg is not None else force.zero(arm.robot, "plunge"))
+        worst = math.degrees(float(np.abs(soft.offset).max()))
+        if worst > float(A.plunge.impedance.max_offset_deg):
+            why = "what the tool carries would offset joint %d's spring %.1f deg (at most %.1f)" % (
+                int(np.abs(soft.offset).argmax()) + 1, worst, float(A.plunge.impedance.max_offset_deg))
+    if why is None:
+        return soft
+    log.warning("    plunge: not compliant (%s) -- position control, as without acquisition.plunge.impedance", why)
+    record.event("plunge_compliant", outcome="position control", why=why)
+    return None
 
 
 # ------------------------------------------------------------------ the scoop

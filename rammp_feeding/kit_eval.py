@@ -578,7 +578,8 @@ def ev_touch(run: Run, c: dict, o) -> list[Check]:
 
 
 GUARDS = ("force.stand.use", "force.plunge.use", "delivery.guard_approach", "delivery.guard_back_off",
-          "drinking.set_down.use", "drinking.delivery.guard_approach", "drinking.delivery.guard_back_off")
+          "drinking.set_down.use", "drinking.delivery.guard_approach", "drinking.delivery.guard_back_off",
+          "acquisition.plunge.impedance.use")
 
 
 def why_no_trace(run: Run) -> str:

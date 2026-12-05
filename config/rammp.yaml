@@ -153,6 +153,10 @@ motion:
     approach: {kq: [80, 80, 80, 80, 30, 30, 30], zeta: 0.7, torque_limit: [39, 39, 39, 39, 9, 9, 9]}   # the driver's MEDIUM
     soft_hold: {kq: [40, 40, 40, 40, 15, 15, 15], zeta: 1.0, torque_limit: [39, 39, 39, 39, 9, 9, 9]}  # its SOFT spring,
                                 # critically damped (SOFT's own 0.4 overshoots as the user lets go): delivery.hold
+    plunge: {kq: [400, 400, 400, 400, 60, 60, 60], zeta: 1.0, torque_limit: [39, 39, 39, 39, 9, 9, 9]}  # the
+                                # shoulder and elbow at the driver's most, the wrist at its STIFF: at the tines on the
+                                # test sites' plunges 1.1-4.7 N/mm along the fork, 0.24-0.8 across (force.tool_compliance);
+                                # acquisition.plunge.impedance
   free_space:                   # detect, home, the swing, the retract's return: cuRobo paths
     dps: 61.0                   # cruise, the furthest joint (every planned move)
     path_step_deg: 1            # cuRobo's dense path thinned to about this on the furthest joint (its curve kept)
@@ -303,6 +307,16 @@ acquisition:
     ramp_m: 0.015               # and eases (smoothstep) to slow_mps over ease_m before the slow zone
     ease_m: 0.015
     food_height_range_m: [0.010, 0.060]
+    impedance:                  # OFF by default; untried on the robot. use: the plunge runs compliant (motion.impedance's
+      use: false                # gains entry), so a touch of the fork's neck or block on the bowl's rim deflects it
+      gains: plunge             # instead of stopping it: the setpoints offset to carry what the tool reads at rest (as
+      across_n: 3.0             # delivery.hold); stopped and backed up straight to where it started, compliant, when the
+      off_line_m: 0.006         # force across the fork changes by across_n (force.touch's moving baseline; the stand's
+      max_offset_deg: 8.0       # guard read up to 2.2 N across in free air on that rule) or the tips are pushed off_line_m
+                                # off the plunge's line (half a 20 mm cube less 4 mm of aim); ridden through under both
+                                # (event plunge_compliant: the peaks). Position control as before, said so, where a
+                                # continuous joint crosses +-180 on the plunge or the carry offsets a spring past
+                                # max_offset_deg. The torque and force.plunge guards and the plunge's end are unchanged
   scoop:
     speed_dps: 55.0             # fast on purpose: food slides off a slowly tilting utensil
     turn_deg: 90.0              # the turn about the base's x axis, from straight down to level: +90 ends with the tines
