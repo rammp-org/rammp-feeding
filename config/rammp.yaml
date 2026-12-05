@@ -39,6 +39,9 @@ ros:                            # the RAMMP stack's interfaces this module uses 
                                                      # ArmInterface, its own STATE_WAIT_S 10 s.)
 
 planner:                         # the shared planner: the arm's paths; the utensil is ours to check (Arm.check_path)
+  joint_limit_margin_rad: 0.1    # the planner's own (RAMMP-CuRobo's joint_limit_margin_rad): a goal joint nearer its
+                                 # limit than this is refused (GOAL_IN_LIMIT_MARGIN). The reach check (reach.chain)
+                                 # holds food_detect_start's joints to it, so it refuses what the planner would
   utensil_spheres:               # the utensil as our check of each planned path takes it: spheres from the gripper's
                                  # pads to the tip, tool frame (radii with the 5 mm the planner adds to the arm's own)
     from_tool_m: [0.0, 0.0, 0.05]   # the first, at the pads (0.17 m out of the flange)
@@ -243,6 +246,10 @@ force:                          # the arm driver's own estimate of the force on 
   zero_samples: 10              # a guarded move's zero: the mean of this many readings (0.2 s) before it starts ...
   zero_spread_n: 1.0            # ... refused when they spread more than this (the arm still moving, someone touching it;
                                 # the observer at rest: 0.1-0.2 N on a bench)
+  zero_wait_s: 3.0              # a zero whose readings spread too much waits up to this long for a window of
+                                # zero_samples' length within zero_spread_n (force.settled's rule), then refuses as
+                                # before (0: refused at once, as before 0.8.6). The back-off from the mouth waits on
+                                # past it: delivery.back_off_settle_s
   trip_samples: 2               # a guard trips on this many readings in a row over its limit (40 ms at 50 Hz; the
                                 # observer itself lags 25 ms)
   smooth_samples: 1             # (session kit) a guard judges the mean of this many readings (1, today: each alone);
@@ -518,6 +525,11 @@ delivery:
   guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
   back_off_n: 5.0               # the user biting down on the fork), waits up to back_off_wait_s for it to let go (under
   back_off_wait_s: 5.0          # half of it for 0.3 s), then goes on; still held: stopped there and reported
+  back_off_settle_s: 300.0      # guard_back_off: its zero, taken with the fork maybe still in the user's mouth, is
+                                # tried again (force.zero_wait_s each) for up to this long in all, the panel saying
+                                # "Waiting for the fork to be let go before the arm moves back" and progress sent each
+                                # try -- not refused at the user's face (Snorlax 12-05: "varies 1.4 N ... not moving");
+                                # past it: refused as before
   sensitive_contact: false      # the driver's contact thresholds at its SENSITIVE profile ([8 8 6 6 2 2 2] N.m) for the
                                 # approach, the bite and the hold, back to its DEFAULT ([16 16 12 12 4 4 4]) after --
                                 # on an error or a cancel too. Only stops the arm where the driver enforces its contact
@@ -535,6 +547,10 @@ delivery:
   retract:
     back_off_mps: 0.20
     reach_margin_m: 0.10        # the planned return keeps the tip within its start's / goal's reach + this
+    near_look_m: 0.15           # the tool within this of the delivery look (the look, the second look), or in front of
+                                # it, the utensil level and pointing its way: "at the user" (deliver.at_user) -- a
+                                # put-back from there first retracts over the bowl, and the user's boxes stay in the
+                                # planner's world into the next action only from there
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them

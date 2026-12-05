@@ -429,8 +429,8 @@ class Delivery(unittest.TestCase):
 
     def test_the_user_in_the_planners_world_is_where_the_mouth_was_measured(self):
         """No user in the planner's world until the mouth is measured from the delivery look; then the user round it,
-        wherever they sit (here 15 cm from where the look points), for the rest of the command and for this bite's
-        later stages run on their own."""
+        wherever they sit (here 15 cm from where the look points), until the retract is back over the bowl, and for
+        this bite's later stages run on their own."""
         from rammp_feeding import deliver as dv
         sc, robot, arm, face = self._at_look()
         self.assertFalse([o for o in scene.world()["obstacles"] if o["name"].startswith("user_")])
@@ -442,8 +442,16 @@ class Delivery(unittest.TestCase):
         head = next(o for o in scene.world()["obstacles"] if o["name"] == "user_head")
         self.assertLess(np.linalg.norm(np.array(head["position"]) - (m + [-0.09, 0.0, 0.05])), 1e-9)
         scene.measured_mouth(None)                                  # a new command: --start-at retract of this bite
-        self.assertEqual(dv.deliver(robot, arm, face, out, start_at="retract"), 0)
-        self.assertLess(np.linalg.norm(scene.user_mouth() - m), 1e-9)
+        from unittest import mock
+        seen, real = [], Arm.travel
+
+        def travel(arm_, *a, **k):
+            seen.append(scene.user_mouth())
+            return real(arm_, *a, **k)
+        with mock.patch.object(Arm, "travel", autospec=True, side_effect=travel):
+            self.assertEqual(dv.deliver(robot, arm, face, out, start_at="retract"), 0)
+        self.assertLess(np.linalg.norm(seen[0] - m), 1e-9)          # (the retract planned with the user in it ...)
+        self.assertIsNone(scene.user_mouth())                       # (... and back over the bowl, out of the world)
 
 
 class Perception(unittest.TestCase):
@@ -3001,6 +3009,37 @@ class PlannerBaseLayers(unittest.TestCase):
 
     def test_none_lists_none(self):
         self.assertNotIn("layers", self.push([]))
+
+
+class CliHomeHeld(unittest.TestCase):
+    """Snorlax 2026-12-05: `rammp home` with nothing held (utensil_state.json holding false) modelled the fork and was
+    refused just above the holder ("the path takes the utensil within -42 mm of fork_stand"). It now takes what the
+    gripper holds as pick-fork and the jog commands do (jog.held): the empty gripper (AtStand) when the fork is on its
+    stand, the fork when it is held."""
+
+    def run_home(self, holding):
+        from unittest import mock
+        from rammp_feeding import cli, fork
+        from rammp_feeding.config import _set
+        robot = FakeRobot(Scene(), scene.captured("home"))
+        seen = []
+        old = cfg.get("utensil.pick.use", False)
+        _set(cfg, "utensil.pick.use", True)
+        self.addCleanup(_set, cfg, "utensil.pick.use", old)
+        fork.save_state(dict(holding=holding, stand=dict(centre=[0.4, 0.2, 0.2], long_axis=[1.0, 0.0, 0.0], size_m=[0.03, 0.01])))
+        with mock.patch.object(cli, "_robot", lambda: robot), \
+                mock.patch.object(Arm, "travel", autospec=True, side_effect=lambda arm_, *a, **k: seen.append(arm_.held)):
+            self.assertEqual(cli.main(["home"]), 0)
+        return seen
+
+    def test_home_with_the_fork_on_its_stand_is_the_empty_gripper(self):
+        from rammp_feeding import fork
+        held = self.run_home(False)
+        self.assertIsInstance(held[0], fork.AtStand)
+        self.assertFalse(held[0].fork)
+
+    def test_home_holding_the_fork_is_the_meals_fork(self):
+        self.assertEqual(self.run_home(True), [None])
 
 
 if __name__ == "__main__":

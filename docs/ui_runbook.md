@@ -43,7 +43,7 @@ action. The orchestrator's current build labels buttons with the action id, not 
 | Button (id) | Registered label | What it does |
 | --- | --- | --- |
 | `start_meal` | Start the meal | The whole meal: picks up the fork (about 30 s), finds the bowl, then asks between bites. Offered only when the gripper holds nothing. |
-| `finish_feeding` | Put the fork back | Hangs the fork back in its holder. This is the way out after a Stop or a failure that left the fork in the gripper. With the fork already in its holder, nothing moves. |
+| `finish_feeding` | Put the fork back | Hangs the fork back in its holder. This is the way out after a Stop or a failure that left the fork in the gripper. With the fork already in its holder, nothing moves. From near the user it first moves back over the bowl the way it came; the failure panel says so ("The fork is still in the gripper, near you. Put the fork back: the arm moves back over the bowl, then returns the fork to its holder."). |
 | `open_box` | Open the container | Box opening's. Hidden while the gripper holds the fork. |
 
 During `start_meal` the panel shows the step ("Picking up the fork", "Finding the bowl", "Picking up the food",
@@ -107,6 +107,7 @@ and what to do. The raw error is not shown on the panel. It is in the node's log
 | The planner couldn't load the feeding area's obstacles | `robot_unavailable` | The planner cannot read feeding's world file: step 2 above. |
 | The bowl wasn't found | `bowl_not_found` | Bowl on the table, in the scene camera's view. Try again. |
 | The bowl is out of the arm's reach from where the chair is | `not_lined_up` | Move the chair as the message says, put the fork back, and start the meal again (above). |
+| The bowl was found, but the arm can't get over it from where the chair is | `bowl_out_of_reach` | Move the chair as the message says, put the fork back, and start the meal again. |
 | The camera couldn't make out the food | `perception_failed` | Try again. Check SAM3 is up if it repeats. |
 | The fork couldn't pick up a piece of food | `pickup_failed` | Check where the arm is. |
 | The arm couldn't bring the food to you | `delivery_failed` | Check where the arm is. |

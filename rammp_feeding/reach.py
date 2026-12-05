@@ -57,6 +57,12 @@ UNSEEN = "The arm cannot see the bowl. Move the chair in front of it"
 NO_ZONE = "The arm cannot reach the bowl from here"  # box opening's "The arm cannot open it from here"
 
 
+def planner_margin_deg() -> float:
+    """planner.joint_limit_margin_rad in degrees: how near its limit the shared planner lets a goal's joint be
+    (RAMMP-CuRobo refuses a goal inside it: GOAL_IN_LIMIT_MARGIN)."""
+    return math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0))
+
+
 def on() -> bool:
     """reach.use: the check before the meal's first plunge (default on)."""
     return bool(cfg.get("reach.use", True))
@@ -117,6 +123,11 @@ def chain(arm, xy) -> str | None:
         q_fd = scene.overlook_joints(arm, xy)
     except MoveError as e:
         return str(e)
+    need = planner_margin_deg()                          # (a planned goal: the planner's own margin, not just the limit)
+    if arm.margin(q_fd) < need - 1e-6:
+        j = min(arm.limits, key=lambda i: arm.limits[i] - abs(q_fd[i]))
+        return "food_detect_start takes joint %d to %.1f deg, %.2f deg from its limit: inside the planner's " \
+               "joint-limit margin (%.2f deg, planner.joint_limit_margin_rad)" % (j + 1, q_fd[j], arm.margin(q_fd), need)
     T, R = arm.tool(q_fd)
     tip = arm.tip(q_fd)
     over, why, _ = arm.line(q_fd, T + np.array([xy[0] - tip[0], xy[1] - tip[1], 0.0]), R)
@@ -216,6 +227,22 @@ class OutOfReach(MoveError):
     def __init__(self, why: str, told: str):
         super().__init__(why)
         self.told = told
+
+
+MOVE_A_LITTLE = "Move the chair a little nearer the bowl"   # (the chain goes, the planner still refuses: no way known)
+
+
+class NoWayOver(OutOfReach):
+    """The bowl found, then the planned move over it refused (cli.detect): `told`, what the user is told -- judge's
+    move where the chain itself fails there, else MOVE_A_LITTLE."""
+
+
+def no_way_over(arm, e: Exception) -> NoWayOver:
+    """The refusal of a move over the bowl as found (e: the planner's or the IK's), as what to tell the user: judge at
+    the bowl as read (the same chain and margin as the line-up's)."""
+    short = judge(arm) if on() else None
+    told = MOVE_A_LITTLE if short is None else short.message
+    return NoWayOver("the move over the bowl refused (%s)%s" % (e, "" if short is None else ": " + short.line()), told)
 
 
 def line_up(short: Short, look, ui, progress=lambda message: None, clock=time.monotonic) -> None:

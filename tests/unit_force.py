@@ -112,8 +112,26 @@ class Reading(unittest.TestCase):
         with self.assertRaisesRegex(MoveError, "REFUSED: .*NaN"):
             force.zero(robot, "t")
         robot.wrench_fn = lambda r: FORK_N + np.concatenate([RNG.normal(0, 1.5, 3), np.zeros(3)])   # someone touching
-        with self.assertRaisesRegex(MoveError, "REFUSED: the force on the tool varies"):
-            force.zero(robot, "t")
+        with self.assertRaisesRegex(force.Unsettled, "REFUSED: the force on the tool varies"):
+            force.zero(robot, "t", wait_s=0)                           # (0: at once, as before force.zero_wait_s)
+        with self.assertRaisesRegex(force.Unsettled, "REFUSED: the force on the tool still varies after 0.3 s"):
+            force.zero(robot, "t", wait_s=0.3)
+
+    def test_a_zero_that_spreads_waits_for_it_to_settle(self):
+        """Snorlax 2026-12-05: the back-off's zero taken with the fork still in the user's mouth ("varies 1.4 N with the
+        arm still (at most 1.0)") refused the move. force.zero_wait_s: the zero waits for the readings to settle."""
+        robot = self._robot()
+        until = time.time() + 0.6                                      # held for 0.6 s, then let go
+
+        def fn(r):
+            return FORK_N + observer_noise() + (np.r_[RNG.normal(0, 1.5, 3), 0, 0, 0] if time.time() < until else 0)
+        robot.wrench_fn = fn
+        with setting({"force.zero_wait_s": 3.0}), self.assertLogs("rammp", "INFO") as logs:
+            z = force.zero(robot, "t")
+        self.assertLess(np.linalg.norm(z[:3] - FORK_N[:3]), 0.3)
+        self.assertGreater(time.time(), until)
+        self.assertTrue(any("waiting up to 3.0 s for it to settle" in m for m in logs.output), logs.output)
+        self.assertEqual(float(config.cfg.force.zero_wait_s), 3.0)    # (the default in config/rammp.yaml)
 
 
 class Guard(unittest.TestCase):
@@ -263,6 +281,35 @@ class BackOff(unittest.TestCase):
             with self.assertRaisesRegex(MoveError, "is held"):
                 back_off(arm, Te, Re, 0.2, "back to the delivery look")
         self.assertGreater(np.linalg.norm(arm.tool()[0] - Te), 0.01)
+
+
+    def test_the_zero_at_the_mouth_waits_for_the_fork_to_be_let_go(self):
+        """The fork still in the user's mouth as the back-off starts: its zero does not settle. It is tried again
+        (force.zero_wait_s each), the panel told (say: LET_GO), for up to delivery.back_off_settle_s, and the back-off
+        goes on once let go -- not refused at the user's face."""
+        from rammp_feeding.deliver import LET_GO, back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        until = time.time() + 1.0
+
+        def fn(r):
+            return FORK_N + observer_noise() + (np.r_[RNG.normal(0, 1.5, 3), 0, 0, 0] if time.time() < until else 0)
+        robot.wrench_fn = fn
+        said = []
+        with setting({"delivery.guard_back_off": True, "force.zero_wait_s": 0.3, "delivery.back_off_settle_s": 30.0}):
+            back_off(arm, Te, Re, 0.2, "back to the delivery look", said.append)
+        self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
+        self.assertIn(LET_GO, said)
+
+    def test_never_settled_is_refused_after_back_off_settle_s(self):
+        from rammp_feeding.deliver import back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        robot.wrench_fn = lambda r: FORK_N + np.r_[RNG.normal(0, 1.5, 3), 0, 0, 0]
+        q0, said = arm.q(), []
+        with setting({"delivery.guard_back_off": True, "force.zero_wait_s": 0.2, "delivery.back_off_settle_s": 0.5}):
+            with self.assertRaisesRegex(force.Unsettled, "still varies"):
+                back_off(arm, Te, Re, 0.2, "back to the delivery look", said.append)
+        self.assertEqual(arm.q(), q0)                                  # (nothing moved)
+        self.assertTrue(said)
 
 
 class Cancelled(Exception):

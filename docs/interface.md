@@ -60,7 +60,7 @@ None has been tried on a robot yet.
 | Setting | Default | On |
 | --- | --- | --- |
 | `delivery.guard_approach` | `false` | The approach stops at `approach_n` (4 N), backs off `approach_retreat_m` (30 mm) along its line, and fails |
-| `delivery.guard_back_off` | `false` | The back-off from the mouth stops at `back_off_n` (5 N), waits up to `back_off_wait_s` for the user to let go, then goes on or stops there |
+| `delivery.guard_back_off` | `false` | The back-off from the mouth stops at `back_off_n` (5 N), waits up to `back_off_wait_s` for the user to let go, then goes on or stops there. Its zero, taken with the fork maybe still in the mouth, waits (from 0.8.6): tried again every `force.zero_wait_s` for up to `back_off_settle_s` (300 s), the panel saying "Waiting for the fork to be let go before the arm moves back" |
 | `delivery.bite_source` | `joint_torques` | `ee_state`: the bite felt as `bite_ee_n` (2 N) on the driver's estimate |
 | `delivery.sensitive_contact` | `false` | The driver's contact thresholds at SENSITIVE for the approach, the bite and the hold (it stops the arm only where the driver enforces contact detection) |
 | `delivery.hold.use` | `false` | While the user takes the bite the arm is held in `motion.impedance.soft_hold`, its spring offset to carry the fork; pushed past `max_displacement_m` (40 mm): position control there, then the retract |
@@ -177,7 +177,22 @@ UI, or after `reach.line_up_s` (300 s), the action fails `not_lined_up` with the
 run is logged and the meal goes on as before. `reach.use: false` turns it off. `rammp reach [X Y]` prints the same
 answer for the bowl as last read (never moves); `rammp detect` refuses at the first look with it.
 
-**`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper.
+**`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper. From 0.8.6,
+with the arm at or near the user (`deliver.at_user`: the utensil level, pointing the delivery look's way, in front of
+it or within `delivery.retract.near_look_m` of it) it first goes back the way it came (the bite loop's retract:
+straight back to the delivery look, then the planned way to food_detect_start), then puts the fork back; `start_meal`'s
+own put-back does the same.
+
+**The user's boxes** (`user_head`, `user_torso`, round the measured mouth) are in the planner's world from the mouth's
+measurement until the retract reaches food_detect_start (from 0.8.6): dropped there, and at the start of any action
+unless the arm is still at the user. The put-back, home and the next action never plan with them.
+
+**Guards' zeros** (from 0.8.6): readings that spread more than `force.zero_spread_n` are waited on for up to
+`force.zero_wait_s` (3 s) before the move is refused.
+
+**The bowl found but out of reach** (from 0.8.6): the reach check holds food_detect_start's joints to the planner's own
+`planner.joint_limit_margin_rad` (0.1 rad), and a refused move over a found bowl fails `bowl_out_of_reach`
+(recoverable) with which way to move the chair, not `bowl_not_found`.
 
 **World state.** As the fingers take the fork (the fork's state, `utensil_state.json`, read at each step) the engine
 creates an object (a fresh `instance_id` `fork_<hex>`, `perception_class` `fork`) and sets `gripper.holding` to it;
@@ -195,7 +210,8 @@ in the log (`[<action>] failed at <step>: <code>: <raw>`) and the run record (`a
 Error codes: `bowl_not_found`, `perception_failed`, `no_pickable_piece`, `pickup_failed`, `delivery_failed`,
 `no_bite`, `presentation_refused`, `move_failed`, `robot_unavailable`, `not_set_up`, `fork_not_found`,
 `fork_pickup_failed`, `fork_putdown_failed`, `not_lined_up` (from 0.8.4, recoverable: box opening's code for a
-line-up that ended without the user in place). A cancel stops the move in flight and waits for the arm to settle.
+line-up that ended without the user in place), `bowl_out_of_reach` (from 0.8.6, recoverable: the bowl found, the move
+over it refused). A cancel stops the move in flight and waits for the arm to settle.
 
 The fork's pick and put-back (both actions; `rammp pick-fork` and `rammp put-fork` by hand). The pick: the
 fingers go closed into the opening on the fork's block, open there, lift it, and take it out through the holder's open
