@@ -73,26 +73,18 @@ rammp home                      # return safely to home
 Launched by **Sheppy** (`rammp-deployments/december_2026/sheppy-manifest.yaml`) or standalone via `ros2 launch rammp_feeding feeding.launch.py use_orchestrator:=false`.
 
 ```bash
-# Available action_ids: pick_up_fork | start_meal | feed | finish_meal | put_down_fork
-ros2 action send_goal /feeding/execute_action \
-  rammp_orchestrator_interfaces/action/ExecuteAction \
-  "{engine_id: 'feeding', action_id: 'pick_up_fork', params_json: '{}'}" --feedback
-
+# Available action_ids: start_meal | finish_feeding   (docs/interface.md; from the UI: docs/ui_runbook.md)
+# start_meal: the fork picked up, the bowl found, then one bite per "Feed a bite" on its UI panel, the fork put back.
+# With no UI (this standalone goal) there is nothing to ask: it picks the fork up, finds the bowl and puts it back.
+# For bites by hand, use the rammp command (rammp feed --bites N), not the node.
 ros2 action send_goal /feeding/execute_action \
   rammp_orchestrator_interfaces/action/ExecuteAction \
   "{engine_id: 'feeding', action_id: 'start_meal', params_json: '{}'}" --feedback
 
+# finish_feeding: the fork put back (after a Stop or a failure with it in the gripper)
 ros2 action send_goal /feeding/execute_action \
   rammp_orchestrator_interfaces/action/ExecuteAction \
-  "{engine_id: 'feeding', action_id: 'feed', params_json: '{}'}" --feedback
-
-ros2 action send_goal /feeding/execute_action \
-  rammp_orchestrator_interfaces/action/ExecuteAction \
-  "{engine_id: 'feeding', action_id: 'finish_meal', params_json: '{}'}" --feedback
-
-ros2 action send_goal /feeding/execute_action \
-  rammp_orchestrator_interfaces/action/ExecuteAction \
-  "{engine_id: 'feeding', action_id: 'put_down_fork', params_json: '{}'}" --feedback
+  "{engine_id: 'feeding', action_id: 'finish_feeding', params_json: '{}'}" --feedback
 ```
 
 ### Arbitration Token (Required When Arm Enforces Arbitration Under Sheppy)

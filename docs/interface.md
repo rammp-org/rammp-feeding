@@ -6,7 +6,7 @@
 
 One node, a capability engine (`rammp-kitchen-capability-engines`' `CapabilityEngine`, engine id `feeding`). It
 registers with the orchestrator and moves the arm only in an action the orchestrator starts, at the user's request:
-find the bowl, feed one bite, and go home. Nothing moves when it starts, and nothing moves between actions.
+a meal (the fork picked up, one bite each time the user taps Feed a bite, the fork put back), or the fork put back. Nothing moves when it starts, and nothing moves between actions.
 
 ## Publishes
 
@@ -19,7 +19,7 @@ find the bowl, feed one bite, and go home. Nothing moves when it starts, and not
 ## Subscribes
 
 Only while an action runs (each action's subscriptions are destroyed as it ends); the scene camera only as a meal
-finds its bowl (`start_meal`, or the meal's first `feed`), and never with `perception.scene.use` false.
+finds its bowl (`start_meal`, once a meal), and never with `perception.scene.use` false.
 
 The first `/joint_states` (and the first `/ee_state`) after an action or a `rammp` command makes its node waits up to
 `ros.first_sample_s` (10 s) for DDS discovery: 0.4-1.7 s in the twin over 10 fresh processes, once 2.4 s, so a 2 s wait
@@ -32,7 +32,7 @@ engine library, which waits its own 10 s (`STATE_WAIT_S`).
 | `/arm/robot_description` | `std_msgs/String` | yes | The arm's model, rooted at `arm_mount` |
 | `/joint_states` | `sensor_msgs/JointState` | yes | `arm_joint_1..7`: joints, and torques for the contact stop and the bite |
 | `/control_status` | `rammp_common_interfaces/ControlStatus` | yes | The e-stop |
-| `/ee_state`, `/gripper_state` | the arm node's | `pick_up_fork`, `put_down_fork` | The gripper's state, through the engine library |
+| `/ee_state`, `/gripper_state` | the arm node's | the fork's pick and put-back, the hold checks | The gripper's state, through the engine library |
 | `/ee_state` | `rammp_arm_interfaces/msg/EeState` | only with a force switch on (below) | The driver's estimate of the force on the tool, for the force guards, the bite and the hold; stale or NaN: the move that needs it is refused |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | yes | The cameras' frames; on the demo robot, the scene camera's mount |
 | `/wrist_camera/color/image_raw`, `.../depth/image_rect_raw`, `.../color/camera_info` | `sensor_msgs/Image`, `CameraInfo` | yes | The wrist camera (topics: the selected camera profile) |
@@ -45,9 +45,9 @@ engine library, which waits its own 10 s (`STATE_WAIT_S`).
 | `/execute_joint_trajectory` | `rammp_arm_interfaces/action/ExecuteJointTrajectory` | `arm` | Every move, in position control; cancelled to stop. In joint impedance only with `delivery.approach_impedance` or `delivery.hold.use` |
 | `/set_contact_thresholds` | `rammp_arm_interfaces/srv/SetContactThresholds` | `arm` | Only with `delivery.sensitive_contact`: SENSITIVE for the approach, the bite and the hold, DEFAULT after (on an error or a cancel too), with the action's token |
 | `/rammp_curobo/plan_to_joints` | `rammp_curobo_interfaces/action/PlanToJoints` | `planner` | Free-space paths |
-| `/rammp_curobo/set_world` | `rammp_curobo_interfaces/srv/SetWorld` | `planner` | Our world while an action plans: `/config/planner_world.yaml`, read by the planner at `/feeding/planner_world.yaml` |
+| `/rammp_curobo/set_world` | `rammp_curobo_interfaces/srv/SetWorld` | `planner` | Our world while an action plans: `planner.world_file`, read by the planner at `planner.world_file_in_planner` (the deployment: the robot's `curobo/task_worlds/feeding_world.yaml`, docs/porting.md section 4) |
 | `/perception/sam3/detect` | `rammp_perception_interfaces/srv/Detect` | `sam3` | Boxes and masks: the bowl and the food |
-| `/setpoint/gripper` | `rammp_arm_interfaces/msg/GripperSetpoint` | `arm` | `pick_up_fork`, `put_down_fork` only, through the engine library's `self.arm`, with the action's token |
+| `/setpoint/gripper` | `rammp_arm_interfaces/msg/GripperSetpoint` | `arm` | the fork's pick and put-back only (`start_meal`, `finish_feeding`), through the engine library's `self.arm`, with the action's token |
 
 ## Force switches
 
@@ -95,7 +95,7 @@ stop, the floor ~41 mm under the found rim): the case `force.stand.datum` replac
 Calibration still to redo on Snorlax: `wrist_mount.json`'s `tip_px` / `image_region_px` and `local.yaml`'s
 `utensil.glass_to_tip_m` (0.285) are the 2026-11-13 values for the old 28.5 cm fork (`site-t18` now sets
 `glass_to_tip_m` 0.205; `tip_px` / `image_region_px` are unchanged); redo them with the fjork (`rammp calibrate-wrist`,
-a ruler) before `feed` runs on the robot.
+a ruler) before a bite runs on the robot.
 
 A guarded stop that does not back off leaves its preload on whatever it met: the next move's joint-torque step guard
 sees it let go as a step. On Snorlax the old stand guard bottomed at ~41 mm with 5.3 N, and the lift then tripped the
@@ -140,24 +140,47 @@ default, and with both off every planned move is planned and timed as before. Ne
 Served under `/feeding/`, types from `rammp_orchestrator_interfaces`: `activate`, `execute_action`, `control`,
 `hibernate`; and `acquire_control`, `release_control` (`rammp_common_interfaces/srv/AcquireControl`,
 `ReleaseControl`). It registers through `/rammp_orchestrator/register_engine`. Activated by the perception classes
-`food container` and `food`. Locks the `arm`.
+`food container`, `food` and `fork` (the fork object it creates itself, below). Locks the `arm` and the `gripper`.
 
 | Action | Label | Params | Result payload |
 | --- | --- | --- | --- |
-| `start_meal` | Find the bowl | — | `bowl_xy_m` |
-| `feed` | Feed a bite | — | `bite_taken`; `bowl_empty` when nothing is left; `declined` and `food_on_fork` when the user did not open their mouth |
-| `finish_meal` | Done eating | — | `home` |
-| `pick_up_fork` | Pick up the fork | — | `holding`, `opening_m` |
-| `put_down_fork` | Put the fork back | — | `put_down` |
+| `start_meal` | Start the meal | — | `bowl_xy_m`, `fork_instance_id`, `bites`, `bowl_empty` (the bowl ran out), `put_down`; `stopped_after` when the pick stopped part way |
+| `finish_feeding` | Put the fork back | — | `put_down`; `already_on_stand` when the fork's state says it is in its holder (nothing moved) |
 
-The bowl is measured once a meal, by `start_meal` or, when it has not run, by the meal's first `feed`; every bite after it uses that reading (its rim, when SAM3 does not find the bowl in a bite's image). A meal ends with `finish_meal` or the object's deselection. `feed` takes about 50 s and at most about 105 s (the waits at the mouth are
-bounded: `node.*` in `config/rammp.yaml`). A piece the user did not take stays on the fork, and the next `feed`
-presents it again rather than scooping another. Error codes: `bowl_not_found`, `perception_failed`,
-`no_pickable_piece`, `pickup_failed`, `delivery_failed`, `no_bite`, `presentation_refused`, `move_failed`,
-`robot_unavailable`, `not_set_up`, `fork_not_found`, `fork_pickup_failed`, `fork_putdown_failed`. A cancel stops the
-move in flight and waits for the arm to settle.
+Both need a stand to pick the fork from (`utensil.pick.use`). The orchestrator's current build labels each button
+with the action id, not the label.
 
-`pick_up_fork` and `put_down_fork` exist only with a stand to pick the fork from (`utensil.pick.use`). The pick: the
+**`start_meal`** is the whole meal as one action: the fork picked up, the bowl found (the scene camera, then the wrist
+camera over it), then, on the action's own panel, "Ready for the next bite? Tap Feed a bite or Done eating." Each
+Feed a bite is one bite: about 50 s and at most about 105 s (the waits at the mouth are bounded: `node.*` in
+`config/rammp.yaml`). The bowl is measured once a meal; every bite uses that reading (its rim, when SAM3 does not find
+the bowl in a bite's image). A piece the user did not take stays on the fork, and the next bite presents it again
+rather than scooping another. Done eating, or an empty bowl, puts the fork back. A bite that ends `no_bite`,
+`presentation_refused` or `no_pickable_piece` (from 0.8.1) does not end the meal: the next question says what happened.
+While the question waits, the node sends the orchestrator a progress item every `node.feed_wait_poll_s` (60 s),
+under its 120 s silence limit. With no UI to ask (standalone), the meal ends at the first question: the fork picked
+up, the bowl found, the fork put back.
+
+**`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper.
+
+**World state.** As the fingers take the fork (the fork's state, `utensil_state.json`, read at each step) the engine
+creates an object (a fresh `instance_id` `fork_<hex>`, `perception_class` `fork`) and sets `gripper.holding` to it;
+as they let it go, `gripper.holding` is cleared. It is written as it changes, and as a failed action ends, never after
+a cancel (the engine library takes none then). With the gripper holding, the orchestrator surfaces the held fork's
+actions when nothing is selected. Availability: `start_meal` only with `gripper.holding` empty, whatever
+`world_state_checking_bypass` says (box opening's `open_box` is gated the same way); with the bypass off,
+`finish_feeding` only with the gripper holding a `fork` object.
+
+**UI.** Every panel is the engine library's `RunUI` (Stop on every one). Failures and Done notices are in plain words
+(`rammp_feeding/ui_text.py`, from 0.8.1): what happened, where the fork and the food are, what to do. The raw error is
+in the log (`[<action>] failed at <step>: <code>: <raw>`) and the run record (`action_result`). The messages:
+[UI runbook](ui_runbook.md).
+
+Error codes: `bowl_not_found`, `perception_failed`, `no_pickable_piece`, `pickup_failed`, `delivery_failed`,
+`no_bite`, `presentation_refused`, `move_failed`, `robot_unavailable`, `not_set_up`, `fork_not_found`,
+`fork_pickup_failed`, `fork_putdown_failed`. A cancel stops the move in flight and waits for the arm to settle.
+
+The fork's pick and put-back (both actions; `rammp pick-fork` and `rammp put-fork` by hand). The pick: the
 fingers go closed into the opening on the fork's block, open there, lift it, and take it out through the holder's open
 side; the empty holder's taped strip is then found, and the seat kept against it. The put-back finds the strip again
 (wherever the stand is now; refused when it moved or turned too far), comes back in through the open side, lowers the
@@ -168,7 +191,7 @@ A lift stopped with the block still in its stand (the drag guard `force.stand.li
 `utensil.pick.lift_recover.max_risen_m` (10 mm) up: with `utensil.pick.lift_recover.use` (**on by default**) the pick goes
 back down to where the fingers held the block (guarded, as the put-back's seat), closes the fingers and checks they let
 go (the put-back's release), rises out of the opening, records `lift_recovered`, and fails `fork_pickup_failed`
-**recoverable**, its message ending "retry pick_up_fork". If that recovery stops or the fingers do not read as let go,
+**recoverable**, its message ending "retry pick_up_fork" (the panel: "The fork stuck in its holder, so the arm let go of it ... Try again"; tap Start the meal again). If that recovery stops or the fingers do not read as let go,
 the pick fails as before: not recoverable, the fingers in the block, the arm where it stopped. (The engine library's
 result carries no suggestions: the retry is in the message.)
 
@@ -195,12 +218,12 @@ block's rows at the image's bottom (`back_look.occluded_rows`) clear of it. Each
 `rim_colour.jpg`, `rim_depth.npy`).
 
 Four more, each **off by default and not yet tried on the robot** (off: as before):
-- `utensil.pick.held_check.use`: `feed` checks the fork is still in the fingers before the plunge (nothing has moved
+- `utensil.pick.held_check.use`: each bite checks the fork is still in the fingers before the plunge (nothing has moved
   toward the food), before the swing, before the approach and after the bite: the gripper's position against where
   the firm hold (`hold_force`) put it after the pick (`utensil_state.json` `held_meal_at`), at most `held_check.tol`
   (0.05; the `fork-held-check` preset: 0.02, two of the robot's 1/114 counts) off and not open within `lock_margin`.
   Not held: the bite stops there (before the approach and after the bite: retracted first), never taken to the face,
-  and `feed` fails saying so (event `fork_held`; `utensil_state.json` keeps `lost`, and still says holding: a false
+  and the bite fails saying so (event `fork_held`; `utensil_state.json` keeps `lost`, and still says holding: a false
   alarm must not have the next pick close the fingers on the fork). No position served, or the fork put in by hand:
   not checked. On Snorlax the hold reads flat to one count for 24 s; the reading with the block gone was never
   recorded there (inferred: the fingers run to the commanded open).
@@ -216,9 +239,9 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   (event `replan`). Never for a collision, the hold (`CONSTRAINT_VIOLATED` has its own, `replans`), a position limit
   or a discontinuity.
 
-**On by default:** `utensil.pick.held_check.put_down` (`true`): `put_down_fork` (and `rammp put-fork`) refuses before
+**On by default:** `utensil.pick.held_check.put_down` (`true`): the put-back (both actions, and `rammp put-fork`) refuses before
 anything moves where the fingers read as not holding the fork, by the same rule (a fork hung on the fingers by hand,
-no hold position kept: by the open rule alone). To go on: pick the fork up (`pick_up_fork`), or with the fork placed
+no hold position kept: by the open rule alone). To go on: pick the fork up (`rammp pick-fork`), or with the fork placed
 in the fingers by hand, `rammp gripper open` (the CLI; the engine has no action for it). `false`: not checked.
 
 `utensil.pick.grip_notch_side` (null): `+y` / `-y` (the fingers opening along tool x; `+x` / `-x` along y) has the
@@ -226,8 +249,8 @@ pick take the fingers' way round in the opening with that tool axis toward the b
 sees it (`opening.json` `notch_side`); the other way round only where that one has no way in (event `grip_way`).
 Null, or no notch seen: as before.
 
-`acquisition.precheck` (`feed`, `rammp acquire`): before the plunge starts, the plunge, the scoop and the lift are
-planned as one motion and checked as they will run, so a refusal comes with nothing in the food: `feed` fails before
+`acquisition.precheck` (each bite, `rammp acquire`): before the plunge starts, the plunge, the scoop and the lift are
+planned as one motion and checked as they will run, so a refusal comes with nothing in the food: the bite fails before
 the plunge with a message naming the part, the joint or link, the limit or box and how far along (event `precheck`;
 every clear check logs the nearest joint margin and, with `arm_links`, the nearest the arm came to a box). `use`
 (true): the checks the scoop and the lift already got only once the plunge (and the scoop) had moved -- our tip floor,
@@ -254,7 +277,7 @@ stand routine's world has no stand). `utensil.pick.holder_padding_m` (null: `mot
 0.01): our checks' margin round the stand's box alone (the planner pads its own); with the outline the wall is in the
 box, so `site-t18` sets 0. `site-t18` carries the Fjork holder's.
 
-Each action's result is logged as it goes back to the engine library (`[feed] result to the engine library after N
+Each action's result is logged as it goes back to the engine library (`[start_meal] result to the engine library after N
 s: returned ... / raised ...`) and recorded (event `action_result`), on success and on failure.
 
 `node.reply_retry` (true) and `node.reply_retry_s` (10.0): the action server's goal and result responses are sent

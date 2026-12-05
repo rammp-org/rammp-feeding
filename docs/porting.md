@@ -42,12 +42,19 @@ docker pull ghcr.io/rammp-org/rammp-feeding:latest
 sudo mkdir -p /srv/rammp_feeding/config /srv/rammp_feeding/runs && sudo chown -R 1000:1000 /srv/rammp_feeding
 ```
 - SAM3's weights are gated: accept the `facebook/sam3` licence on Hugging Face and download the snapshot to the Jetson.
-- Save this as `/usr/local/bin/rammp`, make it executable, and never run it while sheppy's `feeding` node is up:
+- Save this as `/usr/local/bin/rammp`, make it executable, and never run it while sheppy's `feeding` node is up. It
+  hands the planner its world where the `feeding` node does (section 4: the active robot's `curobo/task_worlds/`,
+  rammp-deployments #228). An older copy without the `task_worlds` mount and `RAMMP_SET` has every planned move
+  refused (`the planner refused the world /feeding/planner_world.yaml`). `RAMMP_DEPLOY` is the manifest's folder.
   ```bash
   #!/usr/bin/env bash
   tty=-i; [ -t 0 ] && tty=-it
+  deploy=${RAMMP_DEPLOY:-$HOME/rammp-deployments/december_2026}
+  worlds=planner.world_file=/planner_worlds/feeding_world.yaml,planner.world_file_in_planner=/config/robot/curobo/task_worlds/feeding_world.yaml
   exec docker run --rm $tty --label rammp-cli=1 --network host --ipc host --user 1000:1000 -e ROS_DOMAIN_ID=0 \
-    -e HOME=/tmp -e RAMMP_SET -v /srv/rammp_feeding/config:/config -v /srv/rammp_feeding/runs:/runs \
+    -e HOME=/tmp -e RAMMP_SET="$worlds${RAMMP_SET:+,$RAMMP_SET}" \
+    -v /srv/rammp_feeding/config:/config -v /srv/rammp_feeding/runs:/runs \
+    -v "$deploy/config/robots/current/curobo/task_worlds:/planner_worlds" \
     ghcr.io/rammp-org/rammp-feeding:latest /module_ws/install/rammp_feeding/lib/rammp_feeding/rammp "$@"
   ```
   and this as `/usr/local/bin/rammp-stop`, run from another terminal to cancel the move in flight (the arm halts where
@@ -60,9 +67,18 @@ sudo mkdir -p /srv/rammp_feeding/config /srv/rammp_feeding/runs && sudo chown -R
 
 ## 4. The deployment manifest
 Edit rammp-deployments' `december_2026/sheppy-manifest.yaml`:
-- **feeding:** the `feeding` node, copied from this repo's `rammp-alternative.yaml`.
-- **planner:** both `curobo_planner` alternatives mount `/srv/rammp_feeding/config:/feeding:ro`. Our world reaches the
-  planner as a file there; the planner's own world comes back through `/reset`.
+- **feeding:** the `feeding` node, copied from this repo's `rammp-alternative.yaml`. The `gen_1_5_full` profile
+  selects `rammp_feeding_latest` (`:latest`, with the orchestrator and the UI: [UI runbook](ui_runbook.md)); `daily`
+  selects the release pin.
+- **planner:** unchanged for feeding; nothing of ours is mounted into it. Our world reaches it as a file in the active
+  robot's `config/robots/current/curobo/task_worlds/` (rammp-deployments #228): the `feeding` node mounts that folder at
+  `/planner_worlds` and its `RAMMP_SET` sets `planner.world_file=/planner_worlds/feeding_world.yaml` and
+  `planner.world_file_in_planner=/config/robot/curobo/task_worlds/feeding_world.yaml`, the planner's own read-only
+  `/config/robot` mount. The folder must be writable by uid 1000 (#228's write check). The `rammp` command (section 3)
+  needs the same. The planner's own world comes back through `/reset`. A pushed world replaces the planner's
+  `world.yaml` and the floor layer it lists, so ours lists that layer again (`planner.base_layers`, from 0.8.2; the
+  seat and the person are `planner.yaml` layers, in every world). On a robot with no
+  `curobo/layer_mebot_floor.yaml`, set `planner.base_layers=[]`.
 - **arm:** the driver's own contact stop (`contact_detection`, `enforce` by default) stops and latches the arm until
   `/clear_faults`. Set it to `observe` in the profile's overrides if it should not stop the plunge or the scoop.
 - **sam3:** its weights mount points at the snapshot: `<snapshot_dir>:/models/sam3:ro`.
@@ -171,9 +187,11 @@ If the setup was calibrated elsewhere, write the two files instead of running th
    {enabled: true}` in `local.yaml` while you set up) and look from the side: the tines should be well into the piece.
    If they only touch it, lower `punch_floor_margin_m`.
 3. `rammp deliver`, seated facing the delivery look.
-4. `rammp feed --bites N` by hand. Then add `feeding` to the sheppy profile: the orchestrator starts its actions
-   (standalone, `ros2 action send_goal /feeding/execute_action rammp_orchestrator_interfaces/action/ExecuteAction
-   '{engine_id: feeding, action_id: start_meal}'`, then `feed`).
+4. `rammp feed --bites N` by hand. Then add `feeding` to the sheppy profile: the orchestrator starts its actions,
+   `start_meal` (the whole meal, its bites asked for on the UI) and `finish_feeding` (the fork put back): the
+   [UI runbook](ui_runbook.md). Standalone, without a UI, `start_meal` picks the fork up, finds the bowl and puts the
+   fork back (no bites: nothing to ask): `ros2 action send_goal /feeding/execute_action
+   rammp_orchestrator_interfaces/action/ExecuteAction '{engine_id: feeding, action_id: start_meal}'`.
 
 ## When the setup changes
 
