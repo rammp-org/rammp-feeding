@@ -55,7 +55,7 @@ def main() -> int:
     record.session("e2e")
     t0 = time.time()
     detect(robot, arm)                                  # planned, centred, our world pushed
-    assert any(w != "reset" for w in robot.worlds), robot.worlds
+    assert any(w != "reset" and w for w in robot.worlds), robot.worlds
     looking_down(arm)
     assert perceive(robot, arm) == 0
     acquire(robot, arm, _target(), record.stage("acquire"))   # OVER, the depth under the tip, plunge, scoop, lift

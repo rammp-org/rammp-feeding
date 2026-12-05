@@ -596,6 +596,13 @@ class Plunge(unittest.TestCase):
 
 
 class World(unittest.TestCase):
+    def test_planner_boxes_skip_nonpositive_dimensions(self):
+        boxes = [dict(name=name, dims=dims) for name, dims in (
+            ("table", [0.5, 0.4, 0.05]), ("cut_table", [0, 0.4, 0.05]),
+            ("bowl_floor", [0.2, 0.2, 0]), ("inverted", [0.1, -0.1, 0.1]),
+        )]
+        self.assertEqual(scene.planner_boxes(boxes), [dict(boxes[0], name="feeding_table")])
+
     def test_world(self):
         sc = Scene()
         site(sc)
