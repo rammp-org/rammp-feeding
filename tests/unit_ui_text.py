@@ -62,10 +62,12 @@ class Failure(unittest.TestCase):
         self.assertIn("The fork is back in its holder. Try again.", text)
 
     def test_an_unknown_code_falls_back_on_the_shared_rules(self):
-        text = ui_text.failure("move_failed", "the arm is e-stopped" if REAL else "something odd")
-        self.assertTrue(text.endswith("Check where the arm is before the next try."), text)
-        if REAL:
-            self.assertIn("emergency stop", text)
+        text = ui_text.failure("move_failed", "something odd happened")
+        self.assertTrue(text.endswith("Check where the arm is before the next try."), text)   # (no rule: ours)
+        if REAL:                                                       # a rule's own next step, where it has one
+            text = ui_text.failure("move_failed", "the arm is e-stopped")
+            self.assertEqual(text, "The emergency stop is pressed, so the arm can't move. Release the emergency stop, "
+                                   "then try again.")
 
     def test_stopped_note(self):
         self.assertIsNone(ui_text.stopped_note(False, False))
