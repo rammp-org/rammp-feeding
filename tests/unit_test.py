@@ -596,12 +596,11 @@ class Plunge(unittest.TestCase):
 
 
 class World(unittest.TestCase):
-    def test_planner_boxes_skip_nonpositive_dimensions(self):
-        boxes = [dict(name=name, dims=dims) for name, dims in (
-            ("table", [0.5, 0.4, 0.05]), ("cut_table", [0, 0.4, 0.05]),
-            ("bowl_floor", [0.2, 0.2, 0]), ("inverted", [0.1, -0.1, 0.1]),
-        )]
-        self.assertEqual(scene.planner_boxes(boxes), [dict(boxes[0], name="feeding_table")])
+    def test_planner_boxes_keep_a_bad_box_for_the_planner_to_refuse(self):
+        """A box with a dim <= 0 (a rim read below the table: walls of negative height) is sent, not dropped: the
+        planner refuses it and the move stops, rather than planning without the bowl."""
+        boxes = [dict(name="pedestal", dims=[0.14, 0.14, 0.04]), dict(name="bowl_wall_0", dims=[0.01, 0.01, -0.02])]
+        self.assertEqual(scene.planner_boxes(boxes), [dict(boxes[1], name="feeding_bowl_wall_0")])
 
     def test_world(self):
         sc = Scene()

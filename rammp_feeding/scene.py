@@ -394,9 +394,8 @@ def push_world(robot) -> None:
 def planner_boxes(obstacles: list[dict], prefix: str = "feeding_") -> list[dict]:
     """Our boxes as the planner gets them, beside the robot's own world: without the pedestal (the arm's mount is the
     robot world's, where it has one) and each name prefixed, as the planner refuses a name its world already has (Dojo's
-    pedestal and table). Skip boxes with no positive volume. The table covers a zero-thickness bowl floor."""
-    return [dict(o, name=prefix + o["name"]) for o in obstacles
-            if o["name"] != "pedestal" and not any(d <= 0 for d in o["dims"])]
+    pedestal and table). Every other box goes as it is: one with a dim <= 0 (a bad reading) is refused, as before."""
+    return [dict(o, name=prefix + o["name"]) for o in obstacles if o["name"] != "pedestal"]
 
 
 def write_world(robot, w: dict) -> None:
