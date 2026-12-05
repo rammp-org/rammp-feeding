@@ -13,8 +13,8 @@
     # `arm_state_publisher` and `planner` must be selected alongside, with `wrist_camera`, `scene_camera` and `sam3`.
     # Stopping it cancels the action in flight: the move stops and the arm settles. It commands the gripper only to pick
     # the fork up and put it back (/setpoint/gripper, with the action's token), and locks `arm` and `gripper`.
-    # It uses the shared planner as configured for everyone: its own world goes in only while an action plans, and the
-    # planner's comes back as the action ends.
+    # It adds the feeding area's boxes alongside the planner's robot world while an action plans. The action's
+    # /reset restores the planner's boot scene.
     - id: rammp_feeding_docker
       tier: experimental
       kind: docker
@@ -25,8 +25,8 @@
         ipc: host
         user: "1000:1000"
         # State across runs (patterns/storing-state-across-runs): local.yaml, the captured poses, the wrist camera's
-        # measured mount, the scene camera's measured pose and latest reading, the world it hands the planner. The run
-        # record beside it (only with `record` on).
+        # measured mount, and the scene camera's measured pose and latest reading. The run record goes beside them
+        # (only with `record` on).
         volumes:
           - /srv/rammp_feeding/config:/config     # the host's folders, owned by uid 1000 (docs/porting.md)
           - /srv/rammp_feeding/runs:/runs
