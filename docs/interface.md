@@ -161,6 +161,18 @@ While the question waits, the node sends the orchestrator a progress item every 
 under its 120 s silence limit. With no UI to ask (standalone), the meal ends at the first question: the fork picked
 up, the bowl found, the fork put back.
 
+**The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
+from 0.8.3). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
+checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge
+to `utensil.punch_floor_margin_m` over the bowl's floor and the lift back, with `acquisition.precheck`'s joint-margin
+rule. Out of reach, it searches the smallest move of the bowl in the base frame that brings it in (rings of
+`reach.step_m` to `reach.max_m`), adds `reach.margin_m`, and runs box opening's line-up on the action's panel:
+"Move closer, about 5 cm" (its guide's words and rounding), a new look every `reach.look_s`, "Hold still, checking",
+then "Ready. Start eating?" with Start; the meal goes on only at Start. Progress phase `line_up` at every look. With no
+UI, or after `reach.line_up_s` (300 s), the action fails `not_lined_up` with the last instruction. A check that cannot
+run is logged and the meal goes on as before. `reach.use: false` turns it off. `rammp reach [X Y]` prints the same
+answer for the bowl as last read (never moves); `rammp detect` refuses at the first look with it.
+
 **`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper.
 
 **World state.** As the fingers take the fork (the fork's state, `utensil_state.json`, read at each step) the engine
@@ -178,7 +190,8 @@ in the log (`[<action>] failed at <step>: <code>: <raw>`) and the run record (`a
 
 Error codes: `bowl_not_found`, `perception_failed`, `no_pickable_piece`, `pickup_failed`, `delivery_failed`,
 `no_bite`, `presentation_refused`, `move_failed`, `robot_unavailable`, `not_set_up`, `fork_not_found`,
-`fork_pickup_failed`, `fork_putdown_failed`. A cancel stops the move in flight and waits for the arm to settle.
+`fork_pickup_failed`, `fork_putdown_failed`, `not_lined_up` (from 0.8.3, recoverable: box opening's code for a
+line-up that ended without the user in place). A cancel stops the move in flight and waits for the arm to settle.
 
 The fork's pick and put-back (both actions; `rammp pick-fork` and `rammp put-fork` by hand). The pick: the
 fingers go closed into the opening on the fork's block, open there, lift it, and take it out through the holder's open

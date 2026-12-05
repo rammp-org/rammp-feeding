@@ -35,7 +35,7 @@ from rammp_feeding import ui_text  # noqa: E402
 
 CODES = ("not_set_up", "robot_unavailable", "bowl_not_found", "perception_failed", "no_pickable_piece",
          "pickup_failed", "delivery_failed", "no_bite", "presentation_refused", "move_failed", "fork_not_found",
-         "fork_pickup_failed", "fork_putdown_failed")
+         "fork_pickup_failed", "fork_putdown_failed", "not_lined_up")
 
 
 class Failure(unittest.TestCase):
@@ -68,6 +68,18 @@ class Failure(unittest.TestCase):
             text = ui_text.failure("move_failed", "the arm is e-stopped")
             self.assertEqual(text, "The emergency stop is pressed, so the arm can't move. Release the emergency stop, "
                                    "then try again.")
+
+    def test_not_lined_up_says_which_way_to_move_the_chair(self):
+        """The line-up out of time (rammp_feeding/reach.py, engine._line_up): what the user was last told, then the
+        put-back (the fork is held through a meal's line-up)."""
+        raw = ("not in reach within 300 s (last told: Move closer, about 5 cm) -- %sMove closer, about 5 cm"
+               % ui_text.TOLD)
+        text = ui_text.failure("not_lined_up", raw, fork_held=True)
+        self.assertEqual(text, "The bowl is out of the arm's reach from where the chair is. Move closer, about 5 cm. "
+                               "The fork is still in the gripper. When the arm is clear, tap Put the fork back.")
+        self.assertNotIn("300 s", text)
+        text = ui_text.failure("not_lined_up", raw)
+        self.assertTrue(text.endswith("Move closer, about 5 cm. Then start the meal again."), text)
 
     def test_stopped_note(self):
         self.assertIsNone(ui_text.stopped_note(False, False))

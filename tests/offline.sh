@@ -9,7 +9,8 @@
 # clear of the holder before planning on (utensil.pick.home_rise_m); the plunge, scoop and lift checked before the
 # plunge, the arm's wrist and gripper off the holder (acquisition.precheck: tests/unit_precheck.py), the holder's own
 # outline (utensil.pick.holder_outline_m); the session kit (rammp kit: tests/unit_kit.py); the action server's replies
-# re-sent until the client's reader is matched (node.reply_retry: tests/unit_reply_retry.py).
+# re-sent until the client's reader is matched (node.reply_retry: tests/unit_reply_retry.py); the chair lined up with
+# the bowl before the meal's first plunge (rammp_feeding/reach.py: tests/unit_reach.py).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -20,6 +21,7 @@ echo "== the force switches (rammp_feeding/force.py)"; $PY -W ignore tests/unit_
 echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -W ignore tests/unit_motion.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_motion.py; fail=1; }
 echo "== the session kit (presets, evaluators, calculators, the dev overlay, certify)"; $PY -W ignore tests/unit_kit.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_kit.py; fail=1; }
 echo "== the check before the plunge (acquisition.precheck)"; $PY -W ignore tests/unit_precheck.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_precheck.py; fail=1; }
+echo "== the chair lined up with the bowl (rammp_feeding/reach.py, RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_reach.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_reach.py; fail=1; }
 echo "== Snorlax's scoop against its holder (RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py; fail=1; }
 echo "== the engine's action results logged as they go back, its fingers' reader in the pre-check"; $PY -W ignore tests/unit_engine.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_engine.py; fail=1; }
 echo "== the panels' plain words (rammp_feeding/ui_text.py)"; $PY -W ignore tests/unit_ui_text.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_ui_text.py; fail=1; }

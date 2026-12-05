@@ -40,7 +40,12 @@ WORDS = {
                        "Check the fork is in its holder in view of the camera, then try again."),
     "fork_pickup_failed": ("The fork couldn't be picked up.", None, CHECK_ARM),
     "fork_putdown_failed": ("The fork couldn't be put back in its holder.", None, CHECK_ARM),
+    # the line-up ran out, or had no UI to guide anyone (rammp_feeding/reach.py): what the user was last told is said
+    # too (failure: after TOLD in the raw message)
+    "not_lined_up": ("The bowl is out of the arm's reach from where the chair is.", None,
+                     "Then start the meal again."),
 }
+TOLD = "the user was told: "              # (engine._line_up's raw message: what the line-up said last, after this)
 
 # A raw message that says more than its code: (pattern, what happened, what to do). The first match wins.
 SAYS = (
@@ -82,6 +87,8 @@ def failure(error_code, message, fork_held=False, food_on_fork=False):
     if reason is None:
         reason, rule_todo = W.explain(text)
         todo = todo or rule_todo or CHECK_ARM
+    if error_code == "not_lined_up" and TOLD in text:  # which way to move the chair, as the line-up said it
+        state = text.split(TOLD, 1)[1].strip()
     if fork_held:
         # the meal is over and a new one is not offered while the fork is held: the one next step is the put-back
         if food_on_fork and state != FOOD_ON_FORK:
