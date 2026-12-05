@@ -70,7 +70,7 @@ def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
 class Feeding(CapabilityEngine):
     display_name = "Eating"
     perception_classes = ["food container", "food", FORK_PERCEPTION_CLASS]
-    required_resources = ["arm"]                             # (the gripper: the fork actions, through self.arm)
+    required_resources = ["arm", "gripper"]                  # the gripper: the fork's pick and put-back, self.arm
     actions = [
         Action("start_meal", "Start the meal"),
         Action("finish_feeding", "Put the fork back"),
@@ -92,30 +92,36 @@ class Feeding(CapabilityEngine):
         self._reset = self.create_publisher(Empty, str(config.cfg.ros.planner_reset), 1)
         self._meal = False                                   # this meal's bowl found (start_meal, or its first feed)
         self._holding = False                                # a piece on the fork, not yet taken
+        self._fork_id = None                                 # the fork's world-state object while we say it is held
+        self._held_seen = None                               # the held object's class, as availability() last saw it
         if not self.mock:
             self._publish_scene_pose()
 
     # ------------------------------------------------------------------ the engine contract
     def availability(self, instance_id, world_state):
-        """Fast, no side effects. Both actions need a stand to pick the fork from (utensil.pick.use) -- unconditional,
-        not part of the world-state gating below. With world_state_checking_bypass (default True): that's all;
-        otherwise start_meal also needs the gripper empty and finish_feeding needs it holding this engine's own fork
-        (gripper.holding naming an object whose perception_class is "fork" -- the object this engine itself creates
-        on pick-up, issue #8)."""
+        """Fast, no side effects. Both actions need a stand to pick the fork from (utensil.pick.use), and start_meal
+        needs the gripper empty (gripper.holding unset) -- both unconditional, not part of the world-state gating
+        below: a meal started with something in the fingers (the fork after a Stop, another engine's object) would
+        take it to the fork's stand, as box opening's open_box is never offered with the gripper holding. With
+        world_state_checking_bypass (default True): that's all; otherwise finish_feeding also needs the gripper
+        holding this engine's own fork (gripper.holding naming an object whose perception_class is "fork" -- the
+        object this engine itself creates on pick-up, issue #8)."""
         from rammp_feeding import fork
         stand = fork.used()
         stand_why = "" if stand else "no stand to pick the fork from (utensil.pick.use false)"
-        if world_state.get("world_state_checking_bypass", True):
-            return [ActionAvailability(action_id=a.action_id, available=stand, reason=stand_why)
-                    for a in self.actions]
         holding = (world_state.get("gripper") or {}).get("holding")
         held_class = ((world_state.get("objects") or {}).get(holding) or {}).get("perception_class")
+        self._held_seen = held_class if holding else None    # (finish_feeding: a fork said held by an earlier process)
+        start_why = stand_why or ("the gripper holds %s: empty it before a meal" % holding
+                                  if holding else "")
+        if world_state.get("world_state_checking_bypass", True):
+            return [ActionAvailability(action_id="start_meal", available=not start_why, reason=start_why),
+                    ActionAvailability(action_id="finish_feeding", available=stand, reason=stand_why)]
         holding_fork = held_class == FORK_PERCEPTION_CLASS
-        start_why = stand_why or ("" if not holding else "the gripper already holds something")
         finish_why = stand_why or ("" if holding_fork else
                                    "the gripper holds nothing" if not holding else
                                    "the gripper holds something else, not the fork")
-        return [ActionAvailability(action_id="start_meal", available=stand and not holding, reason=start_why),
+        return [ActionAvailability(action_id="start_meal", available=not start_why, reason=start_why),
                 ActionAvailability(action_id="finish_feeding", available=stand and holding_fork, reason=finish_why)]
 
     def hibernate(self):
@@ -163,6 +169,7 @@ class Feeding(CapabilityEngine):
         def step(name, pct, message):
             stage[0] = name
             ctx.checkpoint()                                 # pause and cancel between steps
+            self._sync_fork(ctx)                             # gripper.holding as the fork's state says, as it changes
             ctx.progress(name, pct, message, pausable=False)
             ui.moving(message, pct, name)
             log.info("  [%s] %s", action_id, message)
@@ -184,12 +191,14 @@ class Feeding(CapabilityEngine):
         except Cancelled:
             raise
         except EngineError as error:
+            self._sync_fork_after(ctx)
             if not ui.user_stopped:
                 ui.error(f"Couldn't {label.lower()}: {error}.")
             raise
         except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
             code, recoverable = error_code(stage[0], e, RobotError)
             error = EngineError(code, str(e), recoverable=recoverable)
+            self._sync_fork_after(ctx)
             if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
                 ui.error(f"Couldn't {label.lower()}: {error}.")
             raise error
@@ -239,13 +248,14 @@ class Feeding(CapabilityEngine):
         picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
         if not picked.get("holding"):
             return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
-        fork_id = self._write_fork_holding(ctx)
+        self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
+                                                     # its way home, the steps after the grip: a no-op then)
+        fork_id = self._fork_id
         st = self._find_bowl(robot, arm, step, (0.2, 0.4))
         self._feed_loop(robot, arm, ctx, step, ui)
         step("put_down_fork", 0.9, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
-        if put.get("put_down"):
-            ctx.write_world_state(gripper={"holding": None})
+        self._sync_fork(ctx)                         # (cleared already at the put-back's way home: a no-op then)
         return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **put}
 
     def _feed_loop(self, robot, arm, ctx, step, ui) -> None:
@@ -273,12 +283,47 @@ class Feeding(CapabilityEngine):
 
     def _finish_feeding(self, robot, arm, ctx, step) -> dict:
         """Recovery/escape-hatch action: the fork put back on its own (e.g. after start_meal ended early, Stopped
-        with the fork still in the gripper). gripper.holding cleared on success."""
+        with the fork still in the gripper). gripper.holding cleared on success. With the fork's state saying it is on
+        its stand already (a run stopped after the fingers let it go, or the world state left from an earlier
+        process): nothing moves, and a fork still said held is cleared, so start_meal is offered again."""
+        from rammp_feeding import fork
+        if not fork.holding():
+            if self._fork_id is not None or self._held_seen == FORK_PERCEPTION_CLASS:
+                self._fork_id = None
+                ctx.write_world_state(gripper={"holding": None})
+                log.info("  world state: the gripper holds nothing (the fork was on its stand already)")
+            return {"put_down": True, "already_on_stand": True}
         step("put_down_fork", 0.5, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
-        if put.get("put_down"):
-            ctx.write_world_state(gripper={"holding": None})
+        self._sync_fork(ctx)
         return put
+
+    def _sync_fork(self, ctx) -> None:
+        """The world state's gripper.holding as the fork's own state says (fork.holding(): utensil_state.json, saved
+        as the fingers take the fork and as they let it go), written once each time it changes, between steps -- not
+        only at an action's end, so a run stopped or failed between the grip and the release leaves it said (box
+        opening's _sync_held). Held: a fresh fork object (_write_fork_holding); let go: holding cleared. One write
+        each way; one the orchestrator refuses is logged by the engine library and not retried."""
+        from rammp_feeding import fork
+        held = fork.holding()
+        if held == (self._fork_id is not None):
+            return
+        if held:
+            self._fork_id = self._write_fork_holding(ctx)
+            log.info("  world state: the gripper holds the fork (%s)", self._fork_id)
+        else:
+            self._fork_id = None
+            ctx.write_world_state(gripper={"holding": None})
+            log.info("  world state: the gripper holds nothing")
+
+    def _sync_fork_after(self, ctx) -> None:
+        """_sync_fork as a failed action ends (not after a cancel: the engine library takes no write then); never in
+        the way of the failure itself."""
+        try:
+            if not ctx.cancelled():
+                self._sync_fork(ctx)
+        except Exception as e:  # noqa: BLE001
+            log.warning("  world state not updated as the action failed: %s", e)
 
     def _write_fork_holding(self, ctx) -> str:
         """A fresh fork object (issue #8: this engine creates it itself, unlike Perception-reported objects
