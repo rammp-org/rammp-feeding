@@ -248,7 +248,7 @@ force:                          # the arm driver's own estimate of the force on 
                                 # the observer at rest: 0.1-0.2 N on a bench)
   zero_wait_s: 3.0              # a zero whose readings spread too much waits up to this long for a window of
                                 # zero_samples' length within zero_spread_n (force.settled's rule), then refuses as
-                                # before (0: refused at once, as before 0.8.5). The back-off from the mouth waits on
+                                # before (0: refused at once, as before 0.8.6). The back-off from the mouth waits on
                                 # past it: delivery.back_off_settle_s
   trip_samples: 2               # a guard trips on this many readings in a row over its limit (40 ms at 50 Hz; the
                                 # observer itself lags 25 ms)
