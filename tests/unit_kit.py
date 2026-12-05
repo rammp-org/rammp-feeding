@@ -129,14 +129,16 @@ class Presets(unittest.TestCase):
         self.assertTrue(kit.in_force(kit.load_preset("all-new-off")))
 
     def test_all_new_off_turns_the_stabs_break_off(self):
-        """stab, then all-new-off: the break off (its opt-in switch); the stab's scoop values stay (the site sets turn_deg
-        and rot_exp: kit revert undoes them)."""
+        """stab, then all-new-off: the break, the straight start, plan_level and arm_links off (opt-in switches); the
+        stab's other scoop values stay (the site sets turn_deg and rot_exp: kit revert undoes them)."""
         quiet(kit.apply_change, kit.resolve(["stab"], [], []), "stab")
         self.assertTrue(C.cfg.acquisition["break"]["use"])
         quiet(kit.apply_change, kit.resolve(["all-new-off"], [], []), "all-new-off")
         self.assertFalse(C.cfg.acquisition["break"]["use"])
         self.assertFalse(C.cfg.acquisition.precheck.arm_links)
-        self.assertEqual(C.cfg.acquisition.scoop.rot_exp, 6.0)
+        self.assertIsNone(C.cfg.acquisition.scoop.turn_after_tip_clears_m)
+        self.assertFalse(C.cfg.acquisition.scoop.plan_level)
+        self.assertEqual(C.cfg.acquisition.scoop.turn_deg, -90.0)
 
     BASE = ("site-t18", "force-stand", "record-on", "quick-way-in", "pick-speed")    # (the robot's kit layer, 12-04)
 

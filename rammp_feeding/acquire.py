@@ -185,35 +185,62 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     if out is not None:
         record.save_image(out, "plunge_end.jpg", arm.robot.cameras["camera"].frame(after=time.time())[1])
     if scoop is not None:
-        if brk is not None:
-            run_break(arm, brk)
-        run_scoop(arm, scoop)
-        rise(arm, "lift")                                 # clear of the planner's world: the swing starts from here
+        run_after(arm, brk, scoop)
     return food
+
+
+def run_after(arm: Arm, brk: dict | None, scoop: dict) -> None:
+    """(The break,) the scoop (or, planned, its straight part and the planned turn to level), the lift."""
+    if brk is not None:
+        run_break(arm, brk)
+    run_scoop(arm, scoop)
+    if "goal" in scoop:                                   # (scoop.plan_level: the planner's turn to level)
+        arm.travel(scoop["goal"], "level above the bowl", pose=True, carrying=True)
+    rise(arm, "lift")                                     # clear of the planner's world: the swing starts from here
 
 
 def after_plunge(arm: Arm, q, T, R, food: Food) -> tuple[dict | None, dict]:
     """(the break or None, the scoop) planned from where the plunge ends: the scoop from where the break leaves the
-    utensil (where the plunge ended, with its back)."""
-    if not break_on():
-        return None, plan_scoop(arm, q, T, R, food)
-    brk = plan_break(arm, q, T, R, food)
-    return brk, plan_scoop(arm, *brk["end"], food)
+    utensil (where the plunge ended, with its back). acquisition.scoop.plan_level: a scoop (or its lift) the
+    continuation cannot run, or that takes a limited joint inside precheck.joint_margin_deg, planned instead (event
+    scoop_route)."""
+    brk = plan_break(arm, q, T, R, food) if break_on() else None
+    start = brk["end"] if brk is not None else (q, T, R)
+    if not bool(A.scoop.get("plan_level", False)):
+        return brk, plan_scoop(arm, *start, food)
+    try:
+        scoop = plan_scoop(arm, *start, food)
+        want = min(float(A.precheck.joint_margin_deg), arm.margin(start[0])) if precheck_on() else 0.0
+        least = min(arm.margin(q_) for _, p in after_parts(arm, None, scoop) for q_ in p)
+        if least < want - 1e-6:
+            raise MoveError("a joint %.1f deg from its limit (at least %.1f wanted)" % (least, want))
+        record.event("scoop_route", route="continuation")
+        return brk, scoop
+    except MoveError as e:
+        log.info("    scoop: the continuation will not do (%s): the turn to level planned", e)
+        record.event("scoop_route", route="planned", why=str(e))
+        return brk, plan_scoop(arm, *start, food, planned=True)
 
 
 def after_parts(arm: Arm, brk: dict | None, scoop: dict) -> list:
-    """The pre-check's parts after the plunge: (the break,) the scoop, the lift."""
-    return ([("break", brk["path"])] if brk is not None else []) + [("scoop", scoop["path"]),
-                                                                    ("lift", lift_path(arm, scoop["path"][-1]))]
+    """The pre-check's parts after the plunge: (the break,) the scoop (planned: its straight part, the turn to level as
+    the planner has it now), the lift."""
+    level = [("level", scoop["level"])] if "level" in scoop else []
+    end = (level or [("scoop", scoop["path"])])[-1][1][-1]
+    return ([("break", brk["path"])] if brk is not None else []) + [("scoop", scoop["path"])] + level + [
+        ("lift", lift_path(arm, end))]
 
 
 # ------------------------------------------------------------------ the scoop
-def plan_scoop(arm: Arm, q0, T0, R0, food: Food) -> dict:
+def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False) -> dict:
     """From a given state (here, or where the plunge will end): the food point -- the piece's centre on the tines --
     rises while the utensil turns turn_deg about it (the turn = turn_deg * s**rot_exp), to lift_m over the
     free-space tip floor above the bowl's centre (scene.tip_floor: the bowl's top + min_tip_above_bowl_m + the scene
     camera's error_m), moving across to that centre once past steep (backoff_from) -- or, end_over plunge, staying over
-    where the tines went in; the arm's shape follows on from where it starts."""
+    where the tines went in; the arm's shape follows on from where it starts. turn_after_tip_clears_m: straight up,
+    the utensil as it starts, until the tines' tips are that far over the bowl's top; the turn from there. planned:
+    only that straight part, and the turn to the same end pose left to the planner (another arm shape, if it needs one):
+    goal (joints at that pose) and level (the planner's path as it plans it now, for the pre-check)."""
     S = A.scoop
     tip = arm.tip_tool
     o_piv = tip - np.array([0, 0, max(0.0, food.height / 2.0 - food.floor_m)])
@@ -234,17 +261,78 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food) -> dict:
 
     td = S.get("turn_deg", None)
     turn_deg = float(90.0 * (scene.user_y_sign() or 1.0) if td is None else td)
+    s0 = turn_from(S, float((T0 + R0 @ tip)[2]), ws, rise, int(S.waypoints))
 
     def at(s):
-        R = rot("x", turn_deg * s ** float(S.rot_exp)) @ R0
+        x = s if s0 is None else max(0.0, (s - s0) / (1.0 - s0))
+        R = rot("x", turn_deg * x ** float(S.rot_exp)) @ R0
         return piv_at(s) - R @ o_piv, R
+    if planned:
+        return plan_level(arm, q0, at, piv_at, o_piv, s0, piv0)
     path, why = arm.homotopy(q0, at, int(S.waypoints))
     if path is None:
         raise MoveError("no continuous scoop path from here (%s) -- nothing moved" % why)
     log.info("    scoop: the food rises %.0f mm, %.0f mm across to over the bowl's centre, turning %.0f deg; joint margin "
              ">= %.1f deg",
              1000 * rise, 1000 * np.linalg.norm(back), turn_deg, min(arm.margin(q) for q in path))
+    if s0 is not None:
+        log.info("    scoop: straight up until the tips are %.0f mm over the bowl's top (%.0f%% of the rise), turning from "
+                 "there", 1000 * float(S.turn_after_tip_clears_m), 100 * s0)
     return dict(path=path, o_piv=o_piv, plan=np.array([piv_at(k / 400) for k in range(401)]), piv0=piv0)
+
+
+def turn_from(S, tip_z: float, ws: dict, rise: float, n: int) -> float | None:
+    """acquisition.scoop.turn_after_tip_clears_m: the fraction of the scoop's rise at which the tines' tips (from
+    tip_z, the utensil as it starts) are that far over the bowl's top, on to the next of the n waypoints (the arm runs
+    straight between them: the turn starts after that one, never before the tips clear) -- straight up until there;
+    MoveError when the rise ends before it (lift_m short). None (the key null): as before."""
+    clear = S.get("turn_after_tip_clears_m", None)
+    if clear is None:
+        return None
+    need = ws["bowl_top_z"] + float(clear) - tip_z
+    s0 = math.ceil(max(0.0, need / rise if rise > 0 else math.inf) * n - 1e-9) / n
+    if s0 >= 1.0:
+        raise MoveError("the scoop rises %.0f mm, the tips clear the bowl's top + %.0f mm only after %.0f mm: raise "
+                        "acquisition.scoop.lift_m -- nothing moved" % (1000 * rise, 1000 * float(clear), 1000 * need))
+    return s0
+
+
+def plan_level(arm: Arm, q0, at, piv_at, o_piv, s0, piv0) -> dict:
+    """scoop.plan_level's route: the straight part of the scoop (to s0, the utensil as it starts) as the scoop runs it,
+    then the planner to the scoop's end pose -- free space over the bowl, the arm's shape its to pick. goal: joints at
+    that pose (the planner plans to the pose); level: its path from the straight part's top, as it plans it now."""
+    if s0 is None:
+        raise MoveError("acquisition.scoop.plan_level needs turn_after_tip_clears_m (where the planned turn may start) "
+                        "-- nothing moved")
+    n = max(2, int(math.ceil(s0 * int(A.scoop.waypoints))))
+    up, why = arm.homotopy(q0, lambda s: at(s * s0), n)
+    if up is None:
+        raise MoveError("no continuous straight rise out of the bowl (%s) -- nothing moved" % why)
+    T1, R1 = at(1.0)
+    rng, sols = np.random.default_rng(0), []
+    for seed in [up[-1]] + [np.asarray(up[-1]) + rng.normal(0.0, 45.0, 7) for _ in range(60)]:
+        q = arm.ik(T1, R1, list(seed))
+        if q is not None:
+            sols.append(q)
+    if not sols:
+        raise MoveError("no arm shape reaches the scoop's end pose -- nothing moved")
+    goal = max(sols, key=arm.margin)
+    from rammp_feeding.scene import push_world
+    push_world(arm.robot)
+    try:
+        pos, _ = arm._plan(up[-1], goal, "level above the bowl", False, True)
+    except RuntimeError as e:
+        raise MoveError("the planner: no turn to level from the straight rise's top (%s) -- nothing moved" % e)
+    level = [[float(v) for v in p] for p in pos]
+    floor, spheres, boxes = arm._checks(True)            # (as travel checks it when it runs: free space, no exemption)
+    try:
+        arm.check_path(level, floor, None, spheres, boxes, None)
+    except MoveError as e:
+        raise MoveError("the planner's turn to level: %s -- nothing moved" % e)
+    log.info("    scoop: straight up %.0f%% of the rise, then planned to level (%d waypoints; the goal's joints >= %.1f "
+             "deg from their limits)", 100 * s0, len(level), arm.margin(goal))
+    return dict(path=up, o_piv=o_piv, plan=np.array([piv_at(k * s0 / 400) for k in range(401)]), piv0=piv0, goal=goal,
+                level=level)
 
 
 # ------------------------------------------------------------------ the break (acquisition.break)
@@ -517,10 +605,7 @@ def acquire(robot, arm: Arm, target: dict, out: Path | None, stop_after: str = "
         T, R = arm.tool(q)
         brk, plan = after_plunge(arm, q, T, R, Food(kept["height"], kept["floor_m"]))
         precheck(arm, after_parts(arm, brk, plan), "the break" if brk is not None else "the scoop")
-        if brk is not None:
-            run_break(arm, brk)
-        run_scoop(arm, plan)
-        rise(arm, "lift")
+        run_after(arm, brk, plan)
         return 0
     from rammp_feeding import fork
     fork.check_held(fingers, "before the plunge", then="stopped, nothing moved toward the food")

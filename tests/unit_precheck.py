@@ -396,14 +396,17 @@ class Break(unittest.TestCase):
         self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "break", "scoop", "lift"])
 
     def test_off_the_same_moves_as_without_the_key(self):
-        """use: false sends exactly what the module sent before the break existed (the key removed from the config)."""
-        sent, saved = [], cfg["acquisition"].pop("break")
+        """use: false (and scoop.turn_after_tip_clears_m null, plan_level false) sends exactly what the module sent before
+        they existed (the keys removed from the config)."""
+        S = cfg["acquisition"]["scoop"]
+        sent, saved = [], (cfg["acquisition"].pop("break"), S.pop("turn_after_tip_clears_m"), S.pop("plan_level"))
         try:
             robot, arm, u = at_over()
             acq.plunge(arm, u, None)
             sent.append([np.asarray(g["positions"]) for g in robot.goals])
         finally:
-            cfg["acquisition"]["break"] = saved
+            cfg["acquisition"]["break"] = saved[0]
+            S.update(turn_after_tip_clears_m=saved[1], plan_level=saved[2])
         robot, arm, u = at_over()
         acq.plunge(arm, u, None)
         sent.append([np.asarray(g["positions"]) for g in robot.goals])
@@ -412,6 +415,7 @@ class Break(unittest.TestCase):
         for a, b in zip(*sent):
             np.testing.assert_array_equal(a, b)
         self.assertEqual(self.events("break"), [])
+        self.assertEqual(self.events("scoop_route"), [])
         self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "scoop", "lift"])
 
     def test_a_break_past_a_joint_margin_is_refused_before_the_plunge(self):
@@ -449,6 +453,92 @@ class Break(unittest.TestCase):
             acq.run_break(arm, b)
         self.assertEqual(self.events("break")[-1]["outcome"], "stopped")
 
+
+
+class LevelAfterTheRim(unittest.TestCase):
+    """acquisition.scoop.turn_after_tip_clears_m (straight up until the tips clear the bowl, the turn from there) and
+    plan_level (the turn planned where the arm cannot follow it)."""
+
+    def setUp(self):
+        record.event = mock.MagicMock(wraps=record.event)
+        self.addCleanup(setattr, record, "event", record.event._mock_wraps)
+
+    def events(self, kind):
+        return [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == kind]
+
+    def test_defaults(self):
+        self.assertIsNone(cfg.acquisition.scoop.turn_after_tip_clears_m)
+        self.assertFalse(cfg.acquisition.scoop.plan_level)
+
+    def test_upright_until_the_tips_clear_then_level_at_the_end(self):
+        robot, arm, u = at_over()
+        q0, T0, R0, food = plunge_end(arm, u)
+        top = scene.workspace()["bowl_top_z"]
+        turn = float(cfg.acquisition.scoop.turn_deg)
+        for clear in (0.01, 0.03):
+            with setting({"acquisition.scoop.turn_after_tip_clears_m": clear, "acquisition.scoop.waypoints": 80,
+                          "acquisition.scoop.rot_exp": 1.0}):
+                sc = acq.plan_scoop(arm, q0, T0, R0, food)
+            from rammp_feeding.geometry import densify
+            cleared = False
+            for q in densify(sc["path"], 0.25):                       # (as the arm runs it)
+                T, R = arm.tool(q)
+                if (T + R @ arm.tip_tool)[2] <= top + clear:
+                    self.assertLess(abs(acq.turned_deg(R, R0)), 0.05)
+                else:
+                    cleared = True
+            self.assertTrue(cleared)
+            self.assertAlmostEqual(acq.turned_deg(arm.tool(sc["path"][-1])[1], R0), turn, delta=0.5)
+        with setting({"acquisition.scoop.turn_after_tip_clears_m": 0.5}):
+            with self.assertRaisesRegex(MoveError, r"the tips clear the bowl's top \+ 500 mm only after .*raise "
+                                                   r"acquisition.scoop.lift_m"):
+                acq.plan_scoop(arm, q0, T0, R0, food)
+
+    def test_a_turn_the_arm_cannot_follow_is_planned_with_plan_level(self):
+        """The continuation failing (joint 6, as from Snorlax's saved overlook): without plan_level refused before the
+        plunge; with it the straight part runs, the planner (a stand-in here: cuRobo's own path is untested until the
+        robot) takes it to the same level pose, checked before the plunge, then the lift."""
+        LV = {"acquisition.scoop.turn_after_tip_clears_m": 0.08, "acquisition.scoop.waypoints": 80,
+              "acquisition.scoop.rot_exp": 1.0}
+        real, turns = Arm.homotopy, []
+
+        def stuck(self_, q0, at, n, *a, **k):
+            if n == int(cfg.acquisition.scoop.waypoints):            # (the full scoop only)
+                turns.append(at)
+                return None, "IK fails at 96% (joint 6 at -119.1 deg there, 0.6 from its limit)"
+            return real(self_, q0, at, n, *a, **k)
+
+        def planner(start_deg, T, R, timeout_s, hold=1):
+            """A stand-in for cuRobo: the scoop's own turn from the straight part's top, in joint space."""
+            at, s0 = turns[-1], None
+            Tq = arm.tool(start_deg)[0]
+            s0 = min((k / 400 for k in range(401)), key=lambda s: np.linalg.norm(at(s)[0] - Tq))
+            path, why = real(arm, list(start_deg), lambda s: at(s0 + (1 - s0) * s), 40)
+            self.assertIsNotNone(path, why)
+            return np.array(path), np.linspace(0, 3, len(path))
+        for plan_level in (False, True):
+            robot, arm, u = at_over()
+            robot.plan_pose = planner
+            q0, T0, R0, food = plunge_end(arm, u)
+            with mock.patch.object(Arm, "homotopy", stuck), setting(dict(LV, **{"acquisition.scoop.plan_level":
+                                                                                plan_level})):
+                if not plan_level:
+                    with self.assertRaisesRegex(MoveError, r"no continuous scoop path .*joint 6"):
+                        acq.plunge(arm, u, None)
+                    self.assertEqual(robot.moves, [])
+                    continue
+                goal = acq.plan_scoop(arm, q0, T0, R0, food, planned=True)["goal"]
+                acq.plunge(arm, u, None)
+            ev = self.events("scoop_route")[-1]
+            self.assertEqual(ev["route"], "planned")
+            self.assertIn("joint 6", ev["why"])
+            self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "scoop", "level", "lift"])
+            self.assertGreaterEqual(len(robot.moves), 4)                # the plunge, straight up, the planned turn, the lift
+            Tg, Rg = arm.tool(goal)
+            T, R = arm.tool()
+            self.assertAlmostEqual(acq.turned_deg(R, Rg), 0.0, delta=0.5)     # level, as the scoop would have ended
+            np.testing.assert_allclose(T[:2], Tg[:2], atol=0.002)
+            self.assertGreater(T[2], Tg[2])                              # (then the lift)
 
 if __name__ == "__main__":
     unittest.main()
