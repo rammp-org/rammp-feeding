@@ -1,23 +1,31 @@
-title: "stab, not scoop: a 3 deg turn over where the tines went in, after a 3 deg break in place about the tips (acquisition.break)"
+title: "stab: a 3 deg break in place about the tips, then straight up with the fork upright until the tips clear the bowl, turned level over the bowl before the swing (needs the twin's overlook)"
 why: |
-  The demo stabs the piece. A 3 deg scoop alone does not pry it off the bowl's floor: its turn follows the rise
-  (turn_deg * s**rot_exp), so with rot_exp 0.3 the piece has risen about 11 mm by the time the fork has turned 1.5 deg
-  (Snorlax's saved overlook, offline). The break turns the fork 3 deg in place where the plunge ends, about the tines'
-  tips, the piece levered about its low point with nothing risen, holds it 0.2 s and turns back; the stab's lift then
-  runs as without it. The break turns the scoop's way (the scoop's sign rule: Snorlax's user is at -y, so -3).
-  Planned with the plunge and checked before it (acquisition.precheck); guarded as the scoop is. Untried on the robot:
-  whether 3 deg frees stuck food is what this run is for -- watch the piece as the fork tilts and the events break
-  (planned and reached angles, the tips' worst drift) and the scoop's food path. Undo the scoop's values with
-  `rammp kit revert` (all-new-off turns only the break off: the scoop's turn_deg and rot_exp are the site's).
+  The demo stabs the piece. The break (acquisition.break) turns the fork 3 deg in place where the plunge ends, about
+  the tines' tips: the piece is levered off the bowl's floor (its suction) with nothing risen, held 0.2 s, turned back.
+  It turns the scoop's way (the scoop's sign rule; Snorlax's user is at -y). The scoop then turns the fork to level
+  (the site's -90) late in its rise (rot_exp 6): offline on Snorlax's model the fork is 0.6 deg off upright when the
+  tips pass 10 mm over the bowl's top, 45 deg at 87 mm over it, and level 105 mm over it above the bowl's centre --
+  where the swing starts, so the fork crosses nothing level but the bowl. end_over bowl_centre: the level turn happens
+  over the bowl's centre (the fork's shaft 92-102 mm over the wall, against 50 mm turning over a piece 30 mm from the
+  centre) and a piece 30 mm toward -y with end_over plunge put the wrist into the holder at lift_m 0.07. lift_m 0.08:
+  the arm's wrist and gripper clear the holder with the fitted spheres (scoop-precheck's arm_links, padding and joint
+  margin, set here too: 0.06 is refused). NEEDS the proposed overlook [59.702, 2.689, 154.039, -48.173, -15.888,
+  -103.064, 26.769] (the saved one's tool pose, the other arm shape): from the saved overlook the -90 turn runs joint 6
+  into its limit at 97 % and the plunge is refused before it starts. Untried on the robot: whether 3 deg frees stuck
+  food -- watch the piece as the fork tilts, the events break (planned and reached angles) and precheck. Undo with
+  `rammp kit revert` (all-new-off turns the break and arm_links off; the scoop's turn_deg and rot_exp are the site's).
 test: bite
 set:
   record.enabled: true
-  acquisition.scoop.turn_deg: -3.0
-  acquisition.scoop.rot_exp: 0.3
-  acquisition.scoop.end_over: plunge
-  acquisition.scoop.lift_m: 0.02
+  acquisition.scoop.turn_deg: -90.0
+  acquisition.scoop.rot_exp: 6.0
+  acquisition.scoop.end_over: bowl_centre
+  acquisition.scoop.lift_m: 0.08
   utensil.punch_floor_margin_m: 0.012
   acquisition.break.use: true
   acquisition.break.turn_deg: -3.0
   acquisition.break.pivot: tip
   acquisition.break.back: true
+  acquisition.precheck.arm_links: true
+  acquisition.precheck.holder_padding_m: 0.010
+  acquisition.precheck.joint_margin_deg: 2.0

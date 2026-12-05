@@ -322,7 +322,7 @@ class HolderOutline(unittest.TestCase):
 
 
 BREAK = {"acquisition.break.use": True}
-# the stab (the session kit's stab preset): a 3 deg scoop over where the tines went in
+# a stab as first tried in the twin: a 3 deg scoop over where the tines went in
 STAB = {"acquisition.scoop.turn_deg": -3.0, "acquisition.scoop.rot_exp": 0.3, "acquisition.scoop.end_over": "plunge",
         "acquisition.scoop.lift_m": 0.02, "utensil.punch_floor_margin_m": 0.012}
 

@@ -135,7 +135,8 @@ class Presets(unittest.TestCase):
         self.assertTrue(C.cfg.acquisition["break"]["use"])
         quiet(kit.apply_change, kit.resolve(["all-new-off"], [], []), "all-new-off")
         self.assertFalse(C.cfg.acquisition["break"]["use"])
-        self.assertEqual(C.cfg.acquisition.scoop.turn_deg, -3.0)
+        self.assertFalse(C.cfg.acquisition.precheck.arm_links)
+        self.assertEqual(C.cfg.acquisition.scoop.rot_exp, 6.0)
 
     BASE = ("site-t18", "force-stand", "record-on", "quick-way-in", "pick-speed")    # (the robot's kit layer, 12-04)
 
