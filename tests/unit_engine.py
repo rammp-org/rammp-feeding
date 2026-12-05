@@ -659,6 +659,69 @@ class FromTheUser(unittest.TestCase):
                         steps.index(("put_down_fork", 0.5, "Putting the fork back")))
         self.assertIsNone(scene.user_mouth())
 
+    def test_a_failure_at_the_user_with_the_fork_held_through_the_real_execute(self):
+        """Snorlax 2026-12-05 (0.8.6): start_meal failed at the mouth with the fork held and the failure path raised
+        AttributeError ('Feeding' object has no attribute '_fork_held': #42 had dropped the method). Feeding._execute's
+        own failure path, run here with the arm at the mouth and the fork held: the action's EngineError comes back
+        (move_failed), the panel says the fork is near the user and what Put the fork back does, and the Stop note's
+        callback (stopped_note) works too."""
+        from rammp_feeding import fork, ui_text
+        from rammp_feeding.arm import MoveError
+        robot, arm, g = self.at_the_mouth()
+        self.assertTrue(fork.holding())
+        panel = {}
+
+        class UI:
+            user_stopped = False
+
+            def __init__(self, *a, **k):
+                pass
+
+            def motion(self, message, work, stopped_note=None):
+                panel["stopped_note"] = stopped_note()
+                return work()
+
+            def moving(self, *a, **k):
+                pass
+
+            def error(self, text):
+                panel["error"] = text
+
+            def done(self, *a, **k):
+                panel["done"] = True
+        e = engine.Feeding.__new__(engine.Feeding)
+        e.mock, e._holding, e._fork_id, e._held_seen, e._run_ui, e._meal = False, False, "fork_1", "fork", None, True
+        ctx = types.SimpleNamespace(update_object=lambda *a, **k: True, write_world_state=lambda **k: True,
+                                    cancelled=lambda: False, checkpoint=lambda: None, progress=lambda *a, **k: None)
+        held = MoveError("back to the delivery look STOPPED: the utensil is held (5.5 N) and was not let go -- the arm "
+                         "stays here")
+        wording = types.ModuleType("capability_ui.wording")           # (the image's; a stand-in keeping its contract)
+        wording.explain = lambda raw: (str(raw), None)
+        wording.failure_text = lambda *parts: " ".join(p for p in parts if p)
+        with mock.patch.object(engine, "RunUI", UI), \
+                mock.patch.dict(sys.modules, {"capability_ui.wording": wording}), \
+                mock.patch.object(sys.modules["capability_ui"], "wording", wording, create=True), \
+                mock.patch.object(engine.Feeding, "_label", lambda self_, a: "Start the meal"), \
+                mock.patch.object(engine.Feeding, "_robot", lambda self_, roles, check: robot), \
+                mock.patch.object(engine.Feeding, "_start_meal", side_effect=held):
+            with self.assertRaises(_Error) as got:
+                e._execute("start_meal", {}, ctx)
+        self.assertEqual(got.exception.error_code, "move_failed")
+        self.assertTrue(panel["error"].endswith(ui_text.FORK_HELD_NEAR), panel["error"])
+        self.assertIn("Put the fork back", panel["stopped_note"])
+        self.assertNotIn("done", panel)
+
+    def test_every_feeding_method_the_engine_calls_is_defined(self):
+        """Every self._name / Feeding._name engine.py uses is a method of Feeding or an attribute it sets (but the
+        engine library's own: _group, _assigned_token) -- #42 called a _fork_held it had deleted."""
+        import re
+        src = ENGINE_PY.read_text()
+        cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "Feeding")
+        have = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
+        have |= set(re.findall(r"self\.(_[a-z_]+)\s*=", src)) | {"_group", "_assigned_token"}
+        used = set(re.findall(r"(?:self|Feeding)\.(_[a-z_]+)", src))
+        self.assertEqual(sorted(used - have), [])
+
     def test_a_new_action_away_from_the_user_drops_their_boxes(self):
         from fake_robot import FakeRobot, Scene
         from rammp_feeding import scene

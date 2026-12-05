@@ -277,10 +277,33 @@ class BackOff(unittest.TestCase):
             on[0] = on[0] or (r.traj is not before and r.traj.k > 5)
             return FORK_N + observer_noise() + (np.r_[0, 7.0, 0, 0, 0, 0] if on[0] else 0)
         robot.wrench_fn = fn
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.5}):
-            with self.assertRaisesRegex(MoveError, "is held"):
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.5,
+                      "delivery.back_off_settle_s": 1.2}):
+            with self.assertRaisesRegex(MoveError, "is held .* not let go in 1 s"):
                 back_off(arm, Te, Re, 0.2, "back to the delivery look")
         self.assertGreater(np.linalg.norm(arm.tool()[0] - Te), 0.01)
+
+    def test_held_while_chewing_waits_past_back_off_wait_s_and_goes_on(self):
+        """Snorlax 2026-12-05 (0.8.6): the user chewing the food off the fork held it 5.5 N past two waits of
+        back_off_wait_s, and the back-off STOPPED with the fork at their face. Now the held wait goes on, try after try
+        (back_off_wait_s each, the panel told each try), for up to back_off_settle_s, and the back-off resumes once let
+        go."""
+        from rammp_feeding.deliver import LET_GO, back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        until, before = [None], robot.traj
+
+        def fn(r):                                                     # held 2.5 s once it starts back: 5 tries
+            if until[0] is None and r.traj is not before and r.traj.k / r.traj.n > 0.2:
+                until[0] = time.time() + 2.5
+            held = until[0] is not None and time.time() < until[0]
+            return FORK_N + observer_noise() + (np.r_[0, 5.5, 0, 0, 0, 0] if held else 0)
+        robot.wrench_fn = fn
+        said = []
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_n": 5.0, "delivery.back_off_wait_s": 0.5,
+                      "delivery.back_off_settle_s": 30.0}):
+            back_off(arm, Te, Re, 0.2, "back to the delivery look", said.append)
+        self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
+        self.assertGreaterEqual(said.count(LET_GO), 3)
 
 
     def test_the_zero_at_the_mouth_waits_for_the_fork_to_be_let_go(self):

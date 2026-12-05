@@ -540,10 +540,12 @@ delivery:
   approach_retreat_m: 0.03      # backs off approach_retreat_m straight back along its line and is reported (the
                                 # presentation refused: retracted)
   guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
-  back_off_n: 5.0               # the user biting down on the fork), waits up to back_off_wait_s for it to let go (under
-  back_off_wait_s: 5.0          # half of it for 0.3 s), then goes on; still held: stopped there and reported
-  back_off_settle_s: 300.0      # guard_back_off: its zero, taken with the fork maybe still in the user's mouth, is
-                                # tried again (force.zero_wait_s each) for up to this long in all, the panel saying
+  back_off_n: 5.0               # the user biting down on the fork), waits for it to let go (under half of it for 0.3 s:
+  back_off_wait_s: 5.0          # each try this long, the panel and progress said again each try, for up to
+                                # back_off_settle_s in all), then goes on from there; held past that: stopped there and
+                                # reported (before 0.8.8: two tries of back_off_wait_s, then stopped)
+  back_off_settle_s: 300.0      # guard_back_off, in all: the hold above, and its zero (taken with the fork maybe still
+                                # in the user's mouth: tried again, force.zero_wait_s each), wait this long, the panel saying
                                 # "Waiting for the fork to be let go before the arm moves back" and progress sent each
                                 # try -- not refused at the user's face (Snorlax 12-05: "varies 1.4 N ... not moving");
                                 # past it: refused as before

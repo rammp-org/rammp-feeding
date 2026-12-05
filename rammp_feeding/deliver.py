@@ -134,20 +134,24 @@ def _back_from_contact(arm: Arm, T0, Tg, e: MoveError) -> None:
 LET_GO = "Waiting for the fork to be let go before the arm moves back"   # (the panel, while the back-off's zero waits)
 
 
-def _back_off_zero(arm: Arm, label: str, say=None) -> force.ForceGuard:
+def _settle_end() -> float:
+    """When the back-off stops waiting on the user (time.monotonic): delivery.back_off_settle_s from now."""
+    return time.monotonic() + float(cfg.delivery.get("back_off_settle_s", 0.0) or 0.0)
+
+
+def _back_off_zero(arm: Arm, label: str, say=None, t_end: float | None = None) -> force.ForceGuard:
     """The back-off's guard, zeroed: with the fork still in the user's mouth the force does not settle, so the zero is
-    tried again and again (force.zero_wait_s each) for up to delivery.back_off_settle_s in all, say(LET_GO) before each
-    try after the first (the panel says so, and the orchestrator hears progress); never refused while it waits -- the
-    fork stays at the user's face only as long as they hold it. Past back_off_settle_s: force.Unsettled, as before."""
-    total = float(cfg.delivery.get("back_off_settle_s", 0.0) or 0.0)
-    t_end = time.monotonic() + total
+    tried again and again (force.zero_wait_s each) until t_end (None: delivery.back_off_settle_s from now), say(LET_GO)
+    before each try after the first (the panel says so, and the orchestrator hears progress); never refused while it
+    waits -- the fork stays at the user's face only as long as they hold it. Past t_end: force.Unsettled, as before."""
+    t_end = _settle_end() if t_end is None else t_end
     while True:
         try:
             return force.ForceGuard(arm.robot, label, limit_n=float(cfg.delivery.back_off_n)).start()
         except force.Unsettled as e:
             if time.monotonic() >= t_end:
                 raise
-            log.info("    %-28s %s -- waiting on (delivery.back_off_settle_s %.0f s)", label, e, total)
+            log.info("    %-28s %s -- waiting on (delivery.back_off_settle_s)", label, e)
             record.event("back_off_waits", why=str(e)[:300])
             if say is not None:
                 say(LET_GO)
@@ -155,26 +159,42 @@ def _back_off_zero(arm: Arm, label: str, say=None) -> force.ForceGuard:
 
 def back_off(arm: Arm, Te, Re, mps: float, label: str, say=None) -> None:
     """Straight back to (Te, Re) from at the user, never stopped on torque (moving away is the safe direction). With
-    delivery.guard_back_off: stopped when the tool is held (over back_off_n: the user biting on the fork), and on once
-    it is let go (back_off_wait_s at most, twice); still held, MoveError -- stopped there. Its zero waits for the force
-    to settle (_back_off_zero: say(text) puts what it waits for on the panel)."""
+    delivery.guard_back_off: stopped when the tool is held (over back_off_n: the user biting on the fork, or chewing
+    the food off it), and on from where it stopped once it is let go (under half of back_off_n for 0.3 s: wait_clear).
+    Both waits -- the zero (_back_off_zero) and the hold (wait_clear, back_off_wait_s per try) -- go on, say(LET_GO)
+    and a progress step each try (Stop works), for up to delivery.back_off_settle_s in all from the start; only past
+    that, MoveError -- stopped there."""
     if not force.on("delivery.guard_back_off"):
         arm.straight(Te, Re, mps, label, inside=("user",), carrying=True, torque_stop=False)
         return
-    limit = float(cfg.delivery.back_off_n)
-    for attempt in range(3):
-        guard = _back_off_zero(arm, label, say)
+    limit, per_try = float(cfg.delivery.back_off_n), float(cfg.delivery.back_off_wait_s)
+    t_end = _settle_end()
+    while True:
+        guard = _back_off_zero(arm, label, say, t_end)
         try:
             arm.straight(Te, Re, mps, label, inside=("user",), carrying=True, torque_stop=False, check=guard)
             return
         except MoveError:
             if guard.hit is None:
                 raise
-            log.info("    %-28s held (%.1f N): waiting up to %.0f s for it to be let go", label, guard.hit["magnitude_n"],
-                     float(cfg.delivery.back_off_wait_s))
-            if attempt == 2 or not force.wait_clear(guard, limit / 2, 0.3, float(cfg.delivery.back_off_wait_s)):
-                raise MoveError("%s STOPPED: the %s is held (%.1f N) and was not let go -- the arm stays here" % (
-                    label, arm.held_name.replace("the ", ""), guard.hit["magnitude_n"]))
+            log.info("    %-28s held (%.1f N): waiting for it to be let go (%.0f s a try, delivery.back_off_settle_s "
+                     "in all)", label, guard.hit["magnitude_n"], per_try)
+            record.event("back_off_held", force_n=round(float(guard.hit["magnitude_n"]), 2))
+            while True:
+                if say is not None:
+                    say(LET_GO)
+                t_try = time.monotonic()
+                if force.wait_clear(guard, limit / 2, 0.3, per_try):
+                    log.info("    %-28s let go: on from here", label)
+                    break
+                if time.monotonic() - t_try < 0.5 * per_try:    # (wait_clear gave up early: the estimate unusable)
+                    raise MoveError("%s STOPPED: the %s is held and the force estimate went unusable while waiting "
+                                    "-- the arm stays here" % (label, arm.held_name.replace("the ", "")))
+                if time.monotonic() >= t_end:
+                    raise MoveError("%s STOPPED: the %s is held (%.1f N) and was not let go in %.0f s "
+                                    "(delivery.back_off_settle_s) -- the arm stays here" % (
+                                        label, arm.held_name.replace("the ", ""), guard.hit["magnitude_n"],
+                                        float(cfg.delivery.get("back_off_settle_s", 0.0) or 0.0)))
         finally:
             guard.save()
 
