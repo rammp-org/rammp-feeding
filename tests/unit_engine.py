@@ -190,6 +190,102 @@ class WorldStateWrites(unittest.TestCase):
         b = self.node._write_fork_holding(self.ctx)
         self.assertNotEqual(a, b)
 
+class GripperHeldGate(unittest.TestCase):
+    """start_meal never offered with something in the gripper, whatever world_state_checking_bypass says (a meal
+    would take it to the fork's stand; box opening's open_box is gated the same way); finish_feeding still offered
+    under the bypass (the escape hatch). The gripper among the resources the action locks."""
+
+    def setUp(self):
+        cls = _load_feeding()
+        self.cls, self.node = cls, cls.__new__(cls)
+
+    def got(self, world_state):
+        with mock.patch("rammp_feeding.fork.used", return_value=True):
+            return {a.action_id: a for a in self.node.availability("x", world_state)}
+
+    def test_the_fork_held_under_the_bypass_offers_only_the_put_back(self):
+        got = self.got({"gripper": {"holding": "fork_1"}, "objects": {"fork_1": {"perception_class": "fork"}}})
+        self.assertFalse(got["start_meal"].available)
+        self.assertIn("fork_1", got["start_meal"].reason)
+        self.assertTrue(got["finish_feeding"].available)
+        self.assertEqual(self.node._held_seen, "fork")
+
+    def test_another_engines_object_held_under_the_bypass_refuses_a_meal(self):
+        got = self.got({"world_state_checking_bypass": True, "gripper": {"holding": "box_1:lid"}})
+        self.assertFalse(got["start_meal"].available)
+        self.assertIsNone(self.node._held_seen)
+
+    def test_an_empty_gripper_under_the_bypass_offers_both(self):
+        got = self.got({"gripper": {"holding": None}})
+        self.assertTrue(got["start_meal"].available and got["finish_feeding"].available)
+
+    def test_the_gripper_is_a_required_resource(self):
+        self.assertEqual(self.cls.required_resources, ["arm", "gripper"])
+
+
+class ForkWorldStateSync(unittest.TestCase):
+    """gripper.holding written as the fork's own state (fork.holding()) changes, once each way, between steps: a fresh
+    fork object as the fingers take it, cleared as they let it go; finish_feeding with the fork already on its stand
+    moves nothing and clears a fork still said held."""
+
+    def setUp(self):
+        self.e = engine.Feeding.__new__(engine.Feeding)
+        self.e._fork_id, self.e._held_seen = None, None
+        self.calls = []
+        self.ctx = types.SimpleNamespace(
+            update_object=lambda iid, **kw: self.calls.append(("object", iid, kw)) or True,
+            write_world_state=lambda **kw: self.calls.append(("write", kw)) or True,
+            cancelled=lambda: False)
+
+    def sync(self, held):
+        with mock.patch("rammp_feeding.fork.holding", return_value=held):
+            self.e._sync_fork(self.ctx)
+
+    def test_written_once_as_it_changes(self):
+        self.sync(False)
+        self.assertEqual(self.calls, [])                               # (nothing held, nothing said: no write)
+        self.sync(True)
+        self.sync(True)
+        fork_id = self.e._fork_id
+        self.assertTrue(fork_id.startswith("fork_"))
+        self.assertEqual(self.calls, [("object", fork_id, {"perception_class": "fork"}),
+                                      ("write", {"gripper": {"holding": fork_id}})])
+        self.sync(False)
+        self.sync(False)
+        self.assertEqual(self.calls[2:], [("write", {"gripper": {"holding": None}})])
+        self.assertIsNone(self.e._fork_id)
+
+    def test_a_failure_says_where_the_fork_is_but_not_after_a_cancel(self):
+        with mock.patch("rammp_feeding.fork.holding", return_value=True):
+            self.ctx.cancelled = lambda: True
+            self.e._sync_fork_after(self.ctx)
+            self.assertEqual(self.calls, [])
+            self.ctx.cancelled = lambda: False
+            self.e._sync_fork_after(self.ctx)
+        self.assertEqual(self.calls[-1], ("write", {"gripper": {"holding": self.e._fork_id}}))
+
+    def test_a_write_that_raises_never_hides_the_failure(self):
+        self.ctx.update_object = mock.Mock(side_effect=RuntimeError("orchestrator gone"))
+        with mock.patch("rammp_feeding.fork.holding", return_value=True), self.assertLogs("rammp", "WARNING"):
+            self.e._sync_fork_after(self.ctx)
+
+    def test_finish_feeding_with_the_fork_on_its_stand_moves_nothing(self):
+        step = mock.Mock()
+        self.e._held_seen = "fork"                                     # (said held by an earlier process)
+        with mock.patch("rammp_feeding.fork.holding", return_value=False), \
+                mock.patch.object(engine.Feeding, "_fork", side_effect=AssertionError("moved")):
+            got = self.e._finish_feeding(None, None, self.ctx, step)
+        self.assertEqual(got, {"put_down": True, "already_on_stand": True})
+        step.assert_not_called()
+        self.assertEqual(self.calls, [("write", {"gripper": {"holding": None}})])
+
+    def test_finish_feeding_on_the_stand_leaves_another_object_alone(self):
+        self.e._held_seen = None                                       # (nothing, or not a fork, held)
+        with mock.patch("rammp_feeding.fork.holding", return_value=False):
+            self.e._finish_feeding(None, None, self.ctx, mock.Mock())
+        self.assertEqual(self.calls, [])
+
+
 class _Reached(Exception):
     """OVER done: the bite stopped there (measure: the wrist camera's reading, not this test's)."""
 
