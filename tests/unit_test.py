@@ -429,8 +429,8 @@ class Delivery(unittest.TestCase):
 
     def test_the_user_in_the_planners_world_is_where_the_mouth_was_measured(self):
         """No user in the planner's world until the mouth is measured from the delivery look; then the user round it,
-        wherever they sit (here 15 cm from where the look points), for the rest of the command and for this bite's
-        later stages run on their own."""
+        wherever they sit (here 15 cm from where the look points), until the retract is back over the bowl, and for
+        this bite's later stages run on their own."""
         from rammp_feeding import deliver as dv
         sc, robot, arm, face = self._at_look()
         self.assertFalse([o for o in scene.world()["obstacles"] if o["name"].startswith("user_")])
@@ -442,8 +442,16 @@ class Delivery(unittest.TestCase):
         head = next(o for o in scene.world()["obstacles"] if o["name"] == "user_head")
         self.assertLess(np.linalg.norm(np.array(head["position"]) - (m + [-0.09, 0.0, 0.05])), 1e-9)
         scene.measured_mouth(None)                                  # a new command: --start-at retract of this bite
-        self.assertEqual(dv.deliver(robot, arm, face, out, start_at="retract"), 0)
-        self.assertLess(np.linalg.norm(scene.user_mouth() - m), 1e-9)
+        from unittest import mock
+        seen, real = [], Arm.travel
+
+        def travel(arm_, *a, **k):
+            seen.append(scene.user_mouth())
+            return real(arm_, *a, **k)
+        with mock.patch.object(Arm, "travel", autospec=True, side_effect=travel):
+            self.assertEqual(dv.deliver(robot, arm, face, out, start_at="retract"), 0)
+        self.assertLess(np.linalg.norm(seen[0] - m), 1e-9)          # (the retract planned with the user in it ...)
+        self.assertIsNone(scene.user_mouth())                       # (... and back over the bowl, out of the world)
 
 
 class Perception(unittest.TestCase):
