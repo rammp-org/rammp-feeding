@@ -6,6 +6,10 @@
            under bowl.floor_above_table_m: a clear bowl reads the table through it), in one move: fast, easing to slow
            above the piece; the contact guard strict above the food, a firm piece's piercing allowed once the tines
            are in it; the wrist camera's view where it stops saved (acquire/plunge_end.jpg)
+  break    (acquisition.break.use, off by default) where the plunge ends, the utensil tilted turn_deg in place about
+           the tines' tips or the piece's centre, nothing risen (a stab's piece pried off the floor), held, and turned
+           back (back) or the scoop starting tilted; planned with the plunge and the scoop, the pre-check covers it;
+           guarded as the scoop is (event break: the planned and reached angles)
   scoop    the piece rises while the utensil turns from vertical to level about it (acquisition.scoop.turn_deg about the
            base's x axis: its sign is the user's side), to acquisition.scoop.lift_m over the free-space floor above the
            bowl's centre (end_over plunge: above where it went in); stopped if the food point leaves its path or drops
@@ -131,11 +135,10 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     v = _speed(slow_at)
     dist = [down * k / n for k in range(n + 1)]
     durations = [(dist[k] - dist[k - 1]) / v(0.5 * (dist[k] + dist[k - 1])) for k in range(1, n + 1)]
-    scoop = plan_scoop(arm, path[-1], T0 - np.array([0, 0, down]), R0, food) if scoop_after else None
+    brk, scoop = after_plunge(arm, path[-1], T0 - np.array([0, 0, down]), R0, food) if scoop_after else (None, None)
     log.info("    plunge: %.0f mm down, slow from %.0f mm; %.1f s", 1000 * down, 1000 * slow_at, sum(durations))
     record.event("plunge_plan", down_m=down, food_height_m=food.height, slow_at_m=slow_at, under=u)
-    precheck(arm, [("plunge", path)] + ([("scoop", scoop["path"]), ("lift", lift_path(arm, scoop["path"][-1]))]
-                                        if scoop is not None else []), "the plunge")
+    precheck(arm, [("plunge", path)] + (after_parts(arm, brk, scoop) if scoop is not None else []), "the plunge")
     # the contact guard, zoned by depth: strict above the food (the rim, a wrong reading), a firm piece's piercing
     # allowed once the tines are in it; the bowl is kept off by where the plunge ends, not by the guard
     guard, in_food = TorqueGuard(float(G.default)), u["gap_top"] - float(A.plunge.in_food_from_above_m)
@@ -173,8 +176,8 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
             log.info("    the bowl's floor kept: z %.4f (the tines' tip where the force rose)", z)
         food = Food(food.height, food.floor_m + max(0.0, left))
         if scoop is not None:                         # (planned from the planned end: again from here)
-            scoop = plan_scoop(arm, arm.q(), *arm.tool(), food)
-            precheck(arm, [("scoop", scoop["path"]), ("lift", lift_path(arm, scoop["path"][-1]))], "the scoop")
+            brk, scoop = after_plunge(arm, arm.q(), *arm.tool(), food)
+            precheck(arm, after_parts(arm, brk, scoop), "the break" if brk is not None else "the scoop")
     finally:
         if fg is not None:
             fg.save()
@@ -182,9 +185,26 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     if out is not None:
         record.save_image(out, "plunge_end.jpg", arm.robot.cameras["camera"].frame(after=time.time())[1])
     if scoop is not None:
+        if brk is not None:
+            run_break(arm, brk)
         run_scoop(arm, scoop)
         rise(arm, "lift")                                 # clear of the planner's world: the swing starts from here
     return food
+
+
+def after_plunge(arm: Arm, q, T, R, food: Food) -> tuple[dict | None, dict]:
+    """(the break or None, the scoop) planned from where the plunge ends: the scoop from where the break leaves the
+    utensil (where the plunge ended, with its back)."""
+    if not break_on():
+        return None, plan_scoop(arm, q, T, R, food)
+    brk = plan_break(arm, q, T, R, food)
+    return brk, plan_scoop(arm, *brk["end"], food)
+
+
+def after_parts(arm: Arm, brk: dict | None, scoop: dict) -> list:
+    """The pre-check's parts after the plunge: (the break,) the scoop, the lift."""
+    return ([("break", brk["path"])] if brk is not None else []) + [("scoop", scoop["path"]),
+                                                                    ("lift", lift_path(arm, scoop["path"][-1]))]
 
 
 # ------------------------------------------------------------------ the scoop
@@ -225,6 +245,88 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food) -> dict:
              ">= %.1f deg",
              1000 * rise, 1000 * np.linalg.norm(back), turn_deg, min(arm.margin(q) for q in path))
     return dict(path=path, o_piv=o_piv, plan=np.array([piv_at(k / 400) for k in range(401)]), piv0=piv0)
+
+
+# ------------------------------------------------------------------ the break (acquisition.break)
+def break_on() -> bool:
+    return bool(cfg.get("acquisition.break.use", False))
+
+
+def plan_break(arm: Arm, q0, T0, R0, food: Food) -> dict:
+    """From where the plunge ends (q0, at T0 R0): the utensil turned turn_deg about the base's x axis (the scoop's sign
+    rule) in place, nothing risen -- about the tines' tips (pivot tip) or the piece's centre (pivot piece, the scoop's
+    food point) -- smoothstep in, and with back the same way back to q0. path: out and (back) back, one joint path;
+    end: (q, T, R) where it leaves the utensil (q0's with back); durations: the out leg's (the back leg's the same,
+    reversed) at speed_dps the utensil's peak rate."""
+    B = A.get("break")
+    pivot = str(B.get("pivot", "tip"))
+    if pivot not in ("tip", "piece"):
+        raise MoveError("acquisition.break.pivot is tip or piece, not %r" % pivot)
+    turn = float(B.turn_deg)
+    o_piv = arm.tip_tool - np.array([0, 0, 0.0 if pivot == "tip" else max(0.0, food.height / 2.0 - food.floor_m)])
+    piv = T0 + R0 @ o_piv
+    n = max(2, int(B.get("waypoints", 10)))
+
+    def at(s):
+        R = rot("x", turn * s * s * (3 - 2 * s)) @ R0
+        return piv - R @ o_piv, R
+    out, why = arm.homotopy(q0, at, n)
+    if out is None:
+        raise MoveError("no continuous break from where the plunge ends (%s) -- nothing moved" % why)
+    total = 1.5 * abs(turn) / max(1e-6, float(B.speed_dps))      # (the smoothstep's peak rate 1.5x its mean)
+    durations = [max(total / n, 0.02)] * n
+    back = bool(B.get("back", True))
+    path = out + out[-2::-1] if back else out
+    end = (list(q0), np.asarray(T0, float), np.asarray(R0, float)) if back else (out[-1], *arm.tool(out[-1]))
+    log.info("    break: %+.1f deg about the %s in place, held %.1f s%s; %.1f s each way", turn, pivot,
+             float(B.hold_s), ", then back" if back else ", the scoop from there", sum(durations))
+    return dict(out=out, path=path, back=back, durations=durations, o_piv=o_piv, piv=piv, R0=np.asarray(R0, float),
+                turn_deg=turn, pivot=pivot, end=end)
+
+
+def turned_deg(R, R0) -> float:
+    """R's turn from R0 about the base's x axis (deg, the scoop's sign rule)."""
+    from rammp_feeding.geometry import rot_log
+    return math.degrees(float(rot_log(np.asarray(R) @ np.asarray(R0).T)[0]))
+
+
+def run_break(arm: Arm, plan: dict) -> None:
+    """The break as planned, guarded as the scoop is: the scoop's torque step (guards.torque_step_nm.scoop) and its
+    food-point rule on the pivot (off its place by guards.scoop_food_off_path_m, or under it by scoop_food_drop_m:
+    stopped). Out, held hold_s, and (back) back; the event break: the planned and the reached angles."""
+    guard, worst = TorqueGuard(float(G.scoop)), [0.0]
+
+    def pivot_kept(q, tau, t):
+        T, R = arm.tool(q)
+        pv = T + R @ plan["o_piv"]
+        off = math.hypot(*(pv[:2] - plan["piv"][:2]))
+        worst[0] = max(worst[0], off, plan["piv"][2] - pv[2])
+        if off > float(cfg.guards.scoop_food_off_path_m):
+            return "the %s %.0f mm off its place" % (plan["pivot"], 1000 * off)
+        if pv[2] < plan["piv"][2] - float(cfg.guards.scoop_food_drop_m):
+            return "the %s %.0f mm under its place" % (plan["pivot"], 1000 * (plan["piv"][2] - pv[2]))
+        hit = guard.update(tau)
+        return "joint %d torque step" % (hit[0] + 1) if hit else None
+    ev = dict(planned_deg=plan["turn_deg"], pivot=plan["pivot"], back=plan["back"], hold_s=float(A.get("break").hold_s))
+    out = [arm.q()] + plan["out"][1:]
+    arm.check_world(out, "break", inside=("bowl",), carrying=True, links=links_on())
+    try:
+        arm.run(out, "break", durations=plan["durations"], torque_stop=False, check=pivot_kept)
+        ev["reached_deg"] = round(turned_deg(arm.tool()[1], plan["R0"]), 2)
+        time.sleep(float(A.get("break").hold_s))
+        if plan["back"]:
+            arm.run([arm.q()] + plan["out"][-2::-1], "break back", durations=plan["durations"][::-1],
+                    torque_stop=False, check=pivot_kept)
+            ev["back_deg"] = round(turned_deg(arm.tool()[1], plan["R0"]), 2)
+    except MoveError as e:
+        ev.update(outcome="stopped", why=str(e), at_deg=round(turned_deg(arm.tool()[1], plan["R0"]), 2))
+        raise
+    finally:
+        ev.setdefault("outcome", "done")
+        record.event("break", worst_pivot_off_m=round(worst[0], 4), **ev)
+    log.info("    break: reached %+.1f deg (planned %+.1f)%s; the %s at most %.1f mm off its place", ev["reached_deg"],
+             plan["turn_deg"], ", back to %+.1f" % ev["back_deg"] if "back_deg" in ev else "", plan["pivot"],
+             1000 * worst[0])
 
 
 def run_scoop(arm: Arm, plan: dict) -> None:
@@ -413,8 +515,10 @@ def acquire(robot, arm: Arm, target: dict, out: Path | None, stop_after: str = "
             raise MoveError("not where this bite's plunge ended (%.1f deg away) -- not scooping from here"
                             % max_step(q, kept["joints_deg"]))
         T, R = arm.tool(q)
-        plan = plan_scoop(arm, q, T, R, Food(kept["height"], kept["floor_m"]))
-        precheck(arm, [("scoop", plan["path"]), ("lift", lift_path(arm, plan["path"][-1]))], "the scoop")
+        brk, plan = after_plunge(arm, q, T, R, Food(kept["height"], kept["floor_m"]))
+        precheck(arm, after_parts(arm, brk, plan), "the break" if brk is not None else "the scoop")
+        if brk is not None:
+            run_break(arm, brk)
         run_scoop(arm, plan)
         rise(arm, "lift")
         return 0

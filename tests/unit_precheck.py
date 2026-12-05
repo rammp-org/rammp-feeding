@@ -4,7 +4,9 @@ a clear case); joint_margin_deg (0) and arm_links (off) the switches that can re
 stand where the wrist ends the scoop (refused before the plunge with arm_links, naming the stand and the link; let
 through without, the gap), a joint limit reached late in the scoop (refused before the plunge, naming the joint), the
 lift that cannot be run (now before the plunge, not after the scoop), a joint margin wanted, and a clear case; and
-the stand's box as the holder's own outline (utensil.pick.holder_outline_m).
+the stand's box as the holder's own outline (utensil.pick.holder_outline_m); and the break (acquisition.break): the
+pivot not risen, the angle reached and returned, a break past a joint margin refused before the plunge, its pivot
+rule, and off: the moves sent exactly as before the key existed.
 (python3 tests/unit_precheck.py)"""
 
 from __future__ import annotations
@@ -317,6 +319,136 @@ class HolderOutline(unittest.TestCase):
                     acq.precheck(arm, [("scoop", scoop)], "the scoop")
                 return
         self.fail("no side of the bracelet clear of block_m's box: %s" % tried)
+
+
+BREAK = {"acquisition.break.use": True}
+# the stab (the session kit's stab preset): a 3 deg scoop over where the tines went in
+STAB = {"acquisition.scoop.turn_deg": -3.0, "acquisition.scoop.rot_exp": 0.3, "acquisition.scoop.end_over": "plunge",
+        "acquisition.scoop.lift_m": 0.02, "utensil.punch_floor_margin_m": 0.012}
+
+
+def plunge_end(arm, u):
+    """(joints, T, R, food) where the plunge will end, as plunge() plans it."""
+    T0, R0 = arm.tool()
+    down, food = acq.plunge_depth(u, float((T0 + R0 @ arm.tip_tool)[2]))
+    return planned(arm, u)[0][-1], T0 - np.array([0, 0, down]), R0, food
+
+
+class Break(unittest.TestCase):
+    """acquisition.break: the utensil tilted in place where the plunge ends, nothing risen, before the scoop."""
+
+    def setUp(self):
+        record.event = mock.MagicMock(wraps=record.event)
+        self.addCleanup(setattr, record, "event", record.event._mock_wraps)
+
+    def events(self, kind):
+        return [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == kind]
+
+    def test_defaults(self):
+        B = cfg.acquisition["break"]
+        self.assertFalse(B["use"])
+        self.assertEqual((B["turn_deg"], B["pivot"], B["speed_dps"], B["hold_s"], B["back"]),
+                         (3.0, "tip", 10.0, 0.2, True))
+
+    def test_the_pivot_does_not_rise_and_the_turn_is_reached_and_returned(self):
+        robot, arm, u = at_over()
+        q0, T0, R0, food = plunge_end(arm, u)
+        for pivot in ("tip", "piece"):
+            for turn in (3.0, -3.0):
+                with setting(dict(BREAK, **{"acquisition.break.pivot": pivot, "acquisition.break.turn_deg": turn})):
+                    b = acq.plan_break(arm, q0, T0, R0, food)
+                o = b["o_piv"]
+                if pivot == "tip":
+                    np.testing.assert_allclose(o, arm.tip_tool)
+                else:
+                    self.assertLess(o[2], arm.tip_tool[2])            # (up the tines, at the piece's centre)
+                for q in b["path"]:                                 # the pivot stays put: no rise, no slide
+                    T, R = arm.tool(q)
+                    np.testing.assert_allclose(T + R @ o, b["piv"], atol=2e-4)
+                    self.assertTrue(-0.01 <= turn * acq.turned_deg(R, R0) <= turn * turn + 0.01)   # (one way, no more)
+                self.assertAlmostEqual(acq.turned_deg(arm.tool(b["out"][-1])[1], R0), turn, delta=0.05)
+                R1 = arm.tool(b["out"][-1])[1]                       # about the base's x axis only
+                np.testing.assert_allclose(R1 @ R0.T @ [1, 0, 0], [1, 0, 0], atol=2e-3)
+                self.assertEqual(len(b["path"]), 2 * len(b["out"]) - 1)
+                self.assertEqual(list(b["path"][-1]), list(q0))      # back: exactly where the plunge ended
+                self.assertEqual(b["end"][0], list(q0))
+                self.assertAlmostEqual(sum(b["durations"]), 1.5 * 3.0 / 10.0, places=9)   # the peak rate speed_dps
+
+    def test_without_back_the_scoop_starts_tilted(self):
+        robot, arm, u = at_over()
+        with setting(dict(STAB, **BREAK, **{"acquisition.break.back": False})):
+            q0, T0, R0, food = plunge_end(arm, u)
+            b, scoop = acq.after_plunge(arm, q0, T0, R0, food)
+        self.assertEqual(b["path"], b["out"])
+        self.assertEqual(scoop["path"][0], b["out"][-1])
+        self.assertAlmostEqual(acq.turned_deg(b["end"][2], R0), 3.0, delta=0.05)
+
+    def test_it_runs_out_held_and_back_and_records_the_angles(self):
+        robot, arm, u = at_over()
+        with setting(dict(STAB, **BREAK, **{"acquisition.break.turn_deg": -3.0})):
+            acq.plunge(arm, u, None)
+        self.assertEqual(len(robot.moves), 5)                         # the plunge, out, back, the scoop, the lift
+        ev = self.events("break")[-1]
+        self.assertEqual((ev["outcome"], ev["planned_deg"], ev["pivot"], ev["back"]), ("done", -3.0, "tip", True))
+        self.assertAlmostEqual(ev["reached_deg"], -3.0, delta=0.1)
+        self.assertAlmostEqual(ev["back_deg"], 0.0, delta=0.1)
+        self.assertLess(ev["worst_pivot_off_m"], 0.001)
+        self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "break", "scoop", "lift"])
+
+    def test_off_the_same_moves_as_without_the_key(self):
+        """use: false sends exactly what the module sent before the break existed (the key removed from the config)."""
+        sent, saved = [], cfg["acquisition"].pop("break")
+        try:
+            robot, arm, u = at_over()
+            acq.plunge(arm, u, None)
+            sent.append([np.asarray(g["positions"]) for g in robot.goals])
+        finally:
+            cfg["acquisition"]["break"] = saved
+        robot, arm, u = at_over()
+        acq.plunge(arm, u, None)
+        sent.append([np.asarray(g["positions"]) for g in robot.goals])
+        self.assertEqual(len(sent[0]), 3)
+        self.assertEqual(len(sent[0]), len(sent[1]))
+        for a, b in zip(*sent):
+            np.testing.assert_array_equal(a, b)
+        self.assertEqual(self.events("break"), [])
+        self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "scoop", "lift"])
+
+    def test_a_break_past_a_joint_margin_is_refused_before_the_plunge(self):
+        """A break that takes a limited joint nearer its limit than the plunge, the scoop and the lift do: with the
+        margin between the two, refused before the plunge naming the break; nothing moved."""
+        robot, arm, u = at_over()
+        with setting(dict(STAB, **BREAK, **{"acquisition.break.turn_deg": 15.0})):
+            q0, T0, R0, food = plunge_end(arm, u)
+            b, scoop = acq.after_plunge(arm, q0, T0, R0, food)
+            rest = min(arm.margin(q) for p in (planned(arm, u)[0], scoop["path"], acq.lift_path(arm, scoop["path"][-1]))
+                       for q in p)
+            least = min(arm.margin(q) for q in b["path"])
+            self.assertLess(least + 1.0, rest)
+            with setting({"acquisition.precheck.joint_margin_deg": least + 0.5}):
+                with self.assertRaisesRegex(MoveError, r"before the plunge starts: joint \d at -?[\d.]+ deg, [\d.]+ deg "
+                                                       r"from its limit .* the break \d+% along \(\d+% of plunge \+ break "
+                                                       r"\+ scoop \+ lift\)"):
+                    acq.plunge(arm, u, None)
+            self.assertEqual(robot.moves, [])
+            self.assertEqual(self.events("precheck")[-1]["part"], "break")
+            robot, arm, u = at_over()
+            with setting({"acquisition.precheck.joint_margin_deg": least - 0.5}):
+                acq.plunge(arm, u, None)
+            self.assertEqual(len(robot.moves), 5)
+
+    def test_the_break_stops_when_the_pivot_leaves_its_place(self):
+        """The scoop's food-point rule on the pivot: the tip dragged 20 mm across stops it, and the event says where."""
+        robot, arm, u = at_over()
+        q0, T0, R0, food = plunge_end(arm, u)
+        robot.raw = np.radians(q0)
+        with setting(BREAK):
+            b = acq.plan_break(arm, q0, T0, R0, food)
+        b["piv"] = b["piv"] + np.array([0.0, 0.02, 0.0])
+        with self.assertRaisesRegex(MoveError, r"break STOPPED: the tip 20 mm off its place"):
+            acq.run_break(arm, b)
+        self.assertEqual(self.events("break")[-1]["outcome"], "stopped")
+
 
 if __name__ == "__main__":
     unittest.main()

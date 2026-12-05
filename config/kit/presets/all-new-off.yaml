@@ -28,6 +28,8 @@ set:
   motion.free_space.validation_replans: 0
   acquisition.precheck.arm_links: false     # feeding (the scoop's check before the plunge)
   acquisition.precheck.joint_margin_deg: 0.0
+  acquisition.break.use: false              # feeding (the stab's break in place; the stab's scoop values are the
+                                            # site's: rammp kit revert)
   force.smooth_samples: 1                   # the session kit's own contingency switches
   motion.free_space.retime.dps: null
   motion.free_space.retime.accel_dps2: null

@@ -1,0 +1,23 @@
+title: "stab, not scoop: a 3 deg turn over where the tines went in, after a 3 deg break in place about the tips (acquisition.break)"
+why: |
+  The demo stabs the piece. A 3 deg scoop alone does not pry it off the bowl's floor: its turn follows the rise
+  (turn_deg * s**rot_exp), so with rot_exp 0.3 the piece has risen about 11 mm by the time the fork has turned 1.5 deg
+  (Snorlax's saved overlook, offline). The break turns the fork 3 deg in place where the plunge ends, about the tines'
+  tips, the piece levered about its low point with nothing risen, holds it 0.2 s and turns back; the stab's lift then
+  runs as without it. The break turns the scoop's way (the scoop's sign rule: Snorlax's user is at -y, so -3).
+  Planned with the plunge and checked before it (acquisition.precheck); guarded as the scoop is. Untried on the robot:
+  whether 3 deg frees stuck food is what this run is for -- watch the piece as the fork tilts and the events break
+  (planned and reached angles, the tips' worst drift) and the scoop's food path. Undo the scoop's values with
+  `rammp kit revert` (all-new-off turns only the break off: the scoop's turn_deg and rot_exp are the site's).
+test: bite
+set:
+  record.enabled: true
+  acquisition.scoop.turn_deg: -3.0
+  acquisition.scoop.rot_exp: 0.3
+  acquisition.scoop.end_over: plunge
+  acquisition.scoop.lift_m: 0.02
+  utensil.punch_floor_margin_m: 0.012
+  acquisition.break.use: true
+  acquisition.break.turn_deg: -3.0
+  acquisition.break.pivot: tip
+  acquisition.break.back: true

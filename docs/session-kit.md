@@ -85,6 +85,7 @@ One switch each, all off by default; `all-new-off` turns them off again.
 | `rim-looks` | `utensil.pick.back_look.frames: 3` (a top holder with `back_look.use`) | `rammp pick-fork`, then `rammp put-fork` | `rammp kit eval put-fork`; `rim_looks.json` (the spread, the time) |
 | `plan-again` | `motion.free_space.validation_replans: 2` | any planned move | the events `replan` |
 | `scoop-precheck` | `acquisition.precheck.arm_links`, `holder_padding_m: 0.010`, `joint_margin_deg: 2.0` | `rammp pick-fork`, then `rammp feed` | the events `precheck` (`clear`: the nearest the arm came to the holder; `refused`: the link, the box, how far along) |
+| `stab` | `acquisition.break.use` (`turn_deg -3`, `pivot tip`, `back`), and the stab's scoop: `turn_deg -3`, `rot_exp 0.3`, `end_over plunge`, `lift_m 0.02`, `utensil.punch_floor_margin_m 0.012` | `rammp acquire` (food stuck to the bowl), then `rammp feed` | the event `break` (planned and reached angles, the tips' worst drift; `stopped`: why); the piece off the floor before the lift, by eye. `all-new-off` turns off only the break: the scoop's values are the site's, `rammp kit revert` undoes them |
 
 `utensil.pick.grip_notch_side` has no preset: which side should face the notch is the site's choice (`--set
 utensil.pick.grip_notch_side=+y`).

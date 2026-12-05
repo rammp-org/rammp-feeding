@@ -10,6 +10,8 @@ notch toward -x). The engine's own plan from food_detect_start over the bowl's c
   - from the twin's overlook (the saved one's tool pose, the other arm shape; test-only) with the twin's fjork tip: the
     fitted wrist and gripper's nearest to the stand at lift_m 0.04 / 0.06 / 0.07 / 0.08 as the twin's table has them,
     the scoop-precheck preset refusing 0.04 naming the holder and passing 0.08, and fingers open past the spheres refused
+  - the stab preset (a 3 deg break in place about the tips and back, then a 3 deg scoop over the plunge, lift_m 0.02)
+    from the saved overlook: planned, checked before the plunge and run, joint 6's least margin printed
 The wrist mount's tip pixel is the 28.5 cm fork's (calibrated 2026-11-13), the fjork's tip is not calibrated: the
 scoop's end, and joint 6's margin there, may differ by a few degrees on the robot.
 (RAMMP_TEST_SITE=snorlax python3 tests/unit_snorlax.py)"""
@@ -30,7 +32,7 @@ import yaml  # noqa: E402
 from unittest import mock  # noqa: E402
 
 from fake_robot import FakeRobot, Scene  # noqa: E402
-from rammp_feeding import acquire as acq, scene  # noqa: E402
+from rammp_feeding import acquire as acq, record, scene  # noqa: E402
 from rammp_feeding.arm import Arm, MoveError  # noqa: E402
 from rammp_feeding.config import state_dir  # noqa: E402
 from rammp_feeding.fork import Hole  # noqa: E402
@@ -197,6 +199,39 @@ class SnorlaxWristSpheres(unittest.TestCase):
                 arm.check_links(parts[2][1], arm.world_boxes(("bowl",), carrying=True))
             robot.fingers = None                                      # (no position served: checked, logged)
             acq.precheck(arm, parts, "the plunge")
+
+
+STAB = yaml.safe_load((fixture.ROOT / "config" / "kit" / "presets" / "stab.yaml").read_text())["set"]
+
+
+class SnorlaxStab(unittest.TestCase):
+    def test_plunge_break_and_the_stab_lift_pass_from_the_saved_overlook(self):
+        """The stab preset (a 3 deg break in place about the tips, back, then the 3 deg scoop over the plunge and its
+        lift) from Snorlax's saved overlook [179.029, -3.652, 48.475, -47.829, -25.678, -106.066, 34.491]: checked
+        before the plunge and run, joint 6 kept clear of its limit."""
+        self.assertEqual(json.loads((state_dir() / "overlook.json").read_text())["joints_deg"],
+                         [179.029, -3.652, 48.475, -47.829, -25.678, -106.066, 34.491])
+        robot, arm, u = over_the_bowl()
+        parts, real = [], acq.precheck
+
+        def spy(arm_, parts_, before):
+            parts.extend(parts_)
+            return real(arm_, parts_, before)
+        with setting({k: v for k, v in STAB.items() if k != "record.enabled"}), mock.patch.object(acq, "precheck", spy), \
+                mock.patch.object(record, "event", wraps=record.event) as event:
+            acq.plunge(arm, u, None)
+        self.assertEqual([n for n, _ in parts], ["plunge", "break", "scoop", "lift"])
+        self.assertEqual(len(robot.moves), 6)                         # OVER, the plunge, out, back, the scoop, the lift
+        j6 = {n: min(arm.limits[5] - abs(q[5]) for q in p) for n, p in parts}
+        least = min(arm.margin(q) for _, p in parts for q in p)
+        print("  stab from the saved overlook: joint 6 %.1f deg from its limit at the least (%s), every limited joint "
+              ">= %.1f" % (min(j6.values()), ", ".join("%s %.1f" % kv for kv in j6.items()), least),
+              file=sys.stderr, flush=True)
+        self.assertGreaterEqual(min(j6.values()), 10.0)               # (kit eval's least joint margin)
+        ev = [c.kwargs for c in event.call_args_list if c.args[0] == "break"][-1]
+        self.assertEqual((ev["outcome"], ev["planned_deg"], ev["pivot"]), ("done", -3.0, "tip"))
+        self.assertAlmostEqual(ev["reached_deg"], -3.0, delta=0.1)
+        self.assertAlmostEqual(ev["back_deg"], 0.0, delta=0.1)
 
 
 if __name__ == "__main__":
