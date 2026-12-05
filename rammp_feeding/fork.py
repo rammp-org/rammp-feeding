@@ -1476,9 +1476,18 @@ def _steps(r: Run, steps: dict, order: tuple, start_at: str, stop_after: str) ->
     return run[-1]
 
 
+def then_home() -> bool:
+    """utensil.pick.then_home (on by default): the meal's pick ends at feeding_start. Off: where the fork was lifted
+    clear of the holder, the meal's first move planned on from there."""
+    return bool(P().get("then_home", True))
+
+
 def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None = None, stop_after: str = "",
-            start_at: str = "") -> dict:
-    """The fork picked up: PICK_STEPS from start_at to stop_after (the whole routine: then home)."""
+            start_at: str = "", home: bool = True) -> dict:
+    """The fork picked up: PICK_STEPS from start_at to stop_after (the whole routine: then home). home False (the
+    meal's, with utensil.pick.then_home off): the whole routine ends where the fork was lifted clear of the holder, the
+    arm still holding the stand routine's fork (AtStand: the stand's column, its world), so the caller's next planned
+    move leaves the holder as the move home does; no way home kept (the put-back plans)."""
     need()
     r = Run(robot, arm, g, out, _recorded(step))
     if start_at in ("", "look", "hover"):
@@ -1493,9 +1502,14 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
     last = _steps(r, PICK, PICK_STEPS, start_at, stop_after)
     if stop_after:
         return dict(stopped_after=last, **({"opening_m": [round(float(v), 4) for v in r.h.centre]} if r.h else {}))
-    record.event("fork_picked_up", hole=r.h.to_json())
+    record.event("fork_picked_up", hole=r.h.to_json(), then_home=bool(home))
+    if not home:
+        save_state({k: v for k, v in state().items() if k != "way_home"})   # (none this pick: never an older one's)
+        log.info("    the fork held clear of its holder: on from here, not home (utensil.pick.then_home false)")
+        return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre], home=False)
     step("home", 0.8, "Going home with the fork")
-    _home(robot, arm)                                  # (the arm holding AtStand's fork: a fresh Arm is the meal's)
+    _home(robot, arm)                                  # (the arm holding AtStand's fork: start_meal sets the meal's
+                                                       # once the bowl is found)
     if retrace_on():
         keep_way_home(arm)
     return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre])
