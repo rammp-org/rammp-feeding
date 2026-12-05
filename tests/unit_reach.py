@@ -111,6 +111,57 @@ class Chain(unittest.TestCase):
             self.assertIsNone(reach.chain(arm, MEASURED))
             self.assertIsNone(reach.judge(arm))
 
+    def test_food_detect_start_inside_the_planners_margin_is_out_of_reach(self):
+        """Snorlax 2026-12-05: the bowl found, food_detect_start's joint 6 0.097 rad from its limit, inside the
+        planner's joint_limit_margin_rad 0.100: the planner refused it (GOAL_IN_LIMIT_MARGIN). The chain holds the goal
+        to the same margin (planner.joint_limit_margin_rad), so the check refuses what the planner would: before, it
+        kept only the limit itself there and passed it."""
+        import math
+        _, arm = an_arm()
+        xy = (0.60, -0.17)
+        read_at(xy)
+        with overlook(T2):
+            q = scene.overlook_joints(arm, xy)
+            j = 5                                        # (joint 6 put 0.097 rad from its limit, as on the robot)
+            q[j] = math.copysign(arm.limits[j] - math.degrees(0.097), q[j])
+            with mock.patch.object(scene, "overlook_joints", lambda arm_, bowl_xy=None: list(q)):
+                why = reach.chain(arm, xy)
+                self.assertIsNotNone(why)
+                self.assertIn("planner's joint-limit margin", why)
+                self.assertRegex(why, r"joint 6 .* 5\.56 deg from its limit")
+                with setting({"planner.joint_limit_margin_rad": 0.0}):   # (the old rule: the limit itself)
+                    self.assertNotIn("planner's joint-limit margin", reach.chain(arm, xy) or "")
+                short = reach.judge(arm)
+                self.assertIsNotNone(short)
+                self.assertIn("planner's joint-limit margin", short.why)
+
+    def test_a_move_over_the_found_bowl_refused_says_its_reach(self):
+        """The bowl found, then the planner refuses the move over it (cli.detect): reach.NoWayOver with the chain's
+        instruction (out of the chain's reach) or "Move the chair a little nearer the bowl" (the chain goes, the
+        planner still refuses) -- the engine's bowl_out_of_reach, never bowl_not_found."""
+        from rammp_feeding import cli
+        from rammp_feeding.arm import PlanError
+        robot, arm = an_arm()
+        read_at((0.60, -0.17))
+        refused = PlanError("to food_detect_start: cuRobo found no collision-free path: GOAL_IN_LIMIT_MARGIN")
+        real = Arm.travel
+
+        def travel(arm_, goal, label, *a, **k):
+            if label == "to food_detect_start":
+                raise refused
+            return real(arm_, goal, label, *a, **k)
+        with overlook(T2), setting({"workspace.bowl_centre_m": [0.60, -0.17]}), \
+                mock.patch.object(Arm, "travel", autospec=True, side_effect=travel), \
+                mock.patch("rammp_feeding.scene_camera.refine", lambda robot_, arm_: None):
+            with self.assertRaises(reach.NoWayOver) as e:
+                cli.detect(robot, arm)
+            self.assertEqual(e.exception.told, reach.MOVE_A_LITTLE)          # (the chain goes there)
+            self.assertIn("GOAL_IN_LIMIT_MARGIN", str(e.exception))
+            read_at(MEASURED)                                                # (out of the chain's reach: its words)
+            scene._RESOLVED.clear()
+            got = reach.no_way_over(arm, refused)
+            self.assertEqual(got.told, "Move closer, about 5 cm")
+
     def test_a_check_that_cannot_run_lets_the_meal_go_on(self):
         _, arm = an_arm()
         (state_dir() / "scene_state.json").unlink(missing_ok=True)

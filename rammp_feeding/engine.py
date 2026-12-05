@@ -55,8 +55,11 @@ def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
     """(error code, recoverable) for an action's failure: by the stage it failed in, a missing calibration, the robot
     unavailable -- and the fork's lift let go by the engine itself (fork.LiftRecovered: on its stand, retry)."""
     from rammp_feeding.fork import LiftRecovered
+    from rammp_feeding.reach import NoWayOver
     if isinstance(e, LiftRecovered):
         return "fork_pickup_failed", True
+    if isinstance(e, NoWayOver):                     # (the bowl found, the move over it refused: its reach, said so)
+        return "bowl_out_of_reach", True
     if isinstance(e, FileNotFoundError) or "not measured" in str(e) or "not calibrated" in str(e):
         return "not_set_up", False
     if robot_error and isinstance(e, robot_error):
@@ -176,13 +179,14 @@ class Feeding(CapabilityEngine):
             ui.moving(message, pct, name)
             log.info("  [%s] %s", action_id, message)
         roles = ("camera", "scene_camera") if action_id == "start_meal" and in_use() else ("camera",)
-        robot = None
+        robot = arm = None
 
         def do_work():
-            nonlocal robot
+            nonlocal robot, arm
             robot = self._robot(roles, check)
             step("setup", 0.0, "Getting the arm ready")
             arm = Arm(robot)
+            self._user_boxes(arm)
             if action_id == "start_meal":
                 return self._start_meal(robot, arm, ctx, step, ui)
             return self._finish_feeding(robot, arm, ctx, step)
@@ -193,8 +197,9 @@ class Feeding(CapabilityEngine):
             log.warning("  [%s] failed at %s: %s: %s", action_id, stage[0], error.error_code, error)  # plain words
             self._sync_fork_after(ctx)                                                                # to the panel
             if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
-                ui.error(ui_text.failure(error.error_code, str(error), fork_held=self._fork_held(),
-                                         food_on_fork=self._holding))
+                held = self._fork_held()
+                ui.error(ui_text.failure(error.error_code, str(error), fork_held=held, food_on_fork=self._holding,
+                                         near_user=self._near_user(arm) if held else None))
         try:
             result = ui.motion(f"{label}: the arm is moving.", do_work,
                                stopped_note=lambda: ui_text.stopped_note(self._fork_held(), self._holding))
@@ -204,8 +209,10 @@ class Feeding(CapabilityEngine):
             failed(error)
             raise
         except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
+            from rammp_feeding.reach import OutOfReach
             code, recoverable = error_code(stage[0], e, RobotError)
-            error = EngineError(code, str(e), recoverable=recoverable)
+            told = ui_text.TOLD + e.told if isinstance(e, OutOfReach) else ""      # (which way to move the chair)
+            error = EngineError(code, "%s -- %s" % (e, told) if told else str(e), recoverable=recoverable)
             failed(error)
             raise error
         finally:
@@ -220,7 +227,47 @@ class Feeding(CapabilityEngine):
         return result
 
     @staticmethod
-    def _fork_held() -> bool:
+    def _near_user(arm) -> bool | None:
+        """Whether the arm is at the user's side of a delivery (deliver.at_user); None when that cannot be read (only
+        ever for what a panel says)."""
+        if arm is None:
+            return None
+        try:
+            from rammp_feeding.deliver import at_user
+            return at_user(arm)
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _user_boxes(arm) -> None:
+        """The user's boxes (scene.measured_mouth: a module global, so they outlive an action in this long-lived node)
+        kept into a new action only where the arm is still at the user's side of a delivery (a meal stopped or failed
+        there: the way back plans with them); else dropped -- never carried into the put-back, home or the next meal."""
+        from rammp_feeding import scene
+        if scene.user_mouth() is not None and Feeding._near_user(arm) is not True:
+            log.info("  the user's boxes from an earlier delivery dropped (the arm is not at the user)")
+            scene.measured_mouth(None)
+
+    def _away_from_user(self, robot, arm, step, pct: float) -> None:
+        """Before a put-back: from at or near the user (deliver.at_user: a meal stopped or failed at the mouth or the
+        delivery look), first back the way the arm came -- the retract the bite loop uses (straight back to the
+        delivery look, then the planned way to food_detect_start), its back-off waiting for the fork to be let go --
+        so the put-back starts over the bowl, not with a long way round from the user's face."""
+        from rammp_feeding import scene
+        from rammp_feeding.config import cfg
+        from rammp_feeding.deliver import back_off, retract
+        if self._near_user(arm) is not True:
+            return
+        step("retract", pct, "Moving back over the bowl")
+
+        def say(text):
+            step("retract", pct, text)
+        try:
+            retract(robot, arm, say)
+        except FileNotFoundError:                   # (no bowl read: back to the delivery look, then the put-back)
+            Te, Re = arm.tool(scene.deliver_joints())
+            back_off(arm, Te, Re, float(cfg.delivery.retract.back_off_mps), "back to the delivery look", say)
+            scene.measured_mouth(None)
         """The fork in the gripper, as its own state says (fork.holding()); False when that cannot be read."""
         from rammp_feeding import fork
         try:
@@ -272,6 +319,7 @@ class Feeding(CapabilityEngine):
         arm.hold(None)                               # the meal's fork from here: the pick's AtStand (the stand's
                                                      # column, its world without the stand) is for leaving the holder
         meal = self._feed_loop(robot, arm, ctx, step, ui)
+        self._away_from_user(robot, arm, step, 0.88)
         step("put_down_fork", 0.9, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)                         # (cleared already at the put-back's way home: a no-op then)
@@ -333,6 +381,7 @@ class Feeding(CapabilityEngine):
                 ctx.write_world_state(gripper={"holding": None})
                 log.info("  world state: the gripper holds nothing (the fork was on its stand already)")
             return {"put_down": True, "already_on_stand": True}
+        self._away_from_user(robot, arm, step, 0.3)
         step("put_down_fork", 0.5, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)
@@ -453,7 +502,8 @@ class Feeding(CapabilityEngine):
                      open_timeout_s=max(float(N.open_mouth_timeout_s) - found_s, float(N.open_mouth_min_s)),
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),
                      step=lambda name: step("deliver", *stages[name]),
-                     fingers=self._gripper().position if fork.held_check_on() else None)
+                     fingers=self._gripper().position if fork.held_check_on() else None,
+                     say=lambda text: step("deliver", 0.9, text))
         if rc == 0:
             self._holding = False
             return {"bite_taken": True}

@@ -597,5 +597,96 @@ class MealPickThenBowl(unittest.TestCase):
         self.assertFalse(fork.holding())
 
 
+class FromTheUser(unittest.TestCase):
+    """Snorlax 2026-12-05, after a bite whose back-off was refused at the mouth: finish_feeding planned from the user's
+    face straight to the holder (the long way round), and the user's boxes, kept from that delivery, then made home
+    unreachable ("goal collides with user_torso"). Now: a put-back from at the user first retracts over the bowl (the
+    bite loop's retract), the user's boxes are dropped once there, and a new action never starts with them unless the
+    arm is still at the user."""
+
+    def at_the_mouth(self):
+        import json
+        import time
+        import numpy as np
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import fork, scene
+        from rammp_feeding.arm import Arm
+        from rammp_feeding.config import state_dir
+        from rammp_feeding.deliver import approach
+        sc = Scene()
+        robot = FakeRobot(sc, scene.captured("home"))
+        fork.save_state(dict(holding=False))
+        g = fork.Gripper(robot.gripper, robot.gripper_position)
+        fork.pick_up(robot, Arm(robot), g)                              # (the fork held, its stand known)
+        (state_dir() / "scene_state.json").write_text(json.dumps(dict(
+            bowl_xy=list(sc.bowl_xy), table_z=sc.table_z, bowl_top_z=sc.table_z + sc.rim_height,
+            rim_radius_m=sc.bowl_radius, t=time.time())))
+        robot.raw = np.radians(scene.captured("deliver"))               # (at the delivery look, as after the swing)
+        arm = Arm(robot)
+        scene.measured_mouth(sc.mouth, [-1.0, 0.0, 0.0])
+        approach(arm, np.array(sc.mouth))
+        return robot, arm, g
+
+    def test_finish_feeding_from_the_mouth_goes_back_over_the_bowl_first(self):
+        from rammp_feeding import fork, scene
+        from rammp_feeding.arm import Arm
+        from rammp_feeding.deliver import at_user
+        robot, arm, g = self.at_the_mouth()
+        self.assertTrue(at_user(arm))
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen = "fork_1", "fork"
+        ctx = types.SimpleNamespace(update_object=lambda *a, **k: True, write_world_state=lambda **k: True,
+                                    cancelled=lambda: False)
+        travels, steps, mouths = [], [], []
+        real = Arm.travel
+
+        def travel(arm_, goal, label, *a, **k):
+            travels.append(label)
+            mouths.append(scene.user_mouth() is not None)
+            return real(arm_, goal, label, *a, **k)
+        with mock.patch.object(engine.Feeding, "_gripper", lambda self_: g), \
+                mock.patch.object(Arm, "travel", autospec=True, side_effect=travel):
+            engine.Feeding._user_boxes(arm)                             # (at the user: kept for the way back)
+            self.assertIsNotNone(scene.user_mouth())
+            got = e._finish_feeding(robot, arm, ctx, lambda *a: steps.append(a[:3]))
+        self.assertTrue(got["put_down"])
+        self.assertFalse(fork.holding())
+        self.assertEqual(travels[0], "back to food_detect_start", travels)
+        self.assertTrue(mouths[0])                                      # (the way back planned with the user in it)
+        self.assertFalse(any(mouths[1:]), list(zip(travels, mouths)))   # (the put-back and home: never)
+        self.assertIn(("retract", 0.3, "Moving back over the bowl"), steps)
+        self.assertLess(steps.index(("retract", 0.3, "Moving back over the bowl")),
+                        steps.index(("put_down_fork", 0.5, "Putting the fork back")))
+        self.assertIsNone(scene.user_mouth())
+
+    def test_a_new_action_away_from_the_user_drops_their_boxes(self):
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import scene
+        from rammp_feeding.arm import Arm
+        from rammp_feeding.deliver import at_user
+        sc = Scene()
+        for pose in ("home", "overlook"):
+            arm = Arm(FakeRobot(sc, scene.captured(pose)))
+            self.assertFalse(at_user(arm), pose)
+            scene.measured_mouth(sc.mouth, [-1.0, 0.0, 0.0])
+            engine.Feeding._user_boxes(arm)
+            self.assertIsNone(scene.user_mouth(), pose)
+            self.assertFalse(any(o["name"].startswith("user_") for o in scene.world()["obstacles"]))
+        arm = Arm(FakeRobot(sc, scene.captured("deliver")))           # (at the delivery look: kept)
+        self.assertTrue(at_user(arm))
+        scene.measured_mouth(sc.mouth, [-1.0, 0.0, 0.0])
+        engine.Feeding._user_boxes(arm)
+        self.assertIsNotNone(scene.user_mouth())
+        scene.measured_mouth(None)
+
+    def test_the_bowl_found_and_the_move_over_it_refused_is_bowl_out_of_reach(self):
+        from rammp_feeding.arm import MoveError
+        from rammp_feeding.reach import NoWayOver
+        self.assertEqual(engine.error_code("detect", NoWayOver("the move over the bowl refused (GOAL_IN_LIMIT_MARGIN)",
+                                                               "Move closer, about 5 cm")),
+                         ("bowl_out_of_reach", True))
+        self.assertEqual(engine.error_code("detect", MoveError("no bowl in view")), ("bowl_not_found", True))
+
+
 if __name__ == "__main__":
     unittest.main()
