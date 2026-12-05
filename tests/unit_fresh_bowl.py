@@ -1,0 +1,168 @@
+"""Each meal's bowl measured fresh at its start (perception.fork_look_bowl, rammp_feeding/scene_camera.py from_fork_look,
+site_bowl), offline on Snorlax's arm model and poses (RAMMP_TEST_SITE=snorlax: its fork_look, its wrist mount, the
+0.145 m table) with tests/fake_robot.py's wrist camera rendering the container from fork_look:
+  - the container 10 cm from where it is laid (workspace.bowl_centre_m) and in fork_look's frame: read there, written as
+    the first look's (scene_state.json: source fork_look, its time), and the first look ("to look at the bowl") aimed at
+    the measured place, not the laid one; rammp detect's line says so
+  - no container in the frame: the laid place, said as the fallback with why; no reading this meal (the pick skipped),
+    or one older than max_age_s (another meal's), or the switch off: the same
+  - the sanity limits (choose / not_the_bowl): the fit round the lid the tub stands on (radius 0.078) loses to the
+    container's (0.054), and alone is refused; off the table, too far from where it is laid, the fork's holder, a table
+    or a height that is not the site's; only with no scene camera
+(RAMMP_TEST_SITE=snorlax python3 tests/unit_fresh_bowl.py)"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import unittest
+from unittest import mock
+
+assert os.environ.get("RAMMP_TEST_SITE") == "snorlax", "RAMMP_TEST_SITE=snorlax python3 tests/unit_fresh_bowl.py"
+import fixture  # noqa: F401,E402  (the test site: before rammp_feeding is imported)
+import numpy as np  # noqa: E402
+
+from fake_robot import FakeRobot, Scene  # noqa: E402
+from rammp_feeding import scene, scene_camera  # noqa: E402
+from rammp_feeding.arm import Arm  # noqa: E402
+from rammp_feeding.config import cfg, state_dir  # noqa: E402
+from unit_motion import setting  # noqa: E402
+
+TABLE = 0.145
+BOWL = (0.70, -0.20)                          # where the container is ...
+LAID = [0.60, -0.20]                          # ... and where the site says it is laid: 10 cm nearer
+DAY = {"workspace.bowl_centre_m": LAID, "bowl.rim_radius_m": 0.053, "bowl.height_m": 0.056}
+
+
+def at_fork_look(bowl_xy=BOWL):
+    """The fake robot at fork_look over Snorlax's table, the container (rim radius 0.053, 56 mm high) at bowl_xy."""
+    robot = FakeRobot(Scene(table_z=TABLE, bowl_xy=bowl_xy, bowl_radius=0.053, rim_height=0.056, piece_xy=bowl_xy),
+                      scene.captured("fork_look"))
+    return robot, Arm(robot)
+
+
+def state() -> dict:
+    return json.loads((state_dir() / "scene_state.json").read_text())
+
+
+def aimed_at(arm) -> np.ndarray:
+    """Where the first look's optical axis meets the table: the middle of the wrist camera's image."""
+    T, R = scene.overlook_goal(arm)
+    o, a = T + R @ scene.cam_in_tool(), R @ scene.cam_rot()[:, 2]
+    return (o + a * (TABLE - o[2]) / a[2])[:2]
+
+
+class Day(unittest.TestCase):
+    def setUp(self):
+        self._day = setting(DAY)
+        self._day.__enter__()
+        self.addCleanup(self._day.__exit__, None, None, None)
+        scene._RESOLVED.clear()
+
+
+class FreshAtStart(Day):
+    def test_the_first_look_aims_at_the_container_as_fork_look_saw_it_not_where_it_is_laid(self):
+        robot, arm = at_fork_look()
+        seen = scene_camera.from_fork_look(robot, arm, holder_xy=None)
+        self.assertIn("bowl_xy", seen, seen)
+        self.assertLess(np.hypot(*np.subtract(seen["bowl_xy"], BOWL)), 0.005, seen)
+        self.assertLess(abs(seen["rim_radius_m"] - 0.053), 0.01, seen)
+        with self.assertLogs("rammp", "INFO") as logs:
+            scene_camera.locate(robot, None, fresh=seen)
+        self.assertRegex("\n".join(logs.output), r"from fork_look at this meal's start .*100 mm from where it is laid")
+        st = state()
+        self.assertEqual(st["source"], "fork_look")
+        self.assertNotIn("fallback", st)
+        self.assertAlmostEqual(st["measured_at"], seen["t"])
+        self.assertEqual(scene.workspace()["source"], "fork_look")
+        self.assertLess(np.hypot(*(aimed_at(arm) - BOWL)), 0.005)          # the first look over the container ...
+        self.assertGreater(np.hypot(*(aimed_at(arm) - LAID)), 0.095)       # ... not over where it is laid
+        self.assertAlmostEqual(scene.workspace()["error_m"], float(cfg.workspace.bowl_centre_error_m))
+
+    def test_rammp_detect_says_where_its_first_look_came_from(self):
+        from rammp_feeding import cli
+        robot, arm = at_fork_look()
+        scene_camera.locate(robot, None, fresh=scene_camera.from_fork_look(robot, arm))
+        arm.travel = lambda *a, **k: None                                   # (the move itself: not this test's)
+        with self.assertLogs("rammp", "INFO") as logs, \
+                mock.patch.object(scene, "overlook_joints", lambda arm, bowl_xy=None: arm.q()):
+            cli.detect(robot, arm, plan=True)
+        self.assertRegex(logs.output[0], r"the bowl at \(0\.70\d, -0\.\d+\).*the first look: seen from fork_look")
+
+    def test_no_container_in_the_frame_falls_back_to_where_it_is_laid_and_says_so(self):
+        robot, arm = at_fork_look((0.95, -0.55))                           # (out of fork_look's view)
+        seen = scene_camera.from_fork_look(robot, arm)
+        self.assertIn("none", seen)
+        with self.assertLogs("rammp", "INFO") as logs:
+            scene_camera.locate(robot, None, fresh=seen)
+        self.assertRegex("\n".join(logs.output), r"FALLBACK, the bowl where it is laid .*sees no bowl from fork_look")
+        st = state()
+        self.assertEqual((st["source"], st["bowl_xy"]), ("site", LAID))
+        self.assertIn("sees no bowl from fork_look", st["fallback"])
+        self.assertLess(np.hypot(*(aimed_at(arm) - LAID)), 0.005)
+
+    def test_no_reading_this_meal_or_another_meals_is_never_used(self):
+        robot, arm = at_fork_look()
+        seen = scene_camera.from_fork_look(robot, arm)
+        scene_camera.locate(robot, None, fresh=None)                         # (the pick skipped or stopped)
+        self.assertIn("no look at fork_look this meal", state()["fallback"])
+        old = dict(seen, t=seen["t"] - 301.0)                                # (another meal's)
+        scene_camera.locate(robot, None, fresh=old)
+        self.assertEqual(state()["bowl_xy"], LAID)
+        self.assertRegex(state()["fallback"], r"301 s old")
+
+    def test_off_or_with_a_scene_camera_no_reading_is_taken(self):
+        self.assertTrue(scene_camera.fork_look_on())
+        with setting({"perception.fork_look_bowl.use": False}):
+            self.assertFalse(scene_camera.fork_look_on())
+            robot, _ = at_fork_look()
+            scene_camera.locate(robot, None, fresh=None)
+            self.assertEqual(state()["fallback"], "perception.fork_look_bowl.use false")
+        with setting({"perception.scene.use": True}):
+            self.assertFalse(scene_camera.fork_look_on())
+
+    def test_the_pick_keeps_its_reading_and_a_failed_one_never_stops_it(self):
+        from rammp_feeding import fork
+        robot, arm = at_fork_look()
+        hole = fork.Hole(np.array([0.45, 0.05, 0.25]), np.array([1.0, 0.0, 0.0]), (0.024, 0.058), 0.046)
+        seen = fork.bowl_from_here(robot, arm, hole)
+        self.assertLess(np.hypot(*np.subtract(seen["bowl_xy"], BOWL)), 0.005, seen)
+        robot.detect = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SAM3 is not up"))
+        self.assertIn("SAM3 is not up", fork.bowl_from_here(robot, arm, hole)["none"])
+        with setting({"perception.fork_look_bowl.use": False}):
+            self.assertIsNone(fork.bowl_from_here(robot, arm, hole))
+
+
+def fit(xy=BOWL, r=0.054, table=TABLE, top=TABLE + 0.056):
+    return dict(bowl_xy=list(xy), rim_radius_m=r, table_z=table, bowl_top_z=top)
+
+
+class Limits(Day):
+    def test_the_lid_ring_loses_to_the_container_and_alone_is_refused(self):
+        lid, tub = fit((0.69, -0.21), 0.078), fit(BOWL, 0.054)
+        best, _ = scene_camera.choose([lid, tub])
+        self.assertIs(best, tub)
+        best, fits = scene_camera.choose([fit((0.69, -0.21), 0.078)])
+        self.assertIsNone(best)
+        self.assertRegex(fits[0]["rejected"], r"rim radius 0\.078 m is not the bowl's 0\.053")
+
+    def test_of_two_alike_the_nearer_where_it_is_laid(self):
+        a, b = fit((0.75, -0.20), 0.053), fit((0.65, -0.20), 0.053)
+        self.assertIs(scene_camera.choose([a, b])[0], b)
+
+    def test_each_limit(self):
+        for f, why in ((fit((1.20, -0.20)), r"off the table"),
+                       (fit((0.85, 0.05)), r"mm from where it is laid .* more than 300"),
+                       (fit(table=TABLE + 0.08, top=TABLE + 0.136), r"the table round it reads z 0\.225"),
+                       (fit(top=TABLE + 0.12), r"stands 0\.120 m over the table")):
+            self.assertRegex(scene_camera.not_the_bowl(f) or "", why)
+        self.assertRegex(scene_camera.not_the_bowl(fit((0.72, -0.18)), holder_xy=(0.70, -0.20)) or "", r"holder")
+        self.assertIsNone(scene_camera.not_the_bowl(fit()))
+        self.assertIsNone(scene_camera.not_the_bowl(fit((0.501, -0.187))))   # (2026-12-05's: the near edge, 0.50 -0.10)
+        with setting({"perception.fork_look_bowl.max_from_laid_m": 0.05}):
+            self.assertRegex(scene_camera.not_the_bowl(fit()) or "", r"100 mm from where it is laid")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,8 +17,12 @@ and UI bridge with feeding `:latest` in Docker, with no arm. **Not yet run from 
    (`uv run scripts/set_robot.py december_2026/config/robots/gen_1_5`), and
    `config/robots/gen_1_5/curobo/task_worlds` is writable by uid 1000 (#228's write check). Without it, every planned
    move fails: "The planner couldn't load the feeding area's obstacles."
-3. The fork is in its holder, the bowl is on the table where `workspace.bowl_centre_m` says, and the user is seated
-   facing the delivery look.
+3. The fork is in its holder, the bowl is on the table beside it, and the user is seated facing the delivery look.
+   With no scene camera, each Start measures the bowl from the fork pick's look at `fork_look`
+   (`perception.fork_look_bowl`), so the bowl must be in that view; the log says "the bowl from fork_look: ..." and
+   then either "the bowl as the wrist camera saw it from fork_look at this meal's start" or "FALLBACK, the bowl where
+   it is laid (workspace.bowl_centre_m; ...why...)". `rammp find-fork` at `fork_look` shows the same reading without
+   moving.
 4. The arm is not e-stopped and has no faults.
 
 ## Bring it up

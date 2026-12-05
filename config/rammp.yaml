@@ -429,7 +429,8 @@ perception:
   food_left_inner_frac: 0.6     # stands this far above its floor -- else "food left, none pickable" (exit 5). An empty
                                 # dark bowl: 3.6 % (its walls and inner ring, depth noise); a 20-30 mm piece counts
   scene:                        # the fixed scene camera (rammp locate-scene)
-    use: true                   # false: no scene camera -- each meal's first look is over workspace.bowl_centre_m, the
+    use: true                   # false: no scene camera -- each meal's first look is over the bowl as the fork pick saw
+                                # it from fork_look (fork_look_bowl, below), else over workspace.bowl_centre_m, the
                                 # bowl's size from its profile (bowl.rim_radius_m, bowl.height_m) on the site's table
                                 # (workspace.table_height_m), and the wrist camera measures it from there
     bowl_prompts: [dish, bowl, bowl with a glass jar]   # SAM3's words for the bowl (from the side a bowl reads as a
@@ -437,6 +438,22 @@ perception:
     score_threshold: 0.3
     max_bowl_height_m: 0.20     # inside its mask, the bowl is what stands this high at most above the table ...
     max_bowl_radius_m: 0.15     # ... and a circle through its rim wider than this is not a bowl's (both cameras)
+  fork_look_bowl:               # with no scene camera (scene.use false): each meal's bowl measured fresh at its start, from
+                                # the fork pick's own look at fork_look (no extra arm motion: SAM3 with bowl_prompts and
+                                # the scene camera's rim fit on that frame), and the first look aimed there; the chair
+                                # parks somewhere new each time. None seen (or the pick skipped): bowl_centre_m, the
+                                # fallback, said as such in the log and in scene_state.json (source, fallback)
+    use: true                   # false: the first look over workspace.bowl_centre_m, as before
+    rim_radius_tol_m: 0.02      # sanity limits on what it reads: the rim's radius within this of bowl.rim_radius_m
+                                # (a fit round the lid the tub stands on reads 0.075-0.081; of several, the one nearest
+                                # the profile's radius is taken) ...
+    height_tol_m: 0.04          # ... its top over the table within this of bowl.height_m ...
+    table_tol_m: 0.05           # ... the table round it within this of workspace.table_height_m ...
+    max_from_laid_m: 0.30       # ... within this of workspace.bowl_centre_m (generous: the chair moves) ...
+    min_from_holder_m: 0.08     # ... at least this from the fork's opening just found (blue words: the holder's blue) ...
+    extent_margin_m: 0.10       # ... and on the table (workspace.table_extent_m), widened by this: the table's edges
+                                # were measured with the chair where it was then
+    max_age_s: 300.0            # never another meal's: a reading older than this is not used
   wrist_calibration:            # the ChArUco board: rammp calibrate-wrist (the wrist camera's mount) and calibrate-scene
     squares: [7, 9]             # across, down (rammp calibrate-wrist --board prints it)
     square_m: 0.025             # SITE: a square's side as printed -- measure across all of them (printers scale)

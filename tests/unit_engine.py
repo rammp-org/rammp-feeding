@@ -340,6 +340,29 @@ class MealLoop(unittest.TestCase):
         sleep.assert_called_once_with(1.0)
 
 
+class FreshBowlAtStart(unittest.TestCase):
+    """start_meal's first look: the bowl as this meal's own fork pick saw it from fork_look (perception.fork_look_bowl)
+    goes to the meal's locate, never another meal's (tests/unit_fresh_bowl.py: the reading and its fallback)."""
+
+    def test_the_picks_reading_reaches_locate(self):
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, seen, got = "fork-1", {"bowl_xy": [0.7, -0.2], "t": 1.0}, {}
+        picks = iter([{"holding": True, "bowl": seen}, {"holding": False}])
+        arm = types.SimpleNamespace(hold=lambda held: None)
+
+        def locate(robot, out, fresh=None):
+            got["fresh"] = fresh
+            return {"bowl_xy": [0.7, -0.2]}
+        from rammp_feeding import cli, scene_camera
+        with mock.patch.object(engine.Feeding, "_fork", lambda self, *a: next(picks)), \
+                mock.patch.object(engine.Feeding, "_sync_fork", lambda self, ctx: None), \
+                mock.patch.object(engine.Feeding, "_feed_loop", lambda self, *a: {"bites": 0}), \
+                mock.patch.object(scene_camera, "locate", locate), mock.patch.object(cli, "detect"):
+            res = e._start_meal(None, arm, None, lambda *a: None, None)
+        self.assertIs(got["fresh"], seen)
+        self.assertEqual(res["bowl_xy_m"], [0.7, -0.2])
+
+
 class _Reached(Exception):
     """OVER done: the bite stopped there (measure: the wrist camera's reading, not this test's)."""
 
@@ -464,7 +487,8 @@ class MealPickThenBowl(unittest.TestCase):
             travels.append((label, list(arm_.q()), k.get("tilt_cap"), arm_.held, arm_.tip()))
             return real_travel(arm_, goal, label, *a, **k)
 
-        def located(robot_, out):
+        def located(robot_, out, fresh=None):
+            self.assertIsNone(fresh)                                    # (a scene camera here: no look from fork_look)
             st = dict(bowl_xy=list(sc.bowl_xy), table_z=sc.table_z, bowl_top_z=sc.table_z + sc.rim_height,
                       rim_radius_m=sc.bowl_radius, t=time.time())
             (state_dir() / "scene_state.json").write_text(json.dumps(st))
