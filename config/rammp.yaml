@@ -316,7 +316,29 @@ acquisition:
     backoff_from: 0.2           # fraction of the scoop before moving across (end_over bowl_centre)
     lift_m: 0.04                # the scoop ends with the piece this far over the free-space tip floor above the bowl's
                                 # centre (its top + min_tip_above_bowl_m + the scene camera's error_m)
-  precheck:                     # before the plunge starts: the plunge, the scoop and the lift planned as one motion and
+    turn_after_tip_clears_m: null  # null: the turn from the scoop's start (as rot_exp has it). A number: straight up,
+                                # the utensil as the plunge (or the break) left it, until the tines' tips are this far
+                                # over the bowl's top (the fork's block, level, hangs ~44 mm under its tips: 0.05 keeps
+                                # it off the rim), the turn (rot_exp) in the rest of the rise. Refused before the plunge
+                                # if lift_m ends the rise sooner
+    plan_level: false           # OFF by default. true (with turn_after_tip_clears_m): a scoop the arm cannot follow
+                                # from where it starts (joint 6 at its limit), or whose scoop or lift takes a limited
+                                # joint inside precheck.joint_margin_deg, is not refused: its straight part runs, then
+                                # the turn to the same end pose is a planned free-space move (the planner may change the
+                                # arm's shape; its usual checks), planned before the plunge for the pre-check; event
+                                # scoop_route (continuation / planned, and why). The planned move starts where
+                                # the tips clear: give turn_after_tip_clears_m more than min_tip_above_bowl_m + the
+                                # camera's error, or it starts under the floor its own check keeps
+  break:                       # OFF by default. true: where the plunge ends, before the scoop's rise, the utensil tilts
+    use: false                  # in place, nothing risen -- a stab's piece pried off the bowl's floor (its suction) before
+    turn_deg: 3.0               # it is lifted. turn_deg about the base's x axis, the scoop's sign rule (+: the tines
+    pivot: tip                  # toward +y); about pivot: tip (the tines' tips stay put, the piece levered about its low
+    speed_dps: 10.0             # point) or piece (its centre, as the scoop turns about); at speed_dps (the utensil's
+    hold_s: 0.2                 # peak rate, a smoothstep in and out); held hold_s; back: true turns back to the plunge's
+    back: true                  # orientation before the scoop (which then runs as without it), false: the scoop starts
+    waypoints: 10               # tilted. Planned with the plunge and the scoop (the pre-check covers it); guarded as the
+                                # scoop is (guards.torque_step_nm.scoop, the pivot kept on its place); event `break`
+  precheck:                   # before the plunge starts: the plunge, the scoop and the lift planned as one motion and
                                 # checked as they will run, so a refusal comes with nothing in the food (event precheck)
     use: true                   # the checks each part already gets when it starts (joint limits, our tip floor, the
                                 # utensil against our boxes), run on all three before the plunge -- the scoop's and the
