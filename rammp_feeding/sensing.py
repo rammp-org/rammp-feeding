@@ -18,6 +18,8 @@ use(Sensing(...)) puts any set of them in place (the tests' own); use(None) goes
 
 from __future__ import annotations
 
+import logging
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -38,15 +40,39 @@ class Sensing:
 
 
 _FACE: dict = {}
+_FACE_LOCK = threading.Lock()
 _USE: dict = {"sensing": None}
+log = logging.getLogger("rammp")
 
 
 def _real_face(arm):
-    """MediaPipe's landmarker, loaded once (about a second) and kept."""
-    if "face" not in _FACE:
-        from rammp_feeding.face import Face
-        _FACE["face"] = Face()
-    return _FACE["face"]
+    """MediaPipe's landmarker, loaded once (about a second) and kept; a caller while warm_face loads it waits for it."""
+    with _FACE_LOCK:
+        if "face" not in _FACE:
+            from rammp_feeding.face import Face
+            _FACE["face"] = Face()
+        return _FACE["face"]
+
+
+def warm_face() -> threading.Thread | None:
+    """node.warm_face (on): the real face landmarker (MediaPipe's import and model, 1.5-2.5 s on Snorlax: most of the
+    first bite's 3.5 s between the scoop and the swing, 0.9 s on later bites) loaded on a thread at the meal's start,
+    while the arm picks the fork; nothing else changes (the same Face, the first delivery waits on it if still loading).
+    None when off, already loaded, or the face is a fake. A failure is logged and left to the delivery, as before."""
+    from rammp_feeding.config import cfg
+    if not bool(cfg.get("node.warm_face", True)) or now().face is not _real_face or "face" in _FACE:
+        return None
+
+    def load():
+        try:
+            t0 = time.time()
+            _real_face(None)
+            log.info("  the face landmarker loaded ahead of the first bite (%.1f s, node.warm_face)", time.time() - t0)
+        except Exception as e:  # noqa: BLE001          (the delivery loads it again and says why)
+            log.warning("  the face landmarker did not load ahead of the first bite: %s", e)
+    t = threading.Thread(target=load, name="warm_face", daemon=True)
+    t.start()
+    return t
 
 
 def _real_under(robot, arm, out, name):

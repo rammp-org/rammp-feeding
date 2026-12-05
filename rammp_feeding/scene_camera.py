@@ -182,11 +182,10 @@ def choose(fits: list, holder_xy=None) -> tuple[dict | None, list]:
                                   np.hypot(m["bowl_xy"][0] - laid[0], m["bowl_xy"][1] - laid[1]))), fits
 
 
-def from_fork_look(robot, arm, holder_xy=None, out: Path | None = None) -> dict:
-    """The bowl as the wrist camera sees it from where the arm is now (fork_look, at the fork pick: the container beside
-    the holder, about 0.35-0.5 m away): SAM3 with perception.bowl_prompts, its depth through the measured mount, locate's
-    own rim fit, the utensil's image region left out (as refine), held to the sanity limits (choose). Never moves.
-    -> dict(bowl_xy, rim_radius_m, table_z, bowl_top_z, range_m, t), or dict(none=why)."""
+def fork_look_reading(robot, arm, out: Path | None = None) -> dict:
+    """from_fork_look's camera part, the arm still at fork_look: a colour frame, the depth median, SAM3 with
+    perception.bowl_prompts and each mask's rim fit (the utensil's image region left out) -> dict(fits, o, q). Needs
+    no opening: the pick runs it beside the holder's find (fork.hover_step), the opening applied after (from_fork_look)."""
     from rammp_feeding.scene import camera_pose
     q = arm.q()
     cam, model = robot.cameras["camera"], robot.camera_model("camera")
@@ -203,7 +202,19 @@ def from_fork_look(robot, arm, holder_xy=None, out: Path | None = None) -> dict:
     ute[y1:y2, x1:x2] = True
     fits = [dict(bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)), label=d.label,
                  score=round(float(d.score), 2)) for d in dets]
-    best, fits = choose(fits, holder_xy)
+    return dict(fits=fits, o=o, q=q)
+
+
+def from_fork_look(robot, arm, holder_xy=None, out: Path | None = None, reading: dict | None = None) -> dict:
+    """The bowl as the wrist camera sees it from where the arm is now (fork_look, at the fork pick: the container beside
+    the holder, about 0.35-0.5 m away): SAM3 with perception.bowl_prompts, its depth through the measured mount, locate's
+    own rim fit, the utensil's image region left out (as refine), held to the sanity limits (choose). Never moves.
+    reading: fork_look_reading's, taken already (beside the holder's find); None: taken here.
+    -> dict(bowl_xy, rim_radius_m, table_z, bowl_top_z, range_m, t), or dict(none=why)."""
+    if reading is None:
+        reading = fork_look_reading(robot, arm, out)
+    o, q = reading["o"], reading["q"]
+    best, fits = choose(reading["fits"], holder_xy)
     for m in fits:
         log.info("    fork_look: %s %.2f %s", m["label"], m["score"], "the bowl" if m is best else m.get("rejected"))
     if best is None:
@@ -341,6 +352,30 @@ def refine(robot, arm) -> dict:
     f.write_text(json.dumps(st, indent=1))
     record.event("refined", **st)
     return st
+
+
+def skip_wrist_look() -> str | None:
+    """perception.fork_look_bowl.skip_wrist_look (off by default): this meal's bowl read from fork_look (scene_state.json
+    source fork_look: fresh, within max_age_s, through choose's limits -- never the laid place's fallback, never a scene
+    camera's) taken as the wrist camera's reading from over it, so rammp detect's second look (refine: about 3 s on
+    Snorlax, 1-4 mm off fork_look's in the 2026-12-05 runs) is skipped: its rim radius and table as fork_look measured
+    them, refined_by said so (scene.workspace's error_m: perception.wrist_bowl_error_m, as after refine). Returns why
+    it was skipped, or None (refine runs, as before)."""
+    if not bool(_fb("skip_wrist_look", False)):
+        return None
+    f = state_dir() / "scene_state.json"
+    st = read_json(f)
+    if st.get("source") != "fork_look" or "measured" not in st or st.get("fallback"):
+        return None
+    m = st["measured"]
+    st.update(rim_radius_m=float(m["rim_radius_m"]), table_z=float(m["table_z"]),
+              scene_bowl_xy=list(st.get("scene_bowl_xy", st["bowl_xy"])), refined_by="fork_look (wrist look skipped)")
+    f.write_text(json.dumps(st, indent=1))
+    record.event("refined", **st)
+    why = "the bowl as read from fork_look %.0f s ago (perception.fork_look_bowl.skip_wrist_look)" % (
+        time.time() - float(st.get("measured_at", st["t"])))
+    log.info("  the wrist camera's look over the bowl skipped: %s; rim radius %.3f m", why, st["rim_radius_m"])
+    return why
 
 
 # ------------------------------------------------------------------ calibration

@@ -134,7 +134,7 @@ def detect(robot, arm, plan: bool = False, line_up=None) -> None:
     engine's line-up: it returns at their yes), or with no line_up (the CLI) the move is refused with what to do, the
     arm left at the first look."""
     from rammp_feeding import reach
-    from rammp_feeding.scene_camera import refine
+    from rammp_feeding.scene_camera import refine, skip_wrist_look
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look: %s, %s)", *ws["bowl_xy"], ws["table_z"],
              {"site": "where it is laid", "fork_look": "seen from fork_look"}.get(ws["source"], ws["source"]),
@@ -142,7 +142,8 @@ def detect(robot, arm, plan: bool = False, line_up=None) -> None:
     over_bowl(arm, lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q())))
     if plan:
         return
-    refine(robot, arm)
+    if skip_wrist_look() is None:                      # (perception.fork_look_bowl.skip_wrist_look: fork_look's own)
+        refine(robot, arm)
     short = reach.judge(arm) if reach.on() else None
     if short is not None:
         if line_up is None:

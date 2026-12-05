@@ -61,6 +61,7 @@ import json
 import logging
 import math
 import time
+from concurrent.futures import wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -978,18 +979,36 @@ class Run:
         save_state(dict(state(), hole=self.h.to_json(), R=self.R.round(6).tolist(), stand=self.h.to_json(), **kw))
 
 
-def bowl_from_here(robot, arm: Arm, h: Hole | None, out: Path | None = None) -> dict | None:
+def bowl_from_here(robot, arm: Arm, h: Hole | None, out: Path | None = None, reading=None) -> dict | None:
     """The food's bowl from fork_look, the arm still there (scene_camera.from_fork_look: perception.fork_look_bowl, on
     with no scene camera), the opening just found kept out of it; None when off. Never stops the pick: a reading that
-    fails is dict(none=why)."""
+    fails is dict(none=why). reading: bowl_look_started's future (its camera part taken beside the holder's find)."""
     from rammp_feeding import scene_camera
     if not scene_camera.fork_look_on():
         return None
     try:
-        return scene_camera.from_fork_look(robot, arm, None if h is None else h.centre[:2], out)
+        return scene_camera.from_fork_look(robot, arm, None if h is None else h.centre[:2], out,
+                                           reading=None if reading is None else reading.result())
     except Exception as e:  # noqa: BLE001              (the bowl's reading is never in the way of the pick)
         log.info("  the bowl from fork_look: none -- the reading failed (%s)", e)
         return dict(none="the reading from fork_look failed (%s)" % e)
+
+
+def bowl_look_started(robot, arm: Arm, out: Path | None = None):
+    """perception.fork_look_bowl.beside_find (on): the bowl's camera part from fork_look (scene_camera.fork_look_reading:
+    its frames and SAM3) started on a thread as the holder's find starts, the two reading the same still frames -- the
+    arm waits at fork_look for both (hover_step), the opening applied to the bowl's fits after. A future, or None
+    (off, or no bowl read from fork_look): bowl_from_here reads it there, as before. 2026-12-05 Snorlax: the find 1.8 s,
+    then the bowl 3.2 s, one after the other."""
+    from concurrent.futures import ThreadPoolExecutor
+    from rammp_feeding import scene_camera
+    if not scene_camera.fork_look_on() or not bool(cfg.get("perception.fork_look_bowl.beside_find", True)):
+        return None
+    ex = ThreadPoolExecutor(1, thread_name_prefix="fork_look_bowl")
+    try:
+        return ex.submit(scene_camera.fork_look_reading, robot, arm, out)
+    finally:
+        ex.shutdown(wait=False)                        # (its one job runs on; the thread ends with it)
 
 
 def look_step(r: Run) -> None:
@@ -1004,8 +1023,13 @@ def hover_step(r: Run) -> None:
     """The opening found from here; a planned path to its pose above_m over it (the planner's arm shape, inside its
     margins), the way in checked from the shape it ends in (room_in)."""
     r.step("find", 0.2, "Finding the fork's holder")
-    r.h = sensing.now().opening(r.robot, r.arm, r.out)
-    r.bowl = bowl_from_here(r.robot, r.arm, r.h, r.out)
+    bowl = bowl_look_started(r.robot, r.arm, r.out)   # (beside the find: the same still frames)
+    try:
+        r.h = sensing.now().opening(r.robot, r.arm, r.out)
+    finally:
+        if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
+            wait([bowl])                               # SAM3 are done (a find that fails waits for them too)
+    r.bowl = bowl_from_here(r.robot, r.arm, r.h, r.out, reading=bowl)
     r.R, over = insertion(r.arm, r.arm.tool()[1], r.h)
     r.arm.hold(AtStand(r.h.centre))
     r.step("grasp", 0.35, "Over the fork")
