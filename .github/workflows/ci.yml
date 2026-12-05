@@ -1,8 +1,10 @@
 name: CI
 
-# Offline (no-ROS, no-arm) unit tests on every push/PR; the Docker image is then built and
-# smoke-tested against a simulated arm, and published to GHCR only on a push to main (i.e.
-# after a PR merges), never on a pull_request event.
+# Offline (no-ROS, no-arm) unit tests on every push/PR. The Docker image is built and
+# smoke-tested against a simulated arm alongside them (not after: the tests take about 17 min
+# and the image about 6, and a person at the robot waits for the image), and published to GHCR
+# only on a push to main (i.e. after a PR merges), never on a pull_request event. So an image
+# can be published from a commit whose offline tests then fail: check the run before trusting it.
 
 on:
   push:
@@ -37,7 +39,6 @@ jobs:
 
   image:
     name: Build, smoke-test, and publish the image
-    needs: offline-tests
     # rammp-base:2.4.0-jp6 (this image's FROM) is a Jetson/JetPack base -- arm64 only.
     runs-on: ubuntu-22.04-arm
     permissions:
