@@ -18,12 +18,12 @@ why: |
   until the robot; offline the stand-in planner's straight joint line goes under the tip floor and the pre-check
   refuses it before the plunge. The proposed overlook [59.702, 2.689, 154.039, -48.173, -15.888, -103.064, 26.769]
   follows the rolled turn with joint 6 at least 10 deg from its limit (offline). The bite (Snorlax 2026-12-05, 20 mm
-  cubes in a tub): punch_floor_margin_m 0.004 over the floor read beside the piece (0.012 left a 3 mm bite on a pile),
-  and min_bite_m 0.012 under the piece's top at least: on a flat layer the "floor" beside a cube is its neighbours'
-  tops (it read "1 mm tall" and was refused), so the plunge goes 12 mm in, the bowl's own floor still the bound. Untried on the robot: whether 3 deg frees
+  cubes in a tub): bite_m 0.014, the plunge 14 mm under the piece's top whatever the floor read beside it -- on a flat
+  layer that "floor" is the neighbours' tops (it read "1 mm tall" and was refused), on a heap 4 mm over it went through
+  two cubes; the bowl's own floor still the bound. punch_floor_margin_m 0.004 (that bound's margin). Untried on the robot: whether 3 deg frees
   stuck food -- watch the piece as the fork tilts, the events break, scoop_roll, scoop_route and precheck. Before the first bite with it,
   check the face from the rolled look (rammp deliver --start-at swing --stop-after look). Undo with `rammp kit
-  revert` (all-new-off turns the min bite, the break, the straight start, the roll, plan_level and arm_links off; turn_deg and rot_exp are
+  revert` (all-new-off turns the fixed bite, the break, the straight start, the roll, plan_level and arm_links off; turn_deg and rot_exp are
   the site's).
 test: bite
 set:
@@ -37,7 +37,7 @@ set:
   acquisition.scoop.turn_after_tip_clears_m: 0.05
   acquisition.scoop.plan_level: true
   utensil.punch_floor_margin_m: 0.004
-  acquisition.plunge.min_bite_m: 0.012
+  acquisition.plunge.bite_m: 0.014
   acquisition.break.use: true
   acquisition.break.turn_deg: -3.0
   acquisition.break.pivot: tip

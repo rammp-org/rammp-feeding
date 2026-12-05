@@ -615,37 +615,35 @@ class Plunge(unittest.TestCase):
                 config._set(cfg, k, v)
         return sc, tip_z, down, food
 
-    def test_min_bite_off_by_default_as_before(self):
-        self.assertEqual(float(cfg.acquisition.plunge.min_bite_m), 0.0)
+    def test_bite_off_by_default_as_before(self):
+        self.assertEqual(float(cfg.acquisition.plunge.bite_m), 0.0)
         _, _, down, food = self._depth(0.082, 0.096)                     # a cube on a pile: 4 mm over the floor read
         self.assertAlmostEqual(down, 0.092, places=9)
         self.assertAlmostEqual(food.height, 0.014, places=9)
         self.assertAlmostEqual(food.floor_m, 0.004, places=9)
+        _, _, down, _ = self._depth(0.060, 0.098)                        # a heap: 94 mm, through two cubes, as before
+        self.assertAlmostEqual(down, 0.094, places=9)
         with self.assertRaisesRegex(MoveError, "1 mm tall is implausible"):   # a flat layer: refused, as before
             self._depth(0.096, 0.097)
         with self.assertRaisesRegex(MoveError, "1 mm tall is implausible"):
-            self._depth(0.096, 0.097, **{"acquisition.plunge.min_bite_m": 0.0})
+            self._depth(0.096, 0.097, **{"acquisition.plunge.bite_m": 0.0})
 
-    def test_min_bite_into_a_flat_layer(self):
-        """The floor read beside the cube is its neighbours' tops (1 mm 'tall'): 12 mm under its top instead."""
-        _, tip_z, down, food = self._depth(0.096, 0.097, **{"acquisition.plunge.min_bite_m": 0.012})
-        self.assertAlmostEqual(down, 0.096 + 0.012, places=9)
-        self.assertAlmostEqual(food.height, 0.012, places=9)          # the bite over the tips' end
+    def test_bite_on_a_heap(self):
+        """A heap 38 mm 'tall' (the floor read far under two cubes): 14 mm under the top, not 4 mm over that floor."""
+        _, _, down, food = self._depth(0.060, 0.098, **{"acquisition.plunge.bite_m": 0.014})
+        self.assertAlmostEqual(down, 0.074, places=9)
+        self.assertAlmostEqual(food.height, 0.014, places=9)          # the bite over the tips' end
         self.assertAlmostEqual(food.floor_m, 0.0, places=9)
 
-    def test_min_bite_on_a_pile(self):
-        """A cube on a pile still goes past the 4 mm-over-the-floor-read end it picked from (92 mm), 12 mm in."""
-        _, _, down, food = self._depth(0.082, 0.096, **{"acquisition.plunge.min_bite_m": 0.012})
-        self.assertAlmostEqual(down, 0.094, places=9)
-        self.assertLess(down, 0.096)                                    # still over the floor read beside it
-        self.assertAlmostEqual(food.height, 0.012, places=9)
-        _, _, down, food = self._depth(0.070, 0.096, **{"acquisition.plunge.min_bite_m": 0.012})   # a tall piece:
-        self.assertAlmostEqual(down, 0.092, places=9)                   # the floor read is deeper: as before
-        self.assertAlmostEqual(food.height, 0.026, places=9)
-        self.assertAlmostEqual(food.floor_m, 0.004, places=9)
+    def test_bite_into_a_flat_layer(self):
+        """The floor read beside the cube is its neighbours' tops (1 mm 'tall'): 14 mm under its top, not refused."""
+        _, _, down, food = self._depth(0.096, 0.097, **{"acquisition.plunge.bite_m": 0.014})
+        self.assertAlmostEqual(down, 0.110, places=9)
+        self.assertAlmostEqual(food.height, 0.014, places=9)
+        self.assertAlmostEqual(food.floor_m, 0.0, places=9)
 
-    def test_min_bite_never_under_the_bowls_own_floor(self):
-        on = {"acquisition.plunge.min_bite_m": 0.012}
+    def test_bite_never_under_the_bowls_own_floor(self):
+        on = {"acquisition.plunge.bite_m": 0.014}
         sc = Scene()
         lowest = sc.table_z + float(cfg.bowl.floor_above_table_m) + 0.004
         tip_up = 0.13
@@ -662,7 +660,6 @@ class Plunge(unittest.TestCase):
             from rammp_feeding.acquire import plunge_depth
             site(sc)
             plunge_depth(dict(gap_top=0.096), sc.table_z + tip_up)
-
 
 class World(unittest.TestCase):
     def test_world(self):
