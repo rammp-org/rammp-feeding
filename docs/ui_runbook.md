@@ -13,10 +13,8 @@ and UI bridge with feeding `:latest` in Docker, with no arm. **Not yet run from 
 1. The robot is set up per the [checklist](porting.md) sections 5 to 7: the site file, the captured poses and the
    calibrations are in `/srv/rammp_feeding/config`. `rammp check` passes. Run it with the `feeding` node stopped,
    because the `rammp` command and the node must not run at once.
-2. rammp-deployments is on a commit with #228. `config/robots/current` is gen_1_5
-   (`uv run scripts/set_robot.py december_2026/config/robots/gen_1_5`), and
-   `config/robots/gen_1_5/curobo/task_worlds` is writable by uid 1000 (#228's write check). Without it, every planned
-   move fails: "The planner couldn't load the feeding area's obstacles."
+2. The stack runs RAMMP-CuRobo 2.1.0 with `/rammp_curobo/update_scene` available. Select gen_1_5 with
+   `uv run scripts/set_robot.py december_2026/config/robots/gen_1_5`.
 3. The fork is in its holder, the bowl is on the table where `workspace.bowl_centre_m` says, and the user is seated
    facing the delivery look.
 4. The arm is not e-stopped and has no faults.
@@ -104,7 +102,7 @@ and what to do. The raw error is not shown on the panel. It is in the node's log
 | --- | --- | --- |
 | Feeding isn't set up on this robot yet | `not_set_up` | A calibration, capture or setting is missing: `rammp check`. |
 | Part of the robot's software didn't respond | `robot_unavailable` | Check the arm driver, the planner and the cameras are up. |
-| The planner couldn't load the feeding area's obstacles | `robot_unavailable` | The planner cannot read feeding's world file: step 2 above. |
+| The planner couldn't load the feeding area's obstacles | `robot_unavailable` | Check the planner's UpdateScene error and the setup in step 2. |
 | The bowl wasn't found | `bowl_not_found` | Bowl on the table, in the scene camera's view. Try again. |
 | The bowl is out of the arm's reach from where the chair is | `not_lined_up` | Move the chair as the message says, put the fork back, and start the meal again (above). |
 | The camera couldn't make out the food | `perception_failed` | Try again. Check SAM3 is up if it repeats. |

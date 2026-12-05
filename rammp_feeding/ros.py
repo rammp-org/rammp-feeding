@@ -10,7 +10,7 @@ What it uses:
   arm       kinova-gen3-ros2 2.0: /arm/robot_description (its model, rooted at arm_mount), /joint_states
             (arm_joint_1..7: joints, torques), /control_status (the e-stop, arbitration), /execute_joint_trajectory
             (position or impedance)
-  planner   RAMMP-CuRobo 2.0, shared: /rammp_curobo/plan_to_joints, set_world, and /reset (its own world back) -- it
+  planner   RAMMP-CuRobo 2.1, shared: /rammp_curobo/plan_to_joints, update_scene, and /reset (its own world back) -- it
             plans; we execute
   cameras   rammp-suite-software's drivers: colour and depth images, their camera_info, their /tf_static
   detection rammp-perception: SAM3's /perception/sam3/detect (boxes and masks) on either camera
@@ -35,6 +35,7 @@ from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from rammp_feeding.camera import CameraModel, Intrinsics
 from rammp_feeding.config import cfg
@@ -213,7 +214,7 @@ class Robot:
         from rammp_arm_interfaces.action import ExecuteJointTrajectory
         from rammp_common_interfaces.msg import ControlStatus
         from rammp_curobo_interfaces.action import PlanToJoints, PlanToPose
-        from rammp_curobo_interfaces.srv import SetWorld
+        from rammp_curobo_interfaces.srv import UpdateScene
         from rammp_perception_interfaces.srv import Detect
         from sensor_msgs.msg import CameraInfo, Image, JointState
         from std_msgs.msg import Empty, String
@@ -277,10 +278,10 @@ class Robot:
         self._exec = action(ExecuteJointTrajectory, str(R.execute_action))
         self._plan = action(PlanToJoints, str(R.plan_action))
         self._plan_pose = action(PlanToPose, str(R.plan_pose_action))
-        self._world = client(SetWorld, str(R.set_world_service))
+        self._update_scene = client(UpdateScene, str(R.update_scene_service))
         self._reset = reset or pub(Empty, str(R.planner_reset), 1)
         self._detect = client(Detect, str(R.detect_service))
-        self._types = dict(Execute=ExecuteJointTrajectory, Plan=PlanToJoints, PlanPose=PlanToPose, SetWorld=SetWorld,
+        self._types = dict(Execute=ExecuteJointTrajectory, Plan=PlanToJoints, PlanPose=PlanToPose, UpdateScene=UpdateScene,
                            Detect=Detect, Empty=Empty)
         self._sub, self._client = sub, client
         from rammp_feeding import force
@@ -550,12 +551,24 @@ class Robot:
         t = np.array([p.time_from_start.sec + 1e-9 * p.time_from_start.nanosec for p in pts])
         return np.degrees(q), t
 
-    def set_world(self, path: str) -> None:
-        if not self._world.wait_for_service(timeout_sec=3.0):
-            raise RobotError("the planner's %s is not up" % cfg.ros.set_world_service)
-        r = self._wait(self._world.call_async(self._types["SetWorld"].Request(world=path)), 30.0, "set_world timed out")
+    def set_obstacles(self, boxes: list[dict]) -> None:
+        """Replace the task's collision boxes in the planner's base frame."""
+        from rammp_arm_interfaces.msg import CollisionBox
+
+        if not self._update_scene.wait_for_service(timeout_sec=3.0):
+            raise RobotError("the planner's %s is not up" % cfg.ros.update_scene_service)
+        request = self._types["UpdateScene"].Request(frame_id=str(cfg.arm.base_frame), replace=True)
+        for b in boxes:
+            box = CollisionBox(name=str(b["name"]))
+            p, q, d = box.pose.position, box.pose.orientation, box.dims
+            p.x, p.y, p.z = map(float, b["position"])
+            rpy = b.get("rpy_deg", (0.0, 0.0, 0.0))
+            q.x, q.y, q.z, q.w = map(float, Rotation.from_euler("xyz", rpy, degrees=True).as_quat())
+            d.x, d.y, d.z = map(float, b["dims"])
+            request.boxes.append(box)
+        r = self._wait(self._update_scene.call_async(request), 30.0, "update_scene timed out")
         if not r.success:
-            raise RobotError("the planner refused the world %s: %s" % (path, r.message))
+            raise RobotError("the planner refused the obstacles: %s" % r.message)
 
     def reset_world(self) -> None:
         """The planner's own world back (its boot world, its configured layers), for its other clients."""

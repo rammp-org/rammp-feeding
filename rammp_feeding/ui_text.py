@@ -49,9 +49,8 @@ TOLD = "the user was told: "              # (engine._line_up's raw message: what
 
 # A raw message that says more than its code: (pattern, what happened, what to do). The first match wins.
 SAYS = (
-    # the planner could not read our world (rammp-deployments #228: the task_worlds folder and RAMMP_SET)
-    ("the planner refused the world", "The planner couldn't load the feeding area's obstacles.",
-     "Check the planner can read feeding's world file (docs/ui_runbook.md), then try again."),
+    ("the planner refused the obstacles", "The planner couldn't load the feeding area's obstacles.",
+     "Check the planner's error (docs/ui_runbook.md), then try again."),
     # fork.LiftRecovered: the pick let the fork go back into its holder by itself
     ("retry pick_up_fork", "The fork stuck in its holder, so the arm let go of it.",
      "The fork is back in its holder. Try again."),

@@ -55,8 +55,7 @@ class Failure(unittest.TestCase):
         self.assertNotIn("Check where the arm is", text)
 
     def test_a_known_message_says_more_than_its_code(self):
-        text = ui_text.failure("robot_unavailable", "the planner refused the world /feeding/planner_world.yaml: "
-                                                    "no such file")
+        text = ui_text.failure("robot_unavailable", "the planner refused the obstacles: collision cache full")
         self.assertIn("couldn't load the feeding area's obstacles", text)
         text = ui_text.failure("fork_pickup_failed", "lift held in the stand: let go -- retry pick_up_fork")
         self.assertIn("The fork is back in its holder. Try again.", text)

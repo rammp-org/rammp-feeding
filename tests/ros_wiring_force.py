@@ -12,8 +12,7 @@ import time
 
 os.environ.setdefault("RAMMP_NO_LOCAL", "1")
 os.environ.setdefault("RAMMP_STATE_DIR", "/tmp/rammp_state")
-os.environ.setdefault("RAMMP_SET", "deployment.runs_dir=/tmp/rammp_runs,planner.world_file=/tmp/rammp_state/world.yaml,"
-                                   "planner.world_file_in_planner=")
+os.environ.setdefault("RAMMP_SET", "deployment.runs_dir=/tmp/rammp_runs")
 
 import numpy as np  # noqa: E402
 

@@ -1,22 +1,18 @@
 """One whole bite end to end on the real arm stack (tests/test_e2e.sh): the arm's model from kinova-gen3-ros2
 2.0.0's description node; every trajectory of the bite sent to its driver (--sim), which must accept it (joint names
 and order, tolerances, timing, gains) -- its simulator does not move the joints, so each accepted goal is cancelled and
-the motion is tests/fake_robot.py's; every free-space path from RAMMP-CuRobo 2.0.1's node, our world pushed by file
-(/feeding) and its own put back by /reset; the wrist camera, SAM3, the face and the bite's force rendered from the
+the motion is tests/fake_robot.py's; every free-space path from RAMMP-CuRobo 2.1.0's node, our boxes sent through
+UpdateScene and its own put back by /reset; the wrist camera, SAM3, the face and the bite's force rendered from the
 fake scene. From feeding_start: detect, perceive, acquire (OVER, plunge, scoop, lift), deliver (swing, present, the
 bite, retract), home -- each stage's result checked."""
 
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 
 import fixture  # noqa: F401  (the test site: before rammp_feeding is imported)
-
-os.environ["RAMMP_SET"] += (",planner.world_file=/share/planner_world.yaml,"
-                            "planner.world_file_in_planner=/feeding/planner_world.yaml")
 
 import numpy as np  # noqa: E402
 
@@ -59,7 +55,7 @@ def main() -> int:
     record.session("e2e")
     t0 = time.time()
     detect(robot, arm)                                  # planned, centred, our world pushed
-    assert str(cfg.planner.world_file_in_planner) in robot.worlds, robot.worlds
+    assert any(w != "reset" and w for w in robot.worlds), robot.worlds
     looking_down(arm)
     assert perceive(robot, arm) == 0
     acquire(robot, arm, _target(), record.stage("acquire"))   # OVER, the depth under the tip, plunge, scoop, lift

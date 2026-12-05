@@ -45,7 +45,7 @@ engine library, which waits its own 10 s (`STATE_WAIT_S`).
 | `/execute_joint_trajectory` | `rammp_arm_interfaces/action/ExecuteJointTrajectory` | `arm` | Every move, in position control; cancelled to stop. In joint impedance only with `delivery.approach_impedance` or `delivery.hold.use` |
 | `/set_contact_thresholds` | `rammp_arm_interfaces/srv/SetContactThresholds` | `arm` | Only with `delivery.sensitive_contact`: SENSITIVE for the approach, the bite and the hold, DEFAULT after (on an error or a cancel too), with the action's token |
 | `/rammp_curobo/plan_to_joints` | `rammp_curobo_interfaces/action/PlanToJoints` | `planner` | Free-space paths |
-| `/rammp_curobo/set_world` | `rammp_curobo_interfaces/srv/SetWorld` | `planner` | Our world while an action plans: `planner.world_file`, read by the planner at `planner.world_file_in_planner` (the deployment: the robot's `curobo/task_worlds/feeding_world.yaml`, docs/porting.md section 4) |
+| `/rammp_curobo/update_scene` | `rammp_curobo_interfaces/srv/UpdateScene` | `planner` | `replace=True` swaps out every added box in the shared planner, including boxes from other clients, and keeps the robot's own world. Feeding sends `feeding_*` boxes in `arm_mount` before planning. |
 | `/perception/sam3/detect` | `rammp_perception_interfaces/srv/Detect` | `sam3` | Boxes and masks: the bowl and the food |
 | `/setpoint/gripper` | `rammp_arm_interfaces/msg/GripperSetpoint` | `arm` | the fork's pick and put-back only (`start_meal`, `finish_feeding`), through the engine library's `self.arm`, with the action's token |
 

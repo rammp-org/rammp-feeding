@@ -16,11 +16,11 @@ arm's right.
 from __future__ import annotations
 
 import os
+from copy import deepcopy
 import time
 from dataclasses import dataclass
 
 import numpy as np
-import yaml
 
 from rammp_feeding import scene
 from rammp_feeding.camera import CameraModel, Intrinsics
@@ -126,7 +126,7 @@ class FakeRobot:
         self.traj: FakeTrajectory | None = None
         self.cameras = {"camera": FakeCamera(self, "camera")}
         self.moves: list[str] = []
-        self.worlds: list = []                          # set_world: a file's content; "reset": the planner's own back
+        self.worlds: list = []                          # set_obstacles: a snapshot of the boxes; "reset": the planner's own back
         self.grips: list[tuple[float, np.ndarray]] = []   # gripper(): the position, where the fingertips were
         self.fork_slip_px = (0, 0)                       # the fork in the fingers, moved this far in the wrist image
         self.fingers = 0.0                              # where they are: 0 open .. 1 closed (None: not served)
@@ -224,8 +224,8 @@ class FakeRobot:
         n = 60
         return np.array([s + (best - s) * k / n for k in range(n + 1)]), np.linspace(0, 3, n + 1)
 
-    def set_world(self, path):
-        self.worlds.append(yaml.safe_load(open(path)) if os.path.isfile(path) else path)
+    def set_obstacles(self, boxes):
+        self.worlds.append(deepcopy(boxes))
 
     def reset_world(self):
         self.worlds.append("reset")

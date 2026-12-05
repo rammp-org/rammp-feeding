@@ -1,9 +1,6 @@
 # This module's node for a rammp-deployments manifest (rammp-deployments/CONTRIBUTING.md: "a module's own
 # rammp-alternative*.yaml fragment is the source for what belongs in a node here"). Transcribed into
-# december_2026/sheppy-manifest.yaml. The world feeding hands the planner (set_world takes a file path) goes into the
-# active robot's curobo/task_worlds/, which the planner already reads through its /config/robot mount (rammp-deployments
-# #228; the planner is not changed): the volume and RAMMP_SET below, the paths relative to the manifest's folder. For
-# the arm stack's 2.0 generation (kinova-gen3-ros2 2.0.0, rammp-curobo 2.0.1).
+# december_2026/sheppy-manifest.yaml. Feeding sends its collision boxes to RAMMP-CuRobo 2.1.0's UpdateScene service.
 - name: feeding
   description: Robot-assisted feeding -- a capability engine the orchestrator drives, one meal per action
   select: single
@@ -16,8 +13,8 @@
     # `arm_state_publisher` and `planner` must be selected alongside, with `wrist_camera`, `scene_camera` and `sam3`.
     # Stopping it cancels the action in flight: the move stops and the arm settles. It commands the gripper only to pick
     # the fork up and put it back (/setpoint/gripper, with the action's token), and locks `arm` and `gripper`.
-    # It uses the shared planner as configured for everyone: its own world goes in only while an action plans, and the
-    # planner's comes back as the action ends.
+    # It adds the feeding area's boxes alongside the planner's robot world while an action plans. The action's
+    # /reset restores the planner's boot scene.
     - id: rammp_feeding_docker
       tier: experimental
       kind: docker
@@ -28,18 +25,14 @@
         ipc: host
         user: "1000:1000"
         # State across runs (patterns/storing-state-across-runs): local.yaml, the captured poses, the wrist camera's
-        # measured mount, the scene camera's measured pose and latest reading, the world it hands the planner. The run
-        # record beside it (only with `record` on).
+        # measured mount, and the scene camera's measured pose and latest reading. The run record goes beside them
+        # (only with `record` on).
         volumes:
           - /srv/rammp_feeding/config:/config     # the host's folders, owned by uid 1000 (docs/porting.md)
           - /srv/rammp_feeding/runs:/runs
-          - ./config/robots/current/curobo/task_worlds:/planner_worlds   # our planner world (writable by uid 1000)
         environment:
           ROS_DOMAIN_ID: "0"
           HOME: /tmp
-          # Where that world goes, as we write it and as the planner reads it (applied over local.yaml)
-          RAMMP_SET: >-
-            planner.world_file=/planner_worlds/feeding_world.yaml,planner.world_file_in_planner=/config/robot/curobo/task_worlds/feeding_world.yaml
         # The node's executable (sheppy appends --ros-args --params-file with the params below)
         command: ["/module_ws/install/rammp_feeding/lib/rammp_feeding/feeding_node"]
       # Per robot, overridable from a profile (docs/interface.md, Parameters). The defaults are the December demo

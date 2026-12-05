@@ -1,6 +1,6 @@
 """The feeding engine end to end on the real arm stack (tests/test_e2e.sh): the node as sheppy runs it, standalone (no
 orchestrator), driven through its own /feeding/execute_action as the orchestrator would, with the real 2.0 driver (each
-goal accepted, then cancelled: tests/sim_arm.py), its description node and the 2.0.1 planner. The cameras, SAM3, the
+goal accepted, then cancelled: tests/sim_arm.py), its description node and the 2.1.0 planner. The cameras, SAM3, the
 face and the bite are tests/fake_robot.py's; the scene camera's reading is the fake scene's. On a site with a stand
 to pick the fork from (the level one), the gripper goes through the engine library to the driver:
 
@@ -23,15 +23,12 @@ subscriptions left once it has ended."""
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 import time
 
 import fixture  # (the test site: before rammp_feeding is imported)
 
-os.environ["RAMMP_SET"] += (",planner.world_file=/share/planner_world.yaml,"
-                            "planner.world_file_in_planner=/feeding/planner_world.yaml")
 
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402

@@ -1,5 +1,5 @@
-"""The real planner in place of fake_robot's straight line: RAMMP-CuRobo 2.0's core (rammp_curobo), on a CUDA box, as
-its ROS node would run it for every client -- plan_to_joints and set_world exactly as the module calls them over ROS."""
+"""The real planner in place of fake_robot's straight line: RAMMP-CuRobo 2.1's core (rammp_curobo), on a CUDA box, as
+its ROS node would run it for every client -- plan_to_joints and update_scene exactly as the module calls them over ROS."""
 
 from __future__ import annotations
 
@@ -34,5 +34,5 @@ class CuroboPlanner:
         q = np.degrees(np.unwrap(np.vstack([np.radians(s), r.joint_traj.positions]), axis=0))
         return q, np.concatenate([[0.0], r.joint_traj.times()])
 
-    def set_world(self, path):
-        self.p.update_world(path)
+    def set_obstacles(self, boxes):
+        self.p.update_scene(boxes, replace=True)
