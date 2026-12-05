@@ -4,8 +4,9 @@ Robot-assisted feeding on the Kinova Gen3, as a RAMMP module: it finds the bowl,
 the user's open mouth, feeds them and returns, one bite each time the user asks.
 
 It runs as a capability engine (rammp-kitchen-capability-engines' `CapabilityEngine`, engine id `feeding`): the
-orchestrator starts its actions, `start_meal`, `feed` (one bite) and `finish_meal`, and nothing moves otherwise
-([interface](docs/interface.md)). The `rammp` command runs the same steps by hand, for setting up a site.
+orchestrator starts its actions, `start_meal` (the fork picked up, one bite per tap on its panel, the fork put back)
+and `finish_feeding` (the fork put back), and nothing moves otherwise ([interface](docs/interface.md),
+[UI runbook](docs/ui_runbook.md)). The `rammp` command runs the same steps by hand, for setting up a site.
 
 **Release 0.7.2:** `ghcr.io/rammp-org/rammp-feeding:0.7.2` (GHCR, arm64; also `:latest`), for the arm stack's 2.0 generation
 (kinova-gen3-ros2 2.0.0, rammp-curobo 2.0.1); 0.2.5 is for the 1.1.0 stack. It is the `feeding` node of
@@ -34,6 +35,7 @@ When the arm, the bowl or the user moves, run `rammp setup` (or one of its steps
 | [docs/index.mdx](docs/index.mdx) | What it does, the commands, the exit codes |
 | [docs/porting.md](docs/porting.md) | The deployment checklist, and what to redo when the setup changes |
 | [docs/interface.md](docs/interface.md) | The ROS interfaces |
+| [docs/ui_runbook.md](docs/ui_runbook.md) | **Feeding from the touchscreen**: bring-up, what to tap, what each message means, how to stop |
 
 ## Layout
 ```

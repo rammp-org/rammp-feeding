@@ -1,20 +1,21 @@
 # This module's node for a rammp-deployments manifest (rammp-deployments/CONTRIBUTING.md: "a module's own
 # rammp-alternative*.yaml fragment is the source for what belongs in a node here"). Transcribed into
-# december_2026/sheppy-manifest.yaml, with one more change there: both curobo_planner alternatives mount the same
-# state folder (/srv/rammp_feeding/config) at /feeding read-only (set_world takes the world as a file path). For the
-# arm stack's 2.0 generation (kinova-gen3-ros2 2.0.0, rammp-curobo 2.0.1).
+# december_2026/sheppy-manifest.yaml. The world feeding hands the planner (set_world takes a file path) goes into the
+# active robot's curobo/task_worlds/, which the planner already reads through its /config/robot mount (rammp-deployments
+# #228; the planner is not changed): the volume and RAMMP_SET below, the paths relative to the manifest's folder. For
+# the arm stack's 2.0 generation (kinova-gen3-ros2 2.0.0, rammp-curobo 2.0.1).
 - name: feeding
-  description: Robot-assisted feeding -- a capability engine the orchestrator drives, one bite per action
+  description: Robot-assisted feeding -- a capability engine the orchestrator drives, one meal per action
   select: single
   alternatives:
     # Transcribed from the feeding module's rammp-alternative.yaml. A capability engine (rammp-kitchen-capability-
     # engines' CapabilityEngine, engine id `feeding`): it registers with the orchestrator and moves the arm only in an
-    # action the orchestrator starts (start_meal, feed, finish_meal; with a stand, pick_up_fork and put_down_fork;
-    # docs/interface.md). It moves the arm only through
+    # action the orchestrator starts (start_meal: the fork picked up, the meal's bites one per tap on its panel, the
+    # fork put back; finish_feeding: the fork put back; docs/interface.md, docs/ui_runbook.md). It moves the arm only through
     # the arm node (execute_joint_trajectory: its own IK paths and the planner's paths), so `arm`,
     # `arm_state_publisher` and `planner` must be selected alongside, with `wrist_camera`, `scene_camera` and `sam3`.
-    # Stopping it cancels the action in flight: the move stops and the arm settles. It commands the gripper only in the
-    # two fork actions (/setpoint/gripper, with the action's token).
+    # Stopping it cancels the action in flight: the move stops and the arm settles. It commands the gripper only to pick
+    # the fork up and put it back (/setpoint/gripper, with the action's token), and locks `arm` and `gripper`.
     # It uses the shared planner as configured for everyone: its own world goes in only while an action plans, and the
     # planner's comes back as the action ends.
     - id: rammp_feeding_docker
@@ -32,9 +33,13 @@
         volumes:
           - /srv/rammp_feeding/config:/config     # the host's folders, owned by uid 1000 (docs/porting.md)
           - /srv/rammp_feeding/runs:/runs
+          - ./config/robots/current/curobo/task_worlds:/planner_worlds   # our planner world (writable by uid 1000)
         environment:
           ROS_DOMAIN_ID: "0"
           HOME: /tmp
+          # Where that world goes, as we write it and as the planner reads it (applied over local.yaml)
+          RAMMP_SET: >-
+            planner.world_file=/planner_worlds/feeding_world.yaml,planner.world_file_in_planner=/config/robot/curobo/task_worlds/feeding_world.yaml
         # The node's executable (sheppy appends --ros-args --params-file with the params below)
         command: ["/module_ws/install/rammp_feeding/lib/rammp_feeding/feeding_node"]
       # Per robot, overridable from a profile (docs/interface.md, Parameters). The defaults are the December demo

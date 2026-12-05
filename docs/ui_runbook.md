@@ -1,0 +1,136 @@
+# Feeding from the touchscreen
+
+How to run a meal from the UI on Snorlax: bring it up, what to tap, what each message means, and how to stop. It
+follows box opening's runbook (rammp-kitchen-capability-engines `docs/DEMO_TESTING.md`, "With the UI"). The
+[deployment checklist](porting.md) sets up the robot. The [interface reference](interface.md) has the actions, the
+world state and every setting.
+
+**Tested so far:** offline unit tests, the mock engine, and (2026-12-05, by the deployments team) the real orchestrator
+and UI bridge with feeding `:latest` in Docker, with no arm. **Not yet run from the touchscreen on the robot.**
+
+## Before you bring it up
+
+1. The robot is set up per the [checklist](porting.md) sections 5 to 7: the site file, the captured poses and the
+   calibrations are in `/srv/rammp_feeding/config`. `rammp check` passes. Run it with the `feeding` node stopped,
+   because the `rammp` command and the node must not run at once.
+2. rammp-deployments is on a commit with #228. `config/robots/current` is gen_1_5
+   (`uv run scripts/set_robot.py december_2026/config/robots/gen_1_5`), and
+   `config/robots/gen_1_5/curobo/task_worlds` is writable by uid 1000 (#228's write check). Without it, every planned
+   move fails: "The planner couldn't load the feeding area's obstacles."
+3. The fork is in its holder, the bowl is on the table where `workspace.bowl_centre_m` says, and the user is seated
+   facing the delivery look.
+4. The arm is not e-stopped and has no faults.
+
+## Bring it up
+
+```bash
+cd ~/rammp-deployments
+sheppy up gen_1_5_full --manifest december_2026/sheppy-manifest.yaml
+```
+
+`gen_1_5_full` selects `rammp_feeding_latest` (`ghcr.io/rammp-org/rammp-feeding:latest`, pulled at every start), the
+orchestrator, the UI bridge, the Unreal UI, and box opening. Feeding is up once its log says `feeding up` and
+`reply retry installed` (`docker logs sheppy-feeding`). It registers with the orchestrator as engine `feeding`.
+
+**Try it without the arm first.** Select `feeding_mock` for the `feeding` node in the profile: the same panels, a
+fake meal, and nothing moves. The panels say "Mock: ... No arm motion.", and the mock's question between bites waits only 5 s.
+
+## What to tap
+
+Tap the food container on the screen (perception class `food container`). Its panel shows one button per available
+action. The orchestrator's current build labels buttons with the action id, not the label feeding registers:
+
+| Button (id) | Registered label | What it does |
+| --- | --- | --- |
+| `start_meal` | Start the meal | The whole meal: picks up the fork (about 30 s), finds the bowl, then asks between bites. Offered only when the gripper holds nothing. |
+| `finish_feeding` | Put the fork back | Hangs the fork back in its holder. This is the way out after a Stop or a failure that left the fork in the gripper. With the fork already in its holder, nothing moves. |
+| `open_box` | Open the container | Box opening's. Hidden while the gripper holds the fork. |
+
+During `start_meal` the panel shows the step ("Picking up the fork", "Finding the bowl", "Picking up the food",
+"Waiting for an open mouth", ...) with **Stop**. Between bites it asks:
+
+> Ready for the next bite? Tap Feed a bite or Done eating.
+
+- **Feed a bite**: one bite. Picking a piece, the swing, the wait for an open mouth (at most 25 s), the bite (at most
+  25 s) and the way back take about 50 s, and at most about 105 s.
+- **Done eating**: the fork goes back in its holder and the arm goes home. The final message says how many bites were
+  taken, for example "The meal is finished (3 bites). The fork is back in its holder." Tap **Done**. It closes by itself
+  after 60 s.
+- An empty bowl ends the meal the same way: "The bowl is empty. The meal is finished (...)".
+
+The question stays up for as long as nobody answers. Feeding sends the orchestrator a progress update every 60 s
+(`node.feed_wait_poll_s`) while it waits, so the orchestrator's 120 s silence limit never cancels a meal. Every step of
+a bite also sends one.
+
+## When a bite does not go as planned
+
+These keep the meal going. The next question says what happened, and **Feed a bite** tries again (with the same food,
+if it is still on the fork):
+
+| The question starts with | Meaning |
+| --- | --- |
+| No open mouth was seen, so the arm went back. The food is still on the fork. | No open mouth within 25 s. |
+| No bite was felt. The food is still on the fork. | The mouth opened, but no bite was felt within 25 s. |
+| The arm couldn't bring the food close enough to your mouth. The food is still on the fork. | The approach to the mouth was refused. |
+| There is food in the bowl, but no piece the fork can pick up. | Nothing pickable. Nudge the food toward the middle, or tap Done eating. |
+
+## Failure messages
+
+Any other failure ends the action with a red message and **Done**. The message says what happened, where things are,
+and what to do. The raw error is not shown on the panel. It is in the node's log as
+`[start_meal] failed at <step>: <code>: <raw message>`, and in the run record (event `action_result`).
+
+| Message starts with | Error code | What to do |
+| --- | --- | --- |
+| Feeding isn't set up on this robot yet | `not_set_up` | A calibration, capture or setting is missing: `rammp check`. |
+| Part of the robot's software didn't respond | `robot_unavailable` | Check the arm driver, the planner and the cameras are up. |
+| The planner couldn't load the feeding area's obstacles | `robot_unavailable` | The planner cannot read feeding's world file: step 2 above. |
+| The bowl wasn't found | `bowl_not_found` | Bowl on the table, in the scene camera's view. Try again. |
+| The camera couldn't make out the food | `perception_failed` | Try again. Check SAM3 is up if it repeats. |
+| The fork couldn't pick up a piece of food | `pickup_failed` | Check where the arm is. |
+| The arm couldn't bring the food to you | `delivery_failed` | Check where the arm is. |
+| The fork's holder wasn't found | `fork_not_found` | Fork in its holder, in view. Try again. |
+| The fork stuck in its holder, so the arm let go of it | `fork_pickup_failed` | The fork is back in its holder. Try again. |
+| The fork couldn't be picked up / put back in its holder | `fork_pickup_failed` / `fork_putdown_failed` | Check where the arm and the fork are. Put the fork back by hand if needed. |
+| The emergency stop is pressed, The planner couldn't find a safe path, ... | `move_failed` | The arm driver's and the planner's own failures, in the words every capability uses (`capability_ui.wording`). |
+
+When the fork is still in the gripper, every failure and every Stop ends with:
+
+> The fork is still in the gripper. When the arm is clear, tap Put the fork back.
+
+The orchestrator then shows the fork's own buttons when nothing is selected. Feeding writes `gripper.holding` (a
+`fork` object it creates) as the fingers take the fork, and clears it as they let go. `start_meal` and box opening's
+`open_box` stay hidden until `finish_feeding` has put the fork back.
+
+## How to stop
+
+| How | Effect |
+| --- | --- |
+| **Stop** on the panel (first choice) | Cancels the action. The arm stops where it is and holds. The message says "Stopped. The arm is holding still where it was." plus where the fork and the food are. |
+| The software e-stop (box opening's runbook, "How to stop the robot") | The arm holds where it is, powered. Motion is refused until it is released and the faults are cleared. |
+| Stopping the `feeding` node (sheppy, or Ctrl-C on a standalone node) | Cancels the action in flight: the move stops, the arm settles, the node exits. |
+| Physical e-stop | Last resort: it cuts power. |
+
+After a Stop with the fork in the gripper, check the arm is clear of the user and the bowl before tapping
+`finish_feeding`. If it is not, move it clear first (teleop, or the arm control panel).
+
+## Logs and records
+
+- The node's log: `docker logs sheppy-feeding`. Each action's result is logged as `[<action>] result to the engine
+  library after N s: returned ... / raised ...`. A bite that keeps the meal going is logged as
+  `the bite ended <code>: <raw> -- the meal goes on`, and world-state writes as `world state: the gripper holds ...`.
+- The run record (`/srv/rammp_feeding/runs`, only with the node's `record` parameter on): every stage's images,
+  depth and telemetry. Events include `action_result`, `bite_failed` and `step`.
+
+## Known gaps
+
+- Not yet run from the touchscreen on the robot.
+- The buttons show action ids (`start_meal`, `finish_feeding`), not the labels feeding registers. The fix is in the
+  orchestrator (`_build_selected_panel` uses `av.action_id`).
+- The orchestrator's `world_state_checking_bypass` is on by default. `finish_feeding` is then offered even when the
+  fork is in its holder (it moves nothing then). `start_meal`'s empty-gripper gate does not depend on the bypass.
+- A Stop during the pick's lift or slide out, after the fingers took the fork, leaves `gripper.holding` unwritten (the
+  engine library takes no write after a cancel). `finish_feeding` is still offered, and the next action writes it.
+- The engines re-register about every 35 s, and the orchestrator can lose an action's token in that window (the
+  node's log: `standalone/no session token: skipping update_user_panel`): the panel then stops updating. The
+  deployments team is investigating.
