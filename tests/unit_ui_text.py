@@ -124,6 +124,18 @@ class MealTexts(unittest.TestCase):
                                      "the bowl."), q)
         self.assertIn("(the arm brings the same food to you again)", q)
 
+    def test_after_a_refused_presentation_the_food_is_not_asserted_and_three_choices(self):
+        """Snorlax 2026-12-05: "the food is still on the fork" after a presentation refused on contact, when the user
+        had taken it: the engine cannot know. Not said; the question offers Try again, New bite and Done eating."""
+        msg = "the arm could not present the food at the mouth; whether the food is still on the fork is not known"
+        q = ui_text.bite_question(("presentation_refused", msg))
+        self.assertNotIn(ui_text.FOOD_ON_FORK, q)
+        self.assertEqual(q, "The arm couldn't bring the food close enough to your mouth. The arm can't tell whether "
+                            "the food is still on the fork. The arm is back over the bowl. Tap Try again (the arm "
+                            "brings the fork to you again as it is), New bite (the arm picks up another piece first), "
+                            "or Done eating (the arm puts the fork back in its holder).")
+        self.assertNotIn("still on the fork.", ui_text.failure("presentation_refused", msg))
+
     def test_done(self):
         self.assertEqual(ui_text.done("start_meal", {"bites": 3, "put_down": True}),
                          "The meal is finished (3 bites). The fork is back in its holder.")

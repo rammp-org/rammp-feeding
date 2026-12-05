@@ -150,6 +150,7 @@ class Guard(unittest.TestCase):
     def test_the_engines_own_estimates_noise_would_stop_approaches(self):
         """Why the guards read the observer: at the old estimate's spread, the same 4 N guard stops ~1 in 10 approaches
         of 3 s (150 readings) on nothing."""
+        RNG.bit_generator.state = np.random.default_rng(7).bit_generator.state   # (its own draws: whatever ran before)
         robot, g = self._guard(lambda r: FORK_N, limit_n=float(cfg.delivery.approach_n))
         robot.wrench_fn = lambda r: FORK_N + old_estimate_noise()       # (its zero would be refused at this spread)
         stops = 0
@@ -190,13 +191,16 @@ class Guard(unittest.TestCase):
 
 
 class Approach(unittest.TestCase):
-    def test_contact_on_the_way_stops_backs_off_and_is_refused(self):
-        """The fork meets the face 50 mm before its stop: stopped, 30 mm straight back along the approach, the
-        presentation refused (8) and retracted."""
+    def contact_at(self, reach_from_mouth=None, out_m=None, **more):
+        """The fork meets something reach_from_mouth from the mouth (or out_m along its way in from the look): the
+        approach with its guard on, start_at look; (rc, the tip's distance to the mouth at the stop and after the
+        back-off, the events recorded)."""
+        from rammp_feeding import record
         from rammp_feeding.deliver import deliver
+        from unittest import mock
         sc, robot, arm, face = at_look()
         mouth = np.array(sc.mouth)
-        reach = float(cfg.delivery.stop_m) + 0.05
+        reach = (float(np.linalg.norm(arm.tip() - mouth)) - out_m) if reach_from_mouth is None else reach_from_mouth
 
         def fn(r):
             T, R = r.kin.fk(r.joints())
@@ -214,13 +218,42 @@ class Approach(unittest.TestCase):
                 stops.append(float(np.linalg.norm(arm.tip() - mouth)))
             return path
         arm.straight = straight
-        with setting({"delivery.guard_approach": True}):
+        events = []
+        real_event = record.event
+        with setting({"delivery.guard_approach": True, **more}), \
+                mock.patch.object(record, "event", lambda name, *a, **k: (events.append((name, k)), real_event(name, *a, **k))):
             rc = deliver(robot, arm, face, None, start_at="look", stop_after="approach")
-        self.assertEqual(rc, 8)
-        self.assertLess(abs(stops[0] - reach), 0.01)                    # stopped within 10 mm of the contact
-        self.assertAlmostEqual(stops[1] - stops[0], float(cfg.delivery.approach_retreat_m), delta=0.004)
         from rammp_feeding.geometry import max_step
         self.assertLess(max_step(arm.q(), scene.overlook_joints(arm)), 1.0)    # retracted to food_detect_start
+        self.assertIsNone(scene.user_mouth())
+        return rc, reach, stops, events
+
+    def test_contact_near_the_mouth_is_a_bite_taken_early(self):
+        """Snorlax 2026-12-05: the user leaned in and took the food off the moving fork, the approach's guard tripped
+        (6.1 N) and the presentation was refused -- the empty fork presented again at every Feed. A contact stop
+        within delivery.early_bite_within_m of the mouth (here 130 mm, the fork 50 mm before its stop) is a bite:
+        backed off 30 mm, retracted, rc 0. Every approach stop logs its fraction, distance, turn and force per axis."""
+        rc, reach, stops, events = self.contact_at(float(cfg.delivery.stop_m) + 0.05)
+        self.assertEqual(rc, 0)
+        self.assertLess(abs(stops[0] - reach), 0.01)                    # stopped within 10 mm of the contact
+        self.assertAlmostEqual(stops[1] - stops[0], float(cfg.delivery.approach_retreat_m), delta=0.004)
+        stop = [k for n, k in events if n == "approach_stop"][-1]
+        self.assertTrue(stop["early_bite"])
+        self.assertLess(abs(stop["mouth_m"] - reach), 0.01)
+        self.assertEqual(len(stop["force_n"]), 3)
+        for key in ("fraction", "turn_deg", "turn_planned_deg"):
+            self.assertIn(key, stop)
+        self.assertIn("early_bite", [n for n, _ in events])
+
+    def test_contact_far_out_is_refused_as_before(self):
+        """The same contact 30 mm into the way in, the tip far from the mouth and under half the way: refused (8),
+        backed off and retracted, as before."""
+        rc, reach, stops, events = self.contact_at(out_m=0.03)
+        self.assertEqual(rc, 8)
+        stop = [k for n, k in events if n == "approach_stop"][-1]
+        self.assertFalse(stop["early_bite"])
+        self.assertLess(stop["fraction"], 0.5)
+        self.assertGreater(stop["mouth_m"], float(cfg.delivery.early_bite_within_m))
 
     def test_no_contact_presents_as_before(self):
         from rammp_feeding.deliver import deliver
