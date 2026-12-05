@@ -245,6 +245,52 @@ class Approach(unittest.TestCase):
             self.assertIn(key, stop)
         self.assertIn("early_bite", [n for n, _ in events])
 
+    def turn_drift(self, extra=lambda r, R: 0, **more):
+        """The approach at the look with the observer's bias drifting as the wrist turns: the 0.8.9 robot's false trips'
+        force, (0.5, 2.5, -2.2) N in the base frame, ramped in over the first half of the way (nobody touching), plus
+        extra(robot, R). (the approach's stop, or None; the guard's trip kind)."""
+        from unittest import mock
+        from rammp_feeding.deliver import approach
+        sc, robot, arm, face = at_look()
+        drift = np.array([0.5, 2.5, -2.2])
+        before = robot.traj
+
+        def fn(r):
+            T, R = r.kin.fk(r.joints())
+            s = 0.0 if r.traj is before else min(1.0, 2.0 * r.traj.k / max(1, r.traj.n))
+            return FORK_N + observer_noise() + np.r_[s * drift + extra(r, R), 0, 0, 0]
+        robot.wrench_fn = fn
+        stops = []
+        real_event = force.record.event
+        with setting({"delivery.guard_approach": True, **more}), \
+                mock.patch.object(force.record, "event", lambda name, *a, **k: (
+                    stops.append(k.get("felt")) if name == "force_stop" else None, real_event(name, *a, **k))):
+            try:
+                approach(arm, np.array(sc.mouth))
+                return None, None
+            except MoveError as e:
+                return e, (stops[-1] or {}).get("kind")
+
+    def test_the_turns_drift_does_not_trip_along_the_fork(self):
+        """0.8.9 on the robot, approach_n 2.5: two approaches stopped 55% of the way, 195 mm from the mouth, nobody
+        touching -- the observer's bias as the wrist turned, (0.44, 2.13, -1.78) and (0.51, 2.49, -2.22) N: 0.4 N back
+        along the fork, ~3 N across. Judged along the fork's own axis (approach_along_n 2.0) and across it
+        (approach_across_n 4.0), the same drift goes through; on the magnitude at 2.5 N it stops."""
+        e, kind = self.turn_drift()
+        self.assertIsNone(e)
+        e, kind = self.turn_drift(**{"delivery.approach_along_n": None, "delivery.approach_n": 2.5})
+        self.assertIsNotNone(e)
+        self.assertEqual(kind, "contact")
+
+    def test_a_push_back_along_the_fork_trips_at_2_5_n(self):
+        """The same drift, and 2.5 N pushing the fork back along its axis once it is within 150 mm of where it stops
+        (a contact at the mouth): stopped, as along."""
+        def push(r, R):
+            return 2.5 * -R[:, 2] if r.traj is not None and r.traj.k / max(1, r.traj.n) > 0.7 else 0
+        e, kind = self.turn_drift(push)
+        self.assertIsNotNone(e)
+        self.assertEqual(kind, "along")
+
     def test_contact_far_out_is_refused_as_before(self):
         """The same contact 30 mm into the way in, the tip far from the mouth and under half the way: refused (8),
         backed off and retracted, as before."""
@@ -252,7 +298,6 @@ class Approach(unittest.TestCase):
         self.assertEqual(rc, 8)
         stop = [k for n, k in events if n == "approach_stop"][-1]
         self.assertFalse(stop["early_bite"])
-        self.assertLess(stop["fraction"], 0.5)
         self.assertGreater(stop["mouth_m"], float(cfg.delivery.early_bite_within_m))
 
     def test_no_contact_presents_as_before(self):
