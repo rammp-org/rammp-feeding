@@ -124,32 +124,152 @@ def bowl_at(mask: np.ndarray, box, uv: np.ndarray, p: np.ndarray, leave_out: np.
     return dict(res, bowl_xy=[float(cx), float(cy)], table_z=tz, bowl_top_z=top, rim_radius_m=round(radius, 3))
 
 
-def site_bowl(out: Path | None) -> dict:
-    """The first look's bowl with no scene camera: where the operator lays it (workspace.bowl_centre_m), the size its
-    profile gives (bowl.rim_radius_m, bowl.height_m: a ruler), on the site's table (workspace.table_height_m) ->
-    state_dir/scene_state.json, trusted to workspace.bowl_centre_error_m until the wrist camera measures it."""
+def _fb(key: str, default):
+    v = cfg.get("perception.fork_look_bowl.%s" % key, default)
+    return default if v is None else v
+
+
+def fork_look_on() -> bool:
+    """Whether each meal's bowl is measured fresh from the fork pick's look at fork_look (perception.fork_look_bowl.use,
+    on): only with no scene camera (perception.scene.use false); where there is one, its reading is the first look's."""
+    return not in_use() and bool(_fb("use", True))
+
+
+def not_the_bowl(fit: dict, holder_xy=None) -> str | None:
+    """Why a rim fit (bowl_at's) is not this site's bowl, or None: the sanity limits on a reading the arm will be aimed
+    at (perception.fork_look_bowl): on the table (workspace.table_extent_m, widened by extent_margin_m), its rim radius and height near the bowl
+    profile's (bowl.rim_radius_m, bowl.height_m: rim_radius_tol_m, height_tol_m), the table round it near the site's
+    (workspace.table_height_m: table_tol_m), within max_from_laid_m of where it is laid (workspace.bowl_centre_m), and
+    not the fork's holder (min_from_holder_m from the opening just found)."""
+    x, y = fit["bowl_xy"]
+    ext, e = cfg.workspace.get("table_extent_m", None), float(_fb("extent_margin_m", 0.10))
+    if ext is not None and not (min(ext["x"]) - e <= x <= max(ext["x"]) + e and min(ext["y"]) - e <= y <= max(ext["y"]) + e):
+        return "(%.3f, %.3f) is off the table (workspace.table_extent_m, +-%.2f)" % (x, y, e)
+    r0, h0 = cfg.bowl.get("rim_radius_m", None), cfg.bowl.get("height_m", None)
+    if r0 is not None and abs(fit["rim_radius_m"] - float(r0)) > float(_fb("rim_radius_tol_m", 0.02)):
+        return "its rim radius %.3f m is not the bowl's %.3f (+-%.3f)" % (fit["rim_radius_m"], float(r0),
+                                                                        float(_fb("rim_radius_tol_m", 0.02)))
+    th = cfg.workspace.get("table_height_m", None)
+    if th is not None and abs(fit["table_z"] - float(th)) > float(_fb("table_tol_m", 0.05)):
+        return "the table round it reads z %.3f, not the site's %.3f (+-%.3f)" % (fit["table_z"], float(th),
+                                                                                 float(_fb("table_tol_m", 0.05)))
+    if h0 is not None and abs(fit["bowl_top_z"] - fit["table_z"] - float(h0)) > float(_fb("height_tol_m", 0.04)):
+        return "it stands %.3f m over the table, not the bowl's %.3f (+-%.3f)" % (
+            fit["bowl_top_z"] - fit["table_z"], float(h0), float(_fb("height_tol_m", 0.04)))
+    laid = cfg.workspace.get("bowl_centre_m", None)
+    if laid is not None and np.hypot(x - laid[0], y - laid[1]) > float(_fb("max_from_laid_m", 0.30)):
+        return "%.0f mm from where it is laid (%.3f, %.3f), more than %.0f" % (
+            1000 * np.hypot(x - laid[0], y - laid[1]), *laid, 1000 * float(_fb("max_from_laid_m", 0.30)))
+    if holder_xy is not None and np.hypot(x - holder_xy[0], y - holder_xy[1]) < float(_fb("min_from_holder_m", 0.08)):
+        return "%.0f mm from the fork's holder: the holder" % (1000 * np.hypot(x - holder_xy[0], y - holder_xy[1]))
+    return None
+
+
+def choose(fits: list, holder_xy=None) -> tuple[dict | None, list]:
+    """Of the rim fits, the bowl: those within the sanity limits (not_the_bowl), the one whose rim radius is nearest the
+    bowl profile's (a fit round the lid the tub stands on reads 0.075-0.081 for a 0.053 rim), else nearest where it is
+    laid. (the bowl or None, every fit with why it was not taken)."""
+    for m in fits:
+        if "bowl_xy" in m:
+            why = not_the_bowl(m, holder_xy)
+            if why:
+                m["rejected"] = why
+    ok = [m for m in fits if not m.get("rejected")]
+    if not ok:
+        return None, fits
+    r0, laid = cfg.bowl.get("rim_radius_m", None), cfg.workspace.get("bowl_centre_m", None) or [0.0, 0.0]
+    return min(ok, key=lambda m: (abs(m["rim_radius_m"] - float(r0)) if r0 is not None else 0.0,
+                                  np.hypot(m["bowl_xy"][0] - laid[0], m["bowl_xy"][1] - laid[1]))), fits
+
+
+def from_fork_look(robot, arm, holder_xy=None, out: Path | None = None) -> dict:
+    """The bowl as the wrist camera sees it from where the arm is now (fork_look, at the fork pick: the container beside
+    the holder, about 0.35-0.5 m away): SAM3 with perception.bowl_prompts, its depth through the measured mount, locate's
+    own rim fit, the utensil's image region left out (as refine), held to the sanity limits (choose). Never moves.
+    -> dict(bowl_xy, rim_radius_m, table_z, bowl_top_z, range_m, t), or dict(none=why)."""
+    from rammp_feeding.scene import camera_pose
+    q = arm.q()
+    cam, model = robot.cameras["camera"], robot.camera_model("camera")
+    since = time.time()
+    _, rgb = cam.frame(after=since)
+    D = cam.depth_median(int(cfg.perception.depth_frames), since, wait_s=float(cfg.perception.depth_wait_s))
+    record.save_image(out, "bowl_look.jpg", rgb)
+    o, Rc = camera_pose(arm, q)
+    pc = model.depth_points(D)
+    uv = np.round(np.stack(model.pixel(pc.T), 1)).astype(int)
+    dets = robot.detect("camera", list(cfg.perception.bowl_prompts), float(cfg.perception.bowl_score_threshold))
+    ute = np.zeros(rgb.shape[:2], bool)
+    x1, y1, x2, y2 = (int(v) for v in cfg.utensil.image_region_px)
+    ute[y1:y2, x1:x2] = True
+    fits = [dict(bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)), label=d.label,
+                 score=round(float(d.score), 2)) for d in dets]
+    best, fits = choose(fits, holder_xy)
+    for m in fits:
+        log.info("    fork_look: %s %.2f %s", m["label"], m["score"], "the bowl" if m is best else m.get("rejected"))
+    if best is None:
+        why = "the wrist camera sees no bowl from fork_look (%d candidates: %s)" % (
+            len(fits), "; ".join(m["rejected"] for m in fits) or "none")
+        record.event("fork_look_bowl", none=why, fits=fits)
+        log.info("  the bowl from fork_look: none -- %s", why)
+        return dict(none=why)
+    res = dict({k: best[k] for k in ("bowl_xy", "rim_radius_m", "table_z", "bowl_top_z")}, t=time.time(),
+               range_m=round(float(np.linalg.norm(np.r_[best["bowl_xy"], best["bowl_top_z"]] - o)), 3),
+               label=best["label"], score=best["score"], joints=[round(float(v), 3) for v in q])
+    laid = cfg.workspace.get("bowl_centre_m", None)
+    log.info("  the bowl from fork_look: (%.3f, %.3f), rim radius %.3f m, table z %.3f, top z %.3f, %.2f m from the "
+             "camera%s", *res["bowl_xy"], res["rim_radius_m"], res["table_z"], res["bowl_top_z"], res["range_m"],
+             "" if laid is None else "; %.0f mm from where it is laid (%.3f, %.3f)" % (
+                 1000 * np.hypot(res["bowl_xy"][0] - laid[0], res["bowl_xy"][1] - laid[1]), *laid))
+    record.event("fork_look_bowl", **res, fits=fits)
+    return res
+
+
+def site_bowl(out: Path | None, fresh: dict | None = None) -> dict:
+    """The first look's bowl with no scene camera -> state_dir/scene_state.json: this meal's own reading from the fork
+    pick's look (fresh: from_fork_look's, perception.fork_look_bowl), else -- the fallback, said as such -- where the
+    operator lays it (workspace.bowl_centre_m). Its size the profile's (bowl.rim_radius_m, bowl.height_m: a ruler), on
+    the site's table (workspace.table_height_m), trusted to workspace.bowl_centre_error_m until the wrist camera
+    measures it from over it. A reading is this meal's only: older than perception.fork_look_bowl.max_age_s, not used."""
     from rammp_feeding.config import unmeasured
     missing = [k for k in unmeasured() if k.startswith(("bowl.", "workspace."))]
     if missing:
         raise RuntimeError("no scene camera (perception.scene.use false): set %s in local.yaml" % ", ".join(missing))
     tz = float(cfg.workspace.table_height_m)
-    st = dict(bowl_xy=[float(v) for v in cfg.workspace.bowl_centre_m], table_z=tz, bowl_top_z=tz + float(cfg.bowl.height_m),
+    laid = [float(v) for v in cfg.workspace.bowl_centre_m]
+    st = dict(bowl_xy=laid, table_z=tz, bowl_top_z=tz + float(cfg.bowl.height_m),
               rim_radius_m=float(cfg.bowl.rim_radius_m), t=time.time(), extrinsic="the site (no scene camera)",
               source="site", record=str(out) if out is not None else None)
+    age = None if not fresh or "bowl_xy" not in fresh else time.time() - float(fresh["t"])
+    if age is not None and age <= float(_fb("max_age_s", 300.0)):
+        st.update(bowl_xy=[float(v) for v in fresh["bowl_xy"]], source="fork_look", measured_at=fresh["t"],
+                  measured=dict({k: fresh[k] for k in ("rim_radius_m", "table_z", "bowl_top_z", "range_m")},
+                                laid_xy=laid))
+        log.info("  the bowl as the wrist camera saw it from fork_look at this meal's start (%.0f s ago): (%.3f, %.3f) "
+                 "(+-%.2f m), %.0f mm from where it is laid (%.3f, %.3f); rim radius %.3f m, table z %.3f, top z %.3f "
+                 "(the profile's, the site's table)", age, *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m),
+                 1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid,
+                 st["rim_radius_m"], tz, st["bowl_top_z"])
+    else:
+        why = ("perception.fork_look_bowl.use false" if not fork_look_on() else
+               "no look at fork_look this meal (the pick skipped or stopped)" if not fresh else fresh["none"]
+               if "none" in fresh else "the reading from fork_look is %.0f s old" % age)
+        st["fallback"] = why
+        log.info("  FALLBACK, the bowl where it is laid (workspace.bowl_centre_m; no scene camera, %s): (%.3f, %.3f) "
+                 "(+-%.2f m), rim radius %.3f m, table z %.3f, top z %.3f", why, *st["bowl_xy"],
+                 float(cfg.workspace.bowl_centre_error_m), st["rim_radius_m"], tz, st["bowl_top_z"])
     (state_dir() / "scene_state.json").write_text(json.dumps(st, indent=1))
-    log.info("  the bowl where it is laid (no scene camera): (%.3f, %.3f) (+-%.2f m), rim radius %.3f m, table z %.3f, "
-             "top z %.3f", *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m), st["rim_radius_m"], tz,
-             st["bowl_top_z"])
     record.event("located", **st)
     return st
 
 
-def locate(robot, out: Path | None) -> dict:
+def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
+    """The meal's first look's bowl: the scene camera's (perception.scene.use), or with none site_bowl's -- fresh (this
+    meal's from_fork_look reading) where there is one, else where it is laid."""
     from rammp_feeding import fakes
     if fakes.on("food"):                                # (a new meal: every fake piece back in the bowl)
         fakes.refill()
     if not in_use():
-        return site_bowl(out)
+        return site_bowl(out, fresh)
     T, source = extrinsic(robot)
     cam = robot.cameras["scene_camera"]
     since = time.time()

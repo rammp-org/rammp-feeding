@@ -894,6 +894,7 @@ def look(robot, arm: Arm, out: Path | None = None) -> None:
     """rammp find-fork: the opening from here, and the way in (never moves)."""
     need()
     h = sensing.now().opening(robot, arm, out)
+    bowl_from_here(robot, arm, h, out)                 # (the meal's first look's bowl, from here: said, not kept)
     R, _ = insertion(arm, arm.tool()[1], h)
     for k, dz in (("over", float(P().above_m)), ("in", -float(P().insert_m)),
                   ("lifted", float(P().lift_m) - float(P().insert_m))):
@@ -965,6 +966,7 @@ class Run:
     step: Step
     h: Optional[Hole] = None
     R: Optional[np.ndarray] = None
+    bowl: Optional[dict] = None                         # the bowl seen from fork_look (bowl_from_here), this pick's
 
     def load(self) -> None:
         s = state()
@@ -974,6 +976,20 @@ class Run:
 
     def save(self, **kw) -> None:
         save_state(dict(state(), hole=self.h.to_json(), R=self.R.round(6).tolist(), stand=self.h.to_json(), **kw))
+
+
+def bowl_from_here(robot, arm: Arm, h: Hole | None, out: Path | None = None) -> dict | None:
+    """The food's bowl from fork_look, the arm still there (scene_camera.from_fork_look: perception.fork_look_bowl, on
+    with no scene camera), the opening just found kept out of it; None when off. Never stops the pick: a reading that
+    fails is dict(none=why)."""
+    from rammp_feeding import scene_camera
+    if not scene_camera.fork_look_on():
+        return None
+    try:
+        return scene_camera.from_fork_look(robot, arm, None if h is None else h.centre[:2], out)
+    except Exception as e:  # noqa: BLE001              (the bowl's reading is never in the way of the pick)
+        log.info("  the bowl from fork_look: none -- the reading failed (%s)", e)
+        return dict(none="the reading from fork_look failed (%s)" % e)
 
 
 def look_step(r: Run) -> None:
@@ -989,6 +1005,7 @@ def hover_step(r: Run) -> None:
     margins), the way in checked from the shape it ends in (room_in)."""
     r.step("find", 0.2, "Finding the fork's holder")
     r.h = sensing.now().opening(r.robot, r.arm, r.out)
+    r.bowl = bowl_from_here(r.robot, r.arm, r.h, r.out)
     r.R, over = insertion(r.arm, r.arm.tool()[1], r.h)
     r.arm.hold(AtStand(r.h.centre))
     r.step("grasp", 0.35, "Over the fork")
@@ -1501,18 +1518,20 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
         arm.hold(_fork(arm, r.h.centre) if holding() else AtStand(r.h.centre))
     last = _steps(r, PICK, PICK_STEPS, start_at, stop_after)
     if stop_after:
-        return dict(stopped_after=last, **({"opening_m": [round(float(v), 4) for v in r.h.centre]} if r.h else {}))
+        return dict(stopped_after=last, **({"opening_m": [round(float(v), 4) for v in r.h.centre]} if r.h else {}),
+                    **({"bowl": r.bowl} if r.bowl is not None else {}))
+    seen = {"bowl": r.bowl} if r.bowl is not None else {}   # (start_meal's first look: scene_camera.locate)
     record.event("fork_picked_up", hole=r.h.to_json(), then_home=bool(home))
     if not home:
         save_state({k: v for k, v in state().items() if k != "way_home"})   # (none this pick: never an older one's)
         log.info("    the fork held clear of its holder: on from here, not home (utensil.pick.then_home false)")
-        return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre], home=False)
+        return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre], home=False, **seen)
     step("home", 0.8, "Going home with the fork")
     _home(robot, arm)                                  # (the arm holding AtStand's fork: start_meal sets the meal's
                                                        # once the bowl is found)
     if retrace_on():
         keep_way_home(arm)
-    return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre])
+    return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre], **seen)
 
 
 def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str = "", start_at: str = "") -> dict:

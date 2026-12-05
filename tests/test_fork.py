@@ -66,6 +66,9 @@ def main() -> int:
         print("NO STAND ON THIS TEST SITE (utensil.pick.use false)")
         return 1
     sc = Scene()
+    moved = [float(v) for v in arg("--bowl-moved", "0,0").split(",")]    # the container this far from where it is
+    sc.bowl_xy = (sc.bowl_xy[0] + moved[0], sc.bowl_xy[1] + moved[1])    # laid (the chair parked elsewhere)
+    sc.piece_xy = (sc.piece_xy[0] + moved[0], sc.piece_xy[1] + moved[1])
     robot = FakeRobot(sc, scene.captured("home"))
     forced = "--force" in sys.argv
     if forced:
@@ -147,8 +150,11 @@ def main() -> int:
         (state_dir() / "scene_state.json").write_text(json.dumps(dict(
             bowl_xy=list(sc.bowl_xy), table_z=sc.table_z, bowl_top_z=sc.table_z + sc.rim_height,
             rim_radius_m=sc.bowl_radius, t=time.time())))
-    else:
-        scene_camera.locate(robot, None)
+    else:                                            # (the bowl as the pick saw it from fork_look, as start_meal)
+        st = scene_camera.locate(robot, None, fresh=out.get("bowl"))
+        if any(moved):                               # (the first look aimed where fork_look saw it, not where laid)
+            assert st["source"] == "fork_look", st
+            assert np.hypot(*np.subtract(st["bowl_xy"], sc.bowl_xy)) < 0.005, (st["bowl_xy"], sc.bowl_xy)
     detect(robot, arm)                               # the bite, as rammp feed runs it (the bite's force aside)
     assert perceive(robot, arm) == 0, "perceive"
     try:

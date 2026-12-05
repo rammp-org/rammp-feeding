@@ -10,7 +10,9 @@
 # plunge, the arm's wrist and gripper off the holder (acquisition.precheck: tests/unit_precheck.py), the holder's own
 # outline (utensil.pick.holder_outline_m); the session kit (rammp kit: tests/unit_kit.py); the action server's replies
 # re-sent until the client's reader is matched (node.reply_retry: tests/unit_reply_retry.py); the chair lined up with
-# the bowl before the meal's first plunge (rammp_feeding/reach.py: tests/unit_reach.py).
+# the bowl before the meal's first plunge (rammp_feeding/reach.py: tests/unit_reach.py); each meal's bowl measured fresh
+# from the fork pick's look at fork_look, the laid place the fallback (perception.fork_look_bowl: tests/unit_fresh_bowl.py,
+# and tilt30's fork round with the container moved from where it is laid).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -22,6 +24,7 @@ echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -
 echo "== the session kit (presets, evaluators, calculators, the dev overlay, certify)"; $PY -W ignore tests/unit_kit.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_kit.py; fail=1; }
 echo "== the check before the plunge (acquisition.precheck)"; $PY -W ignore tests/unit_precheck.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_precheck.py; fail=1; }
 echo "== the chair lined up with the bowl (rammp_feeding/reach.py, RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_reach.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_reach.py; fail=1; }
+echo "== the bowl measured fresh at the meal's start (perception.fork_look_bowl, RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_fresh_bowl.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_fresh_bowl.py; fail=1; }
 echo "== Snorlax's scoop against its holder (RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py; fail=1; }
 echo "== the engine's action results logged as they go back, its fingers' reader in the pre-check"; $PY -W ignore tests/unit_engine.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_engine.py; fail=1; }
 echo "== the panels' plain words (rammp_feeding/ui_text.py)"; $PY -W ignore tests/unit_ui_text.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_ui_text.py; fail=1; }
@@ -67,6 +70,10 @@ printf "== the same, the holder moved before the put-back "
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top --blue --outline --move 0.008,-0.006,5 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30: the fork picked up, a bite, the fork hung back "   # the stand on the 30 deg arm, the user to its right
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+for a in "-0.04,-0.03" "0.02,0.03"; do                          # the chair parked elsewhere: the first look where fork_look saw it
+  printf "== tilt30, the container moved %-12s from where it is laid " "$a"
+  RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --bowl-moved $a 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+done 2>&1
 printf "== tilt30, a top holder (straight up, straight back down) "
 RAMMP_TEST_SITE=tilt30 $PY tests/test_fork.py --top 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== tilt30, the blue finder (a side holder)             "

@@ -31,11 +31,14 @@
                                    utensil.pick.back_look.pose where set (the look at the empty top holder). Never moves.
     rammp pick-fork [--start-at S] [--stop-after S]   from feeding_start: the fork picked up from its stand
                                    (utensil.pick), then home; its steps look, hover, in, hold, lift, out
-                                   (rammp_feeding/fork.py)
+                                   (rammp_feeding/fork.py). With no scene camera, the bowl is read at fork_look too
+                                   (perception.fork_look_bowl) and written as the first look's, as start_meal does:
+                                   rammp detect aims there (else, said as the fallback, where it is laid)
     rammp put-fork [--start-at S] [--stop-after S]    the fork back on its stand, then home; its steps back, lower,
                                    release, up
-    rammp find-fork                at fork_look: the opening on the fork's block, and whether the way in is reachable.
-                                   Never moves.
+    rammp find-fork                at fork_look: the opening on the fork's block, and whether the way in is reachable;
+                                   with no scene camera, the bowl as seen from there (perception.fork_look_bowl:
+                                   said, not kept). Never moves.
     rammp move DX DY DZ [--into W] the tool straight by (DX, DY, DZ) m, base frame (rammp_feeding/jog.py: one slow move,
                                    checked against the world; --into bowl,stand,user: what it goes into)
     rammp up D | down D [--into W] straight up / down D m
@@ -133,7 +136,9 @@ def detect(robot, arm, plan: bool = False, line_up=None) -> None:
     from rammp_feeding import reach
     from rammp_feeding.scene_camera import refine
     ws = scene.workspace()
-    log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look, %s)", *ws["bowl_xy"], ws["table_z"], ws["when"])
+    log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look: %s, %s)", *ws["bowl_xy"], ws["table_z"],
+             {"site": "where it is laid", "fork_look": "seen from fork_look"}.get(ws["source"], ws["source"]),
+             ws["when"])
     over_bowl(arm, lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q())))
     if plan:
         return
@@ -451,8 +456,13 @@ def main(argv=None) -> int:
                 raise RuntimeError("no stand to pick the fork from here (utensil.pick.use false)")
             g = fork.Gripper(robot.gripper, robot.gripper_position)
             if c == "pick-fork":
-                log.info("  %s", fork.pick_up(robot, arm, g, out=fork.record_dir("pick_fork"), stop_after=a.stop_after,
-                                              start_at=a.start_at))
+                res = fork.pick_up(robot, arm, g, out=fork.record_dir("pick_fork"), stop_after=a.stop_after,
+                                   start_at=a.start_at)
+                seen = res.pop("bowl", None)
+                log.info("  %s", res)
+                if seen is not None:                       # (as start_meal: the first look's bowl, rammp detect's)
+                    from rammp_feeding.scene_camera import site_bowl
+                    site_bowl(None, seen)
             elif c == "put-fork":
                 log.info("  %s", fork.put_down(robot, arm, g, stop_after=a.stop_after, start_at=a.start_at))
             elif c == "gripper":
