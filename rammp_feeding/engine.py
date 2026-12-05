@@ -451,6 +451,11 @@ class Feeding(CapabilityEngine):
         step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
         detect(robot, arm, line_up=lambda short: self._line_up(robot, arm, short, pct[1]))
         self._meal = True
+        from rammp_feeding import food_check            # the empty fork's frame at food_detect_start, for the check
+        if food_check.on() and getattr(self, "_holding", False) is False:   # (never with a piece on it, or not known)
+            food_check.take_reference(robot, arm)
+        else:
+            food_check.forget()
         return st
 
     def _line_up(self, robot, arm, short, pct: float) -> None:
