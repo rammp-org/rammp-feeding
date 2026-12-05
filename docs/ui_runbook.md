@@ -62,6 +62,26 @@ The question stays up for as long as nobody answers. Feeding sends the orchestra
 (`node.feed_wait_poll_s`) while it waits, so the orchestrator's 120 s silence limit never cancels a meal. Every step of
 a bite also sends one.
 
+## When the chair is too far from the bowl
+
+The chair can stop anywhere, and the arm rides on it. Once the wrist camera has looked at the bowl (before the arm goes
+over it), feeding checks that its own moves reach the bowl from where the chair stands: over the bowl, straight down to
+the bowl's floor and back up. If they do not, the arm stays where it is and the panel tells the user how to move the
+chair, as box opening's line-up does (from 0.8.4):
+
+| The panel says | Meaning |
+| --- | --- |
+| Move closer, about 5 cm (or back, left, right; "a little" under 4 cm) | Drive the chair that way. Distances are rounded to 5 cm. Left and right are the user's, facing the table. |
+| The arm cannot see the bowl. Move the chair in front of it | The wrist camera lost the bowl while the chair moved. |
+| The arm cannot reach the bowl from here | No chair move within 30 cm helps. Check the bowl and the chair. |
+| Hold still, checking | The bowl is in reach. The camera looks once more. |
+| Ready. Start eating? (**Start**, **Stop**) | In place. **Start** goes on with the meal; the arm moves only after this tap. |
+
+The camera looks again about every second while the user moves (`reach.look_s`). Stop works as on every panel. After
+5 minutes without Start (`reach.line_up_s`) the meal ends with "The bowl is out of the arm's reach from where the
+chair is." and the last instruction, error code `not_lined_up`. The fork is still in the gripper: tap Put the fork back,
+move, and start the meal again. To check from a terminal: `rammp reach` (the bowl as last read; never moves).
+
 ## When a bite does not go as planned
 
 These keep the meal going. The next question says what happened, and **Feed a bite** tries again (with the same food,
@@ -86,6 +106,7 @@ and what to do. The raw error is not shown on the panel. It is in the node's log
 | Part of the robot's software didn't respond | `robot_unavailable` | Check the arm driver, the planner and the cameras are up. |
 | The planner couldn't load the feeding area's obstacles | `robot_unavailable` | The planner cannot read feeding's world file: step 2 above. |
 | The bowl wasn't found | `bowl_not_found` | Bowl on the table, in the scene camera's view. Try again. |
+| The bowl is out of the arm's reach from where the chair is | `not_lined_up` | Move the chair as the message says, put the fork back, and start the meal again (above). |
 | The camera couldn't make out the food | `perception_failed` | Try again. Check SAM3 is up if it repeats. |
 | The fork couldn't pick up a piece of food | `pickup_failed` | Check where the arm is. |
 | The arm couldn't bring the food to you | `delivery_failed` | Check where the arm is. |
