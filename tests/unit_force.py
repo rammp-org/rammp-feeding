@@ -1037,6 +1037,42 @@ class Touch(unittest.TestCase):
         with self.assertRaisesRegex(MoveError, "touch test STOPPED: \\d.\\d N across the way it goes"):
             force.touch(arm, [0, 0, -1], 0.040, "touch test", across_n=3.0, inside=("table",))
 
+    def test_touch_table_has_its_own_side_limit(self):
+        """rammp touch-table (jog.touch_table): its side limit force.table.across_n (3 N), not force.touch.along_n (1 N,
+        as it was): Snorlax's observer drifted 1.9-3.3 N sideways in free air on the way down. A 2 N sideways step 8 mm
+        above the table: under 3 N the table is met and recorded; at the old 1 N it stops as a side force, said so --
+        never "met" -- and no height recorded."""
+        from rammp_feeding import jog, record
+
+        def arm_over_table():
+            robot, arm = self._arm()
+            z0 = float(arm.tool()[0][2])
+            table, side = z0 - 0.020, z0 - 0.012
+            robot.wrench_fn = lambda r: (FORK_N + observer_noise()
+                                         + (np.r_[2.0, 0, 0, 0, 0, 0] if arm.tool(r.joints())[0][2] < side else 0)
+                                         + (np.r_[0, 0, 6.0, 0, 0, 0] if arm.tool(r.joints())[0][2] < table else 0))
+            return robot, arm, table
+
+        def touches():
+            s = record._dir["session"] / "events.jsonl"
+            return [e for e in map(json.loads, s.read_text().splitlines()) if e.get("name") == "touch"]
+        self.assertEqual(float(cfg.force.table.across_n), 3.0)
+        record.session("touch-table")
+        robot, arm, table = arm_over_table()
+        jog.touch_table(arm)
+        self.assertEqual(len(touches()), 1)
+        self.assertAlmostEqual(touches()[-1]["tool"][2], table, delta=0.0006)
+        robot, arm, table = arm_over_table()
+        with setting({"force.table.across_n": 1.0}), self.assertLogs("rammp", "INFO") as logs, \
+                self.assertRaisesRegex(MoveError, r"onto the table STOPPED: \d\.\d N across the way it goes \(at most "
+                                                  r"1\.0\): a side force, not a contact.* -- the table NOT touched, "
+                                                  r"no height recorded \(the side limit: force\.table\.across_n\)"):
+            jog.touch_table(arm)
+        said = [m for m in logs.output if "onto the table" in m and "mm along" in m]
+        self.assertTrue(said and all("a side force" in m and " met " not in m for m in said), said)
+        self.assertEqual(len(touches()), 1)                             # (nothing recorded for the side force)
+        self.assertGreater(arm.tool()[0][2], table + 0.004)             # (stopped well above it)
+
     def test_poorly_observed_refused_before_moving(self):
         robot, arm = self._arm()
         gain, lever = force.observability(arm.kin, arm.q(), [0, 0, -1])

@@ -363,12 +363,16 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
         record.event("touch", label=label, met=t.kind, tip_at=t.tip_at, tool_at=t.tool_at, stop_tool=t.stop_tool,
                      travelled_m=t.travelled_m, overtravel_m=t.overtravel_m, latency_s=t.latency_s, force_n=t.force_n,
                      expect=expect, min_travel_m=float(min_travel_m))
-        log.info("    %-28s met %.0f mm along (%s), stopped %.1f mm further, %.0f ms after", label,
-                 1000 * t.travelled_m, "the joint torques" if t.kind == "torque" else "%.1f N %s" % (
-                     g.hit["along_n"] if t.kind == "along" else g.hit["across_n"],
-                     "back against the way" if t.kind == "along" else "across it"), 1000 * t.overtravel_m,
-                 1000 * t.latency_s)
-        bad = ("%.1f N across the way it goes (at most %.1f): jammed, or against a wall" % (g.hit["across_n"], across_n)
+        if t.kind == "across":                         # (not a contact: never said as "met")
+            log.info("    %-28s a side force %.0f mm along: %.1f N across it (at most %.1f), not a contact along the "
+                     "way; stopped %.1f mm further, %.0f ms after", label, 1000 * t.travelled_m, g.hit["across_n"],
+                     float(across_n), 1000 * t.overtravel_m, 1000 * t.latency_s)
+        else:
+            log.info("    %-28s met %.0f mm along (%s), stopped %.1f mm further, %.0f ms after", label,
+                     1000 * t.travelled_m, "the joint torques" if t.kind == "torque" else
+                     "%.1f N back against the way" % g.hit["along_n"], 1000 * t.overtravel_m, 1000 * t.latency_s)
+        bad = ("%.1f N across the way it goes (at most %.1f): a side force, not a contact -- jammed, against a wall, or "
+               "the force estimate drifting sideways" % (g.hit["across_n"], across_n)
                if t.kind == "across" else
                "met something %.0f mm along, before %.0f mm: not what it was meant to meet" % (
                    1000 * t.travelled_m, 1000 * float(min_travel_m)) if t.travelled_m < float(min_travel_m) else None)
