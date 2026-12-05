@@ -1,19 +1,18 @@
 """Stand-ins for the RAMMP nodes this module calls, for the ROS wiring test (tests/test_ros.sh): the arm's description
 node (/arm/robot_description: the 2.0 level render, which the driver reads too); the planner's plan_to_joints (a
-straight joint line), set_world (a file it can open) and /reset; SAM3's detect (one box and its mask), and the two
+straight joint line), update_scene (replacement collision boxes) and /reset; SAM3's detect (one box and its mask), and the two
 cameras as their drivers serve them (flat frames, camera_info, /tf_static between their frames). The worlds the planner
 was set to, and its resets, go to /share/planner_worlds.json. The arm is the real kinova-gen3-ros2 2.0.0 in --sim."""
 
 from __future__ import annotations
 
 import json
-import os
 
 import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
 from rammp_curobo_interfaces.action import PlanToJoints
-from rammp_curobo_interfaces.srv import SetWorld
+from rammp_curobo_interfaces.srv import UpdateScene
 from geometry_msgs.msg import TransformStamped
 from rammp_perception_interfaces.msg import DetectedObject
 from rammp_perception_interfaces.srv import Detect
@@ -44,10 +43,15 @@ def main() -> None:
     worlds = []
 
     def world(req, resp):
-        resp.success = os.path.exists(req.world)
-        resp.message = "" if resp.success else "no such file"
+        resp.success = req.frame_id == "arm_mount" and req.replace and not req.remove
+        resp.message = "" if resp.success else "expected replacement boxes in arm_mount"
         if resp.success:
-            worlds.append(req.world)
+            boxes = []
+            for box in req.boxes:
+                p, q, d = box.pose.position, box.pose.orientation, box.dims
+                boxes.append(dict(name=box.name, position=[p.x, p.y, p.z], quaternion=[q.x, q.y, q.z, q.w],
+                                  dims=[d.x, d.y, d.z]))
+            worlds.append(boxes)
             open("/share/planner_worlds.json", "w").write(json.dumps(worlds))
         return resp
 
@@ -65,7 +69,7 @@ def main() -> None:
         return resp
 
     ActionServer(n, PlanToJoints, "/rammp_curobo/plan_to_joints", plan)
-    n.create_service(SetWorld, "/rammp_curobo/set_world", world)
+    n.create_service(UpdateScene, "/rammp_curobo/update_scene", world)
     n.create_subscription(Empty, "/reset", reset, 10)
     latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     model = n.create_publisher(String, "/arm/robot_description", latched)

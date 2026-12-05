@@ -748,8 +748,7 @@ class World(unittest.TestCase):
         arm = Arm(robot)
         arm.travel(scene.overlook_joints(arm), "to food_detect_start")
         self.assertTrue(robot.world_pushed)
-        self.assertEqual([b["name"] for b in robot.worlds[-1]["obstacles"]], [b["name"] for b in scene.world()["obstacles"]])
-        self.assertEqual(robot.worlds[-1]["base_frame"], "arm_mount")
+        self.assertEqual(robot.worlds[-1], scene.world()["obstacles"])
         scene.restore_world(robot)                      # the planner's own world back: /reset
         self.assertEqual((robot.worlds[-1], robot.world_pushed), ("reset", False))
 
@@ -2756,23 +2755,21 @@ class Node(unittest.TestCase):
             if not existed:
                 f.unlink()
 
-    def test_the_planners_world_file_is_written_only_when_it_changes(self):
+    def test_the_planner_receives_the_current_obstacles_before_each_move(self):
         sc = Scene()
         site(sc)
         robot = FakeRobot(sc, scene.captured("home"))
-        p = Path(str(cfg.planner.world_file)).expanduser()
+        original = scene.world()["obstacles"]
         scene.push_world(robot)
-        m0 = p.stat().st_mtime_ns
-        time.sleep(0.02)
         scene.push_world(robot)
-        self.assertEqual(p.stat().st_mtime_ns, m0, "rewritten unchanged")
+        self.assertEqual(robot.worlds, [original, original])
         try:
             scene.measured_mouth([-0.6, 0.3, 0.4])
             scene.push_world(robot)
-            self.assertNotEqual(p.stat().st_mtime_ns, m0, "not written when it changed")
+            self.assertEqual(robot.worlds[-1], scene.world()["obstacles"])
+            self.assertNotEqual(robot.worlds[-1], original)
         finally:
             scene.measured_mouth(None)
-        self.assertEqual(len(robot.worlds), 3, "the planner not told every time")
 
     def test_a_camera_keeps_a_few_frames_undecoded_and_sees_a_cancel(self):
         from types import SimpleNamespace
@@ -2911,30 +2908,21 @@ class FirstSample(unittest.TestCase):
         self.assertGreater(time.time() - t0, 1.4)
 
 
-class PlannerBaseLayers(unittest.TestCase):
-    """The world we push lists the robot world's own layers again (planner.base_layers: the floor), as the kitchen
-    engines' planner_base_layers do: set_world replaces the planner's world.yaml, floor and all."""
-
-    def push(self, layers):
-        from rammp_feeding import config
-        old = cfg.planner.get("base_layers", None)
-        config._set(cfg, "planner.base_layers", layers)
+class PlannerObstacles(unittest.TestCase):
+    def test_only_obstacles_are_sent(self):
         sent = []
-        robot = type("R", (), {"set_world": lambda self, path: sent.append(path)})()
-        try:
-            scene.write_world(robot, {"base_frame": "arm_mount", "obstacles": []})
-        finally:
-            config._set(cfg, "planner.base_layers", old)
-        import yaml
-        return yaml.safe_load(Path(sent[-1]).read_text())
+        robot = type("R", (), {"set_obstacles": lambda self, boxes: sent.append(boxes)})()
+        w = scene.world()
+        scene.write_world(robot, w)
+        self.assertEqual(sent, [w["obstacles"]])
+        self.assertTrue(robot.world_pushed)
 
-    def test_the_floor_listed_by_default(self):
-        self.assertEqual(cfg.planner.base_layers, ["/config/robot/curobo/layer_mebot_floor.yaml"])
-        self.assertEqual(self.push(["/config/robot/curobo/layer_mebot_floor.yaml"])["layers"],
-                         ["/config/robot/curobo/layer_mebot_floor.yaml"])
-
-    def test_none_lists_none(self):
-        self.assertNotIn("layers", self.push([]))
+    def test_empty_obstacles_clear_the_task_boxes(self):
+        sent = []
+        robot = type("R", (), {"set_obstacles": lambda self, boxes: sent.append(boxes)})()
+        scene.write_world(robot, {"obstacles": []})
+        self.assertEqual(sent, [[]])
+        self.assertTrue(robot.world_pushed)
 
 
 if __name__ == "__main__":

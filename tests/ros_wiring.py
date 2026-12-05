@@ -1,6 +1,6 @@
 """The module's ROS interface against the real arm driver (kinova-gen3-ros2 2.0.0 --sim) and the stand-ins
 (tests/ros_stubs.py): the model, joint states (arm_joint_1..7), a trajectory that runs to the end, one compliant and
-cancelled mid-way, the planner, set_world (our world by file) and /reset (the planner's own back), SAM3 (its masks),
+cancelled mid-way, the planner, update_scene (our collision boxes) and /reset (the planner's own back), SAM3 (its masks),
 the cameras, our static transform from arm_mount. Run inside the module's image (tests/test_ros.sh)."""
 
 from __future__ import annotations
@@ -12,8 +12,7 @@ import time
 
 os.environ.setdefault("RAMMP_NO_LOCAL", "1")
 os.environ.setdefault("RAMMP_STATE_DIR", "/tmp/rammp_state")
-os.environ.setdefault("RAMMP_SET", "deployment.runs_dir=/tmp/rammp_runs,planner.world_file=/tmp/rammp_state/world.yaml,"
-                                   "planner.world_file_in_planner=")
+os.environ.setdefault("RAMMP_SET", "deployment.runs_dir=/tmp/rammp_runs")
 
 import numpy as np  # noqa: E402
 
@@ -44,14 +43,20 @@ def main() -> int:
     pos, times = r.plan_joints(q, np.asarray(q) + 5, 10.0)
     print("planner: %d points, %.1f s" % (len(pos), times[-1]))
     assert np.allclose(pos[-1], np.asarray(q) + 5, atol=1e-6)
-    open("/share/world.yaml", "w").write("base_frame: arm_mount\nobstacles: []\n")
-    r.set_world("/share/world.yaml")      # the planner reads it: a shared mount (/feeding on the robot)
+    box = dict(name="test_box", position=[0.1, 0.2, 0.3], rpy_deg=[90, 0, 0], dims=[0.4, 0.5, 0.6])
+    r.set_obstacles([box, dict(name="pedestal", position=[0.0, 0.0, -0.05], dims=[0.14, 0.14, 0.04])])
+    r.set_obstacles([])                 # replace with an empty pool
     assert r.planner_listens(), "nothing subscribes to /reset"
     r.reset_world()
     time.sleep(0.5)
     got = json.load(open("/share/planner_worlds.json"))
-    print("set_world, then reset:", got)
-    assert got == ["/share/world.yaml", "reset"]
+    print("update_scene, then reset:", got)
+    boxes, empty, reset = got
+    assert empty == [] and reset == "reset"
+    rotated, pedestal = boxes
+    assert rotated["name"] == box["name"] and rotated["position"] == box["position"] and rotated["dims"] == box["dims"]
+    assert np.allclose(rotated["quaternion"], [2**-0.5, 0.0, 0.0, 2**-0.5])
+    assert pedestal["name"] == "pedestal" and pedestal["quaternion"] == [0.0, 0.0, 0.0, 1.0]
     d = r.detect("camera", ["bowl", "piece of food"], 0.5)
     print("sam3:", [(x.label, x.box, int(x.mask.sum())) for x in d])
     assert d and d[0].label == "piece of food" and d[0].mask.sum() == 41 * 41

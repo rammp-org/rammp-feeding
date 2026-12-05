@@ -26,7 +26,6 @@ import math
 import time
 
 import numpy as np
-import yaml
 
 from rammp_feeding.config import calibration, cfg, read_json, state_dir
 from rammp_feeding.geometry import quat_matrix, rpy_matrix
@@ -393,18 +392,8 @@ def push_world(robot) -> None:
 
 
 def write_world(robot, w: dict) -> None:
-    """A world into the shared planner: a YAML file both containers see, then set_world (padded as the planner pads
-    every box)."""
-    from pathlib import Path
-    p = Path(str(cfg.planner.world_file)).expanduser()
-    layers = [str(v) for v in (cfg.planner.get("base_layers", None) or [])]
-    if layers and "layers" not in w:                     # the robot world's own layers, listed again (a pushed world
-        w = dict(w, layers=layers)                       # replaces the planner's world.yaml and its floor with it)
-    text = yaml.safe_dump(w)
-    if not p.exists() or p.read_text() != text:          # (written only when it changes: a planned move is frequent)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    robot.set_world(str(cfg.planner.world_file_in_planner or p))
+    """Replace the task boxes in the shared planner, alongside the robot's own world."""
+    robot.set_obstacles(w["obstacles"])
     robot.world_pushed = True
 
 

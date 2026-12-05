@@ -25,7 +25,8 @@ RUN pip3 install --no-cache-dir "mediapipe==0.10.15" "numpy<2" "opencv-contrib-p
 # rammp_ui_bridge_interfaces (SetEngineOverlayVisible/EngineOverlayImage) capability_ui's RunUI needs and the
 # ExecuteAction token capability_engine reads come with the base (interfaces v2.1.0 and later), so no interfaces
 # are built from source here. (OpenCV and MediaPipe need libGL and GLib, below; the rest comes from rosdep.)
-ARG CUROBO_REF=v2.0.1
+# UpdateScene lets feeding send collision boxes directly to the planner.
+ARG CUROBO_REF=v2.1.0
 ARG ENGINES_SHA=6bf729f4f2db281a85d793208079aee9386b6c9b
 ADD https://github.com/rammp-org/RAMMP-CuRobo/archive/refs/tags/${CUROBO_REF}.tar.gz /tmp/curobo.tar.gz
 ADD https://github.com/rammp-org/rammp-kitchen-capability-engines/archive/${ENGINES_SHA}.tar.gz /tmp/engines.tar.gz

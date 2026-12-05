@@ -220,7 +220,7 @@ def check(robot, arm) -> int:
     row(True, "robot model", "%s, rooted at %s" % (cfg.ros.robot_description, arm.kin.base))
     for name, client in (("trajectories", robot._exec), ("planner", robot._plan)):
         row(client.wait_for_server(timeout_sec=2.0), name, "action server up")
-    for name, client in (("planner world", robot._world), ("sam3", robot._detect)):
+    for name, client in (("planner world", robot._update_scene), ("sam3", robot._detect)):
         row(client.wait_for_service(timeout_sec=2.0), name, "service up")
     row(robot.planner_listens(), "planner reset", "the planner listens on %s (its own world back after ours)"
         % cfg.ros.planner_reset)

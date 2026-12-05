@@ -26,7 +26,7 @@ ros:                            # the RAMMP stack's interfaces this module uses 
   execute_action: /execute_joint_trajectory
   plan_action: /rammp_curobo/plan_to_joints          # RAMMP-CuRobo (plan only)
   plan_pose_action: /rammp_curobo/plan_to_pose       # ... to a tool pose, its tilt held on the way (carrying a cup)
-  set_world_service: /rammp_curobo/set_world
+  update_scene_service: /rammp_curobo/update_scene
   planner_reset: /reset                              # RAMMP-CuRobo: its own world back, after us
   detect_service: /perception/sam3/detect            # rammp-perception's SAM3: every detection (bowl, food)
   ee_state: /ee_state                                # kinova-gen3-ros2: its estimate of the force on the tool (force.*;
@@ -89,15 +89,6 @@ planner:                         # the shared planner: the arm's paths; the uten
                                  # held (its block's opening stops them near 0.6). Elsewhere (opened past 0.5, the fork
                                  # lost or none), the arm's links are refused rather than checked as if (logged where
                                  # the arm serves no position: not checked against it)
-  world_file: /config/planner_world.yaml   # our collision world (scene.world), pushed before each planned move ...
-  world_file_in_planner: /feeding/planner_world.yaml   # ... where the planner's container reads it: the deployment
-                                           # mounts this state directory into the planner at /feeding
-  base_layers: [/config/robot/curobo/layer_mebot_floor.yaml]   # the layers of the robot's own world.yaml that our
-                                # world lists again, as the planner's container sees them: a set_world replaces
-                                # world.yaml with ours, so without them the planner loses the floor while our world is
-                                # in (its planner.yaml's layers, the seat and the person, stay in every world). The
-                                # kitchen engines' planner_base_layers. []: none (a robot whose planner has no such
-                                # file refuses a world that lists it)
 
 arm:
   base_frame: arm_mount         # the model's root: every position here, the planner's world, the scene camera's parent

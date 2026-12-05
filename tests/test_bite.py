@@ -74,16 +74,16 @@ def main() -> int:
     if "--planner" in sys.argv and sys.argv[sys.argv.index("--planner") + 1] == "curobo":
         from curobo_planner import CuroboPlanner
         real = CuroboPlanner(os.environ["CUROBO_CONFIG"], os.path.join(os.path.dirname(__file__), "arm_level.urdf"))
-        fake_world = robot.set_world
+        fake_obstacles = robot.set_obstacles
         robot.plan_joints = real.plan_joints
-        robot.set_world = lambda path: (fake_world(path), real.set_world(path))   # recorded, and to the planner
+        robot.set_obstacles = lambda boxes: (fake_obstacles(boxes), real.set_obstacles(boxes))   # recorded, and to the planner
     arm = Arm(robot)
     face = sensing.now().face(arm) if "--fakes" in sys.argv else FakeFace(robot)
     record.setup_logging()
     record.session("test")
     t0 = time.time()
     detect(robot, arm)
-    assert robot.worlds and robot.worlds[-1]["obstacles"], "no planner world pushed"
+    assert robot.worlds and robot.worlds[-1], "no planner world pushed"
     rc = perceive(robot, arm)
     assert rc == 0, "perceive: %d" % rc
     tgt = _target()
