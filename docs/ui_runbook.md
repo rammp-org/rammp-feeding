@@ -67,7 +67,7 @@ a bite also sends one.
 The chair can stop anywhere, and the arm rides on it. Once the wrist camera has looked at the bowl (before the arm goes
 over it), feeding checks that its own moves reach the bowl from where the chair stands: over the bowl, straight down to
 the bowl's floor and back up. If they do not, the arm stays where it is and the panel tells the user how to move the
-chair, as box opening's line-up does (from 0.8.3):
+chair, as box opening's line-up does (from 0.8.4):
 
 | The panel says | Meaning |
 | --- | --- |

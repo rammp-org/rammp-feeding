@@ -162,7 +162,7 @@ under its 120 s silence limit. With no UI to ask (standalone), the meal ends at 
 up, the bowl found, the fork put back.
 
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
-from 0.8.3). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
+from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
 checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge
 to `utensil.punch_floor_margin_m` over the bowl's floor and the lift back, with `acquisition.precheck`'s joint-margin
 rule. Out of reach, it searches the smallest move of the bowl in the base frame that brings it in (rings of
@@ -190,7 +190,7 @@ in the log (`[<action>] failed at <step>: <code>: <raw>`) and the run record (`a
 
 Error codes: `bowl_not_found`, `perception_failed`, `no_pickable_piece`, `pickup_failed`, `delivery_failed`,
 `no_bite`, `presentation_refused`, `move_failed`, `robot_unavailable`, `not_set_up`, `fork_not_found`,
-`fork_pickup_failed`, `fork_putdown_failed`, `not_lined_up` (from 0.8.3, recoverable: box opening's code for a
+`fork_pickup_failed`, `fork_putdown_failed`, `not_lined_up` (from 0.8.4, recoverable: box opening's code for a
 line-up that ended without the user in place). A cancel stops the move in flight and waits for the arm to settle.
 
 The fork's pick and put-back (both actions; `rammp pick-fork` and `rammp put-fork` by hand). The pick: the
