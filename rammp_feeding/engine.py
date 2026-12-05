@@ -94,6 +94,7 @@ class Feeding(CapabilityEngine):
         self._holding = False                                # a piece on the fork, not yet taken
         self._fork_id = None                                 # the fork's world-state object while we say it is held
         self._held_seen = None                               # the held object's class, as availability() last saw it
+        self._run_ui = None                                  # the running action's (RunUI, ctx): the line-up's panel
         if not self.mock:
             self._publish_scene_pose()
 
@@ -165,6 +166,7 @@ class Feeding(CapabilityEngine):
         stage = ["starting"]
         label = self._label(action_id)
         ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
+        self._run_ui = (ui, ctx)                             # (the line-up's panel: _line_up)
 
         def step(name, pct, message):
             stage[0] = name
@@ -381,9 +383,32 @@ class Feeding(CapabilityEngine):
         step("locate", pct[0], "Finding the bowl")
         st = locate(robot, record.session("meal"))
         step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
-        detect(robot, arm)
+        detect(robot, arm, line_up=lambda short: self._line_up(robot, arm, short, pct[1]))
         self._meal = True
         return st
+
+    def _line_up(self, robot, arm, short, pct: float) -> None:
+        """The bowl out of the chain's reach from where the chair stands (reach.judge, between detect's two moves): box
+        opening's line-up (reach.line_up) -- the user told which way to move the chair and about how far, the wrist
+        camera looking at the bowl again while they do, and the meal going on only at Start on "Ready. Start eating?".
+        Ends the action not_lined_up (recoverable, the fork still held) where there is no UI to guide the user or
+        reach.line_up_s runs out."""
+        from rammp_feeding import reach, ui_text
+        from rammp_feeding.scene_camera import refine
+        ui, ctx = self._run_ui
+
+        def look():
+            ctx.checkpoint()
+            st = refine(robot, arm)
+            return tuple(st["bowl_xy"]), reach.judge(arm)
+
+        def progress(message):
+            ctx.progress("line_up", pct, message, pausable=False)
+        try:
+            reach.line_up(short, look, ui, progress)
+        except reach.OutOfReach as e:
+            raise EngineError("not_lined_up", "%s -- %s%s" % (e, ui_text.TOLD, e.told), recoverable=True) from e
+        ui.moving("Moving over the bowl", pct, "detect")       # (the panel with Stop again, as the arm moves)
 
     def _feed(self, robot, arm, step) -> dict:
         from rammp_feeding import scene

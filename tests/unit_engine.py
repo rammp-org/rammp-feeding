@@ -398,6 +398,46 @@ class FingersInFeed(unittest.TestCase):
             self.feed(0.20)
 
 
+class LineUp(unittest.TestCase):
+    """The bowl out of reach between detect's two moves: the engine hands detect its line-up (reach.line_up, on the
+    action's own panel), and a line-up that ends without the user in place ends the action not_lined_up, recoverable,
+    with what they were last told."""
+
+    def setUp(self):
+        self.e = engine.Feeding.__new__(engine.Feeding)
+        self.ctx = mock.MagicMock()
+        self.e._run_ui = (mock.MagicMock(), self.ctx)
+
+    def test_find_bowl_hands_detect_the_line_up(self):
+        got = {}
+        with mock.patch("rammp_feeding.scene_camera.locate", return_value={"bowl_xy": [0.6, -0.2]}), \
+                mock.patch("rammp_feeding.cli.detect", side_effect=lambda r, a, line_up=None: got.update(f=line_up)), \
+                mock.patch.object(engine.Feeding, "_line_up") as lined:
+            self.e._find_bowl("robot", "arm", lambda *a: None, (0.2, 0.4))
+            got["f"]("short")
+        lined.assert_called_once_with("robot", "arm", "short", 0.4)
+
+    def test_out_of_time_ends_the_action_not_lined_up(self):
+        from rammp_feeding import reach, ui_text
+        err = reach.OutOfReach("not in reach within 300 s (last told: Move closer, about 5 cm)", "Move closer, about 5 cm")
+        with mock.patch.object(reach, "line_up", side_effect=err):
+            with self.assertRaises(_Error) as e:
+                self.e._line_up("robot", "arm", "short", 0.4)
+        self.assertEqual(e.exception.code, "not_lined_up")
+        self.assertTrue(e.exception.recoverable)
+        self.assertTrue(str(e.exception).endswith(ui_text.TOLD + "Move closer, about 5 cm"), str(e.exception))
+
+    def test_in_place_the_panel_with_stop_comes_back(self):
+        from rammp_feeding import reach
+        with mock.patch.object(reach, "line_up") as lined:
+            self.e._line_up("robot", "arm", "short", 0.4)
+        short, look, ui, progress = lined.call_args.args
+        self.assertEqual(short, "short")
+        progress("Move closer, about 5 cm")
+        self.ctx.progress.assert_called_with("line_up", 0.4, "Move closer, about 5 cm", pausable=False)
+        self.e._run_ui[0].moving.assert_called_once()
+
+
 class MealPickThenBowl(unittest.TestCase):
     """start_meal's own code on the fake arm (the level site's stand beside the bowl): the pick, the bowl found, a
     bite's perceive and acquire, the put-back. utensil.pick.then_home (on by default) home first; off, from over the holder
