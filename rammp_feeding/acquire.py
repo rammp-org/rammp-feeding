@@ -3,7 +3,8 @@
   over     at the overlook height, a level slide until the tip's vertical line passes through the target piece
            (refused unless at food_detect_start: a correction inside the bowl, never a transit)
   plunge   straight down through the piece to utensil.punch_floor_margin_m over the floor read beside it (never
-           under bowl.floor_above_table_m: a clear bowl reads the table through it), in one move: fast, easing to slow
+           under bowl.floor_above_table_m: a clear bowl reads the table through it), or exactly acquisition.plunge.
+           bite_m under the piece's top where that is set (one cube of a heap or a layer), in one move: fast, easing to slow
            above the piece; the contact guard strict above the food, a firm piece's piercing allowed once the tines
            are in it; the wrist camera's view where it stops saved (acquire/plunge_end.jpg). acquisition.plunge.impedance
            (off by default): run compliant, stiff along the fork and soft across it, a touch across ridden through up to
@@ -83,20 +84,39 @@ def over(arm: Arm, target: dict) -> None:
 
 def plunge_depth(u: dict, tip_z: float) -> tuple[float, Food]:
     """(m down from here, the piece as the scoop will see it): to the bowl floor beside the piece, never under the bowl's
-    own floor (bowl.floor_above_table_m: a clear bowl's depth reads the table beneath it)."""
+    own floor (bowl.floor_above_table_m: a clear bowl's depth reads the table beneath it). acquisition.plunge.bite_m
+    (0: off): instead exactly that far under the piece's top, whatever the floor read beside it (pieces in a layer:
+    that "floor" is the neighbours' tops; a heap: the floor far under two cubes), still never under the bowl's own
+    floor; the piece's height is then not checked against food_height_range_m, and it is Food(the bite, 0): the tips'
+    end its floor. Refused if the top reads under the bowl's own floor bound, or (a piece under the range) over the
+    bowl's rim."""
     if "floor_z" not in u:
         raise MoveError("no floor reading beside the piece -- not plunging")
     floor_m = float(cfg.utensil.punch_floor_margin_m)
+    bite = float(cfg.get("acquisition.plunge.bite_m", 0.0) or 0.0)
     down, height = u["gap_floor"] - floor_m, u["height"]
-    if not float(A.plunge.food_height_range_m[0]) < height < float(A.plunge.food_height_range_m[1]):
+    lo, hi = (float(v) for v in A.plunge.food_height_range_m)
+    if bite <= 0 and not lo < height < hi:
         raise MoveError("food %.0f mm tall is implausible -- re-measure" % (1000 * height))
-    lowest = scene.workspace()["table_z"] + float(cfg.bowl.floor_above_table_m) + floor_m
+    ws = scene.workspace()
+    lowest = ws["table_z"] + float(cfg.bowl.floor_above_table_m) + floor_m
     touched = touched_floor()
     if touched is not None:                             # (force.plunge.persist_floor: this meal's floor, as met)
         lowest = touched + floor_m
+    if bite > 0:                                        # acquisition.plunge.bite_m: this far under the top
+        top_z = tip_z - u["gap_top"]
+        if top_z <= lowest:
+            raise MoveError("the food's top reads %.0f mm under the bowl's own floor bound -- re-measure"
+                            % (1000 * (lowest - top_z)))
+        if height <= lo and top_z > ws["bowl_top_z"] + ws["scene_error_m"]:
+            raise MoveError("the food's top reads %.0f mm over the bowl's rim -- re-measure"
+                            % (1000 * (top_z - ws["bowl_top_z"])))
+        log.info("    %.0f mm into the piece (acquisition.plunge.bite_m): %+.0f mm on the floor read beside it",
+                 1000 * bite, 1000 * (u["gap_top"] + bite - down))
+        down, height, floor_m = u["gap_top"] + bite, bite, 0.0   # (the tips' end the floor: the bite above it)
     if tip_z - down < lowest:
-        log.info("    the floor reads %.0f mm under the bowl's own floor (seen through it): stopping above that floor",
-                 1000 * (lowest - (tip_z - down)))
+        log.info("    the %s reads %.0f mm under the bowl's own floor (seen through it): stopping above that floor",
+                 "bite" if bite > 0 else "floor", 1000 * (lowest - (tip_z - down)))
         down, height = tip_z - lowest, (tip_z - u["gap_top"]) - (lowest - floor_m)
     return down, Food(height, floor_m)
 
