@@ -9,7 +9,7 @@ and `finish_feeding` (the fork put back), and nothing moves otherwise ([interfac
 [UI runbook](docs/ui_runbook.md)). The `rammp` command runs the same steps by hand, for setting up a site.
 
 **Release 0.7.2:** `ghcr.io/rammp-org/rammp-feeding:0.7.2` (GHCR, arm64; also `:latest`), for the arm stack's 2.0 generation
-(kinova-gen3-ros2 2.0.0, rammp-curobo 2.1.0); 0.2.5 is for the 1.1.0 stack. It is the `feeding` node of
+(kinova-gen3-ros2 2.0.0, rammp-curobo 2.0.1); 0.2.5 is for the 1.1.0 stack. It is the `feeding` node of
 rammp-deployments' `december_2026/sheppy-manifest.yaml`, copied from `rammp-alternative.yaml`.
 
 ## Getting started
