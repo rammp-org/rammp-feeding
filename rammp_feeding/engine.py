@@ -268,6 +268,9 @@ class Feeding(CapabilityEngine):
             Te, Re = arm.tool(scene.deliver_joints())
             back_off(arm, Te, Re, float(cfg.delivery.retract.back_off_mps), "back to the delivery look", say)
             scene.measured_mouth(None)
+
+    @staticmethod
+    def _fork_held() -> bool:
         """The fork in the gripper, as its own state says (fork.holding()); False when that cannot be read."""
         from rammp_feeding import fork
         try:

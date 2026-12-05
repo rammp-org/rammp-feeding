@@ -60,7 +60,7 @@ None has been tried on a robot yet.
 | Setting | Default | On |
 | --- | --- | --- |
 | `delivery.guard_approach` | `false` | The approach stops at `approach_n` (4 N), backs off `approach_retreat_m` (30 mm) along its line, and fails |
-| `delivery.guard_back_off` | `false` | The back-off from the mouth stops at `back_off_n` (5 N), waits up to `back_off_wait_s` for the user to let go, then goes on or stops there. Its zero, taken with the fork maybe still in the mouth, waits (from 0.8.6): tried again every `force.zero_wait_s` for up to `back_off_settle_s` (300 s), the panel saying "Waiting for the fork to be let go before the arm moves back" |
+| `delivery.guard_back_off` | `false` | The back-off from the mouth stops at `back_off_n` (5 N) and waits for the user to let go (`back_off_wait_s` a try, the panel told each try, for up to `back_off_settle_s` in all, from 0.8.8), then goes on from there, or stops there past that. Its zero, taken with the fork maybe still in the mouth, waits (from 0.8.6): tried again every `force.zero_wait_s` for up to `back_off_settle_s` (300 s), the panel saying "Waiting for the fork to be let go before the arm moves back" |
 | `delivery.bite_source` | `joint_torques` | `ee_state`: the bite felt as `bite_ee_n` (2 N) on the driver's estimate |
 | `delivery.sensitive_contact` | `false` | The driver's contact thresholds at SENSITIVE for the approach, the bite and the hold (it stops the arm only where the driver enforces contact detection) |
 | `delivery.hold.use` | `false` | While the user takes the bite the arm is held in `motion.impedance.soft_hold`, its spring offset to carry the fork; pushed past `max_displacement_m` (40 mm): position control there, then the retract |
