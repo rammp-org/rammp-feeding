@@ -185,22 +185,26 @@ class Feeding(CapabilityEngine):
                 return self._start_meal(robot, arm, ctx, step, ui)
             return self._finish_feeding(robot, arm, ctx, step)
 
+        from rammp_feeding import ui_text
+
+        def failed(error):                                   # the raw message to the log (and, raised, the record);
+            log.warning("  [%s] failed at %s: %s: %s", action_id, stage[0], error.error_code, error)  # plain words
+            self._sync_fork_after(ctx)                                                                # to the panel
+            if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
+                ui.error(ui_text.failure(error.error_code, str(error), fork_held=self._fork_held(),
+                                         food_on_fork=self._holding))
         try:
             result = ui.motion(f"{label}: the arm is moving.", do_work,
-                               stopped_note=lambda: "The food is still on the fork." if self._holding else None)
+                               stopped_note=lambda: ui_text.stopped_note(self._fork_held(), self._holding))
         except Cancelled:
             raise
         except EngineError as error:
-            self._sync_fork_after(ctx)
-            if not ui.user_stopped:
-                ui.error(f"Couldn't {label.lower()}: {error}.")
+            failed(error)
             raise
         except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
             code, recoverable = error_code(stage[0], e, RobotError)
             error = EngineError(code, str(e), recoverable=recoverable)
-            self._sync_fork_after(ctx)
-            if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
-                ui.error(f"Couldn't {label.lower()}: {error}.")
+            failed(error)
             raise error
         finally:
             if robot is not None:
@@ -210,8 +214,17 @@ class Feeding(CapabilityEngine):
                     except Exception as e:  # noqa: BLE001
                         log.error("  the planner's own world was not restored (%s): it still holds ours", e)
                 robot.close()
-        ui.done(f"{label}: done.")
+        ui.done(ui_text.done(action_id, result))
         return result
+
+    @staticmethod
+    def _fork_held() -> bool:
+        """The fork in the gripper, as its own state says (fork.holding()); False when that cannot be read."""
+        from rammp_feeding import fork
+        try:
+            return fork.holding()
+        except Exception:  # noqa: BLE001                   (only ever for what a panel says)
+            return False
 
     # ------------------------------------------------------------------ the actions
     def _fork(self, robot, arm, action_id, ctx, step) -> dict:
@@ -252,34 +265,55 @@ class Feeding(CapabilityEngine):
                                                      # its way home, the steps after the grip: a no-op then)
         fork_id = self._fork_id
         st = self._find_bowl(robot, arm, step, (0.2, 0.4))
-        self._feed_loop(robot, arm, ctx, step, ui)
+        meal = self._feed_loop(robot, arm, ctx, step, ui)
         step("put_down_fork", 0.9, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)                         # (cleared already at the put-back's way home: a no-op then)
-        return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **put}
+        return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **meal, **put}
 
-    def _feed_loop(self, robot, arm, ctx, step, ui) -> None:
+    def _feed_loop(self, robot, arm, ctx, step, ui) -> dict:
         """One bite per Feed tap, until Finish is tapped, the bowl runs out, or there is no UI to wait on at all
-        (standalone, no session: ui.connected is False right after the first ask()). Re-asks every
-        node.feed_wait_poll_s while idle, each a fresh progress heartbeat, well under the orchestrator's 120 s
-        silence timeout."""
+        (standalone, no session: ui.connected is False right after the first ask()): {bites, bowl_empty}. Re-asks
+        every node.feed_wait_poll_s while idle, each after a fresh progress heartbeat, well under the orchestrator's
+        120 s silence timeout (the question stays the panel: no Stop-only panel between). A bite that ended in
+        ui_text.BITE_RETRY_CODES (no bite felt, the mouth out of reach, no piece to pick) leaves the arm where the
+        next bite starts from, as the old per-bite action did: the question says what happened and the meal goes on.
+        Every other failure ends the meal (the action fails, the fork still held)."""
+        from rammp_feeding import record, ui_text
         from rammp_feeding.config import cfg
         poll_s = float(cfg.node.feed_wait_poll_s)
+        bites, last = 0, None
         while True:
-            step("wait_tap", 0.65, "Ready for the next bite, or done eating?")
-            tapped = ui.ask("Ready for the next bite, or done eating?", [FEED_BUTTON, FINISH_BUTTON],
-                            timeout_s=poll_s)
+            ctx.checkpoint()
+            ctx.progress("wait_tap", 0.65, "Waiting for Feed a bite or Done eating", pausable=False)
+            t0 = time.monotonic()
+            tapped = ui.ask(ui_text.bite_question(last), [FEED_BUTTON, FINISH_BUTTON], timeout_s=poll_s)
             if tapped == FEED_BUTTON["button_id"]:
-                result = self._feed(robot, arm, step)
+                last = None
+                try:
+                    result = self._feed(robot, arm, step)
+                except EngineError as e:
+                    if e.error_code not in ui_text.BITE_RETRY_CODES:
+                        raise
+                    log.warning("  [start_meal] the bite ended %s: %s -- the meal goes on", e.error_code, e)
+                    try:
+                        record.event("bite_failed", code=e.error_code, message=str(e)[:500])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    last = (e.error_code, str(e))
+                    continue
+                bites += bool(result.get("bite_taken"))
                 if result.get("bowl_empty"):
-                    ui.notice("The bowl is empty.", title=f"{ui.title}: bowl empty")
-                    return
+                    return {"bites": bites, "bowl_empty": True}
+                if result.get("declined"):
+                    last = result
                 continue
             if tapped == FINISH_BUTTON["button_id"]:
-                return
+                return {"bites": bites}
             if ui.connected is False:                 # no UI session at all: nothing left to wait on
-                return
-            # tapped is None within poll_s and there is a UI: no answer yet, ask again
+                return {"bites": bites}
+            if time.monotonic() - t0 < 1.0:           # the question not sent (the bridge not ready): no busy loop
+                time.sleep(1.0)
 
     def _finish_feeding(self, robot, arm, ctx, step) -> dict:
         """Recovery/escape-hatch action: the fork put back on its own (e.g. after start_meal ended early, Stopped
@@ -431,7 +465,8 @@ class Feeding(CapabilityEngine):
             return {"put_down": True}
         result = ui.motion(f"{label} (mock).", do_work)
         ctx.progress(action_id, 1.0, "Done (mock)", pausable=False)
-        ui.done(f"{label}: done.", mock=True)
+        from rammp_feeding import ui_text
+        ui.done(ui_text.done(action_id, result), mock=True)
         return result
 
     def _recover(self, robot, arm, to_bowl: bool = True) -> None:
