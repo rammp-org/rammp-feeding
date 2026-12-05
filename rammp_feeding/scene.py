@@ -391,9 +391,16 @@ def push_world(robot) -> None:
     write_world(robot, world())
 
 
+def planner_boxes(obstacles: list[dict], prefix: str = "feeding_") -> list[dict]:
+    """Our boxes as the planner gets them, beside the robot's own world: without the pedestal (the arm's mount is the
+    robot world's, where it has one) and each name prefixed, as the planner refuses a name its world already has (Dojo's
+    pedestal and table)."""
+    return [dict(o, name=prefix + o["name"]) for o in obstacles if o["name"] != "pedestal"]
+
+
 def write_world(robot, w: dict) -> None:
     """Replace the task boxes in the shared planner, alongside the robot's own world."""
-    robot.set_obstacles(w["obstacles"])
+    robot.set_obstacles(planner_boxes(w["obstacles"]))
     robot.world_pushed = True
 
 

@@ -748,7 +748,7 @@ class World(unittest.TestCase):
         arm = Arm(robot)
         arm.travel(scene.overlook_joints(arm), "to food_detect_start")
         self.assertTrue(robot.world_pushed)
-        self.assertEqual(robot.worlds[-1], scene.world()["obstacles"])
+        self.assertEqual(robot.worlds[-1], scene.planner_boxes(scene.world()["obstacles"]))
         scene.restore_world(robot)                      # the planner's own world back: /reset
         self.assertEqual((robot.worlds[-1], robot.world_pushed), ("reset", False))
 
@@ -2759,14 +2759,14 @@ class Node(unittest.TestCase):
         sc = Scene()
         site(sc)
         robot = FakeRobot(sc, scene.captured("home"))
-        original = scene.world()["obstacles"]
+        original = scene.planner_boxes(scene.world()["obstacles"])
         scene.push_world(robot)
         scene.push_world(robot)
         self.assertEqual(robot.worlds, [original, original])
         try:
             scene.measured_mouth([-0.6, 0.3, 0.4])
             scene.push_world(robot)
-            self.assertEqual(robot.worlds[-1], scene.world()["obstacles"])
+            self.assertEqual(robot.worlds[-1], scene.planner_boxes(scene.world()["obstacles"]))
             self.assertNotEqual(robot.worlds[-1], original)
         finally:
             scene.measured_mouth(None)
@@ -2914,8 +2914,18 @@ class PlannerObstacles(unittest.TestCase):
         robot = type("R", (), {"set_obstacles": lambda self, boxes: sent.append(boxes)})()
         w = scene.world()
         scene.write_world(robot, w)
-        self.assertEqual(sent, [w["obstacles"]])
+        self.assertEqual(sent, [scene.planner_boxes(w["obstacles"])])
         self.assertTrue(robot.world_pushed)
+
+    def test_the_planner_gets_no_pedestal_and_prefixed_names(self):
+        """The robot's world stays beside ours, and the planner refuses a name it already has (Dojo's pedestal, table)."""
+        obs = scene.world()["obstacles"]
+        sent = scene.planner_boxes(obs)
+        rest = [o for o in obs if o["name"] != "pedestal"]
+        self.assertEqual([o["name"] for o in sent], ["feeding_" + o["name"] for o in rest])
+        self.assertEqual([{k: v for k, v in o.items() if k != "name"} for o in sent],
+                         [{k: v for k, v in o.items() if k != "name"} for o in rest])
+        self.assertIn("pedestal", [o["name"] for o in obs])       # still in our own checks
 
     def test_empty_obstacles_clear_the_task_boxes(self):
         sent = []
