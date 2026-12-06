@@ -1064,12 +1064,12 @@ class FromTheUser(unittest.TestCase):
 
     def test_every_feeding_method_the_engine_calls_is_defined(self):
         """Every self._name / Feeding._name engine.py uses is a method of Feeding or an attribute it sets (but the
-        engine library's own: _group, _assigned_token) -- #42 called a _fork_held it had deleted."""
+        engine library's own: _group, _assigned_token, _ui_update_panel) -- #42 called a _fork_held it had deleted."""
         import re
         src = ENGINE_PY.read_text()
         cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "Feeding")
         have = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
-        have |= set(re.findall(r"self\.(_[a-z_]+)\s*=", src)) | {"_group", "_assigned_token"}
+        have |= set(re.findall(r"self\.(_[a-z_]+)\s*=", src)) | {"_group", "_assigned_token", "_ui_update_panel"}
         used = set(re.findall(r"(?:self|Feeding)\.(_[a-z_]+)", src))
         self.assertEqual(sorted(used - have), [])
 
