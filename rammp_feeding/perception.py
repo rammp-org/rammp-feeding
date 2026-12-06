@@ -110,28 +110,59 @@ def choose_bowl(hits: list[np.ndarray], rim: np.ndarray) -> tuple[np.ndarray, st
     return rim, "this meal's rim reading (SAM3's %s: not the bowl's size)" % ", ".join(why)
 
 
-def piece_geometry(W: np.ndarray, uv: np.ndarray, mask: np.ndarray, zc: np.ndarray | None = None) -> dict | None:
+def piece_geometry(W: np.ndarray, uv: np.ndarray, mask: np.ndarray, zc: np.ndarray | None = None,
+                   top_band_m: float | None = None) -> dict | None:
     """A piece from its mask: where to aim (the centroid of its points), its top (their 95th percentile: logged, as
     before), its height for the ranking (their median: a stray high reading moves it little) and, with the points'
-    depth from the camera (zc), that depth's median (for metres per pixel); or None with too little depth on it."""
+    depth from the camera (zc), that depth's median (for metres per pixel); or None with too little depth on it.
+    top_band_m (a tilted look, workspace.overlook_tilt_deg: the camera sees the piece's sides too): the aim and the
+    ranking's height from its top face alone -- the points within top_band_m of its top, the aim the middle of their
+    extent (5th to 95th percentile each way: the side's strip just under the top edge lies on that edge and moves it
+    nothing) -- not from the sides' points, that pull the centroid toward the camera and the median down; its points as
+    before where too few are that high."""
     inside = _in(mask, uv)
     if inside.sum() < 20:
         return None
     pts = W[inside]
-    g = dict(xy=[float(v) for v in pts[:, :2].mean(0)], top_z=float(np.percentile(pts[:, 2], 95)),
-             height_z=float(np.median(pts[:, 2])))
+    top = float(np.percentile(pts[:, 2], 95))
+    face = pts[pts[:, 2] >= top - float(top_band_m)] if top_band_m else pts
+    if len(face) < 8:
+        face = pts
+    xy = (face[:, :2].mean(0) if not top_band_m else          # (the top face's middle: the middle of its extent, so the
+          (np.percentile(face[:, :2], 5, axis=0) + np.percentile(face[:, :2], 95, axis=0)) / 2)   # side's top edge
+    g = dict(xy=[float(v) for v in xy], top_z=top, height_z=float(np.median(face[:, 2])))     # adds no weight)
+    if top_band_m:
+        g["top_face_pts"] = int(len(face))
     if zc is not None:
         g["range_m"] = float(np.median(zc[inside]))
     return g
 
 
-def rank(geo: list, bowl: np.ndarray, fx: float, ws: dict) -> list[dict]:
+def rim_outline(bowl: np.ndarray, arm, q, ws: dict) -> np.ndarray | None:
+    """The bowl mask's outline as the camera sees it now, on the rim's plane in the base frame (N x 2: each outline
+    pixel's ray met with z = the bowl's top): where the ranking measures a piece's room to the wall on a tilted look --
+    in the image a tilted look foreshortens it, and the far wall's inside stands within the mask. None: no outline."""
+    from scipy.ndimage import binary_erosion
+    edge = bowl & ~binary_erosion(bowl)
+    v, u = np.nonzero(edge)
+    if len(u) < 8:
+        return None
+    o, Rc = scene.camera_pose(arm, q)
+    d = (Rc @ arm.cam.ray(u.astype(float), v.astype(float), np.ones(len(u)))).T   # the rays, base frame
+    t = (float(ws["bowl_top_z"]) - o[2]) / np.where(np.abs(d[:, 2]) > 1e-9, d[:, 2], np.nan)
+    pts = o[:2] + d[:, :2] * t[:, None]
+    pts = pts[np.isfinite(pts).all(1) & (t > 0)]
+    return pts if len(pts) >= 8 else None
+
+
+def rank(geo: list, bowl: np.ndarray, fx: float, ws: dict, outline: np.ndarray | None = None) -> list[dict]:
     """The pieces (detection, geometry) best first, each a dict: d, g, score and its parts. perception.rank:
 
       height  + height_per_mm for each mm its median height stands above the lowest piece's: the piece on top of
               the pile is unobstructed, and the fork goes into it square
       wall    the piece's centre (the centroid of its mask) from the edge of the bowl's mask (SAM3's, as the camera
-              sees it now; its pixels to metres at the piece's depth): under wall_soft_m, - wall_per_mm per mm short;
+              sees it now; its pixels to metres at the piece's depth; with outline -- a tilted look -- the piece's aim
+              point from that edge on the rim's plane, rim_outline, in metres): under wall_soft_m, - wall_per_mm per mm short;
               under wall_min_m it is not taken while any piece clears it (the fork's block needs room)
       size    the square root of its mask's area at its depth: outside size_m, - size_per_mm per mm outside (a sliver,
               or several pieces in one mask)
@@ -153,6 +184,8 @@ def rank(geo: list, bowl: np.ndarray, fx: float, ws: dict) -> list[dict]:
         v, u = np.nonzero(d.mask)
         cu, cv = int(round(float(u.mean()))), int(round(float(v.mean())))
         wall = float(edt[min(max(cv, 0), edt.shape[0] - 1), min(max(cu, 0), edt.shape[1] - 1)]) * mpp
+        if outline is not None:
+            wall = float(np.hypot(*(outline - np.asarray(g["xy"])).T).min())
         size = math.sqrt(float(d.mask.sum())) * mpp
         h = 1000.0 * (g["height_z"] - lo)
         s_h = float(R.get("height_per_mm", 1.0)) * h
@@ -259,9 +292,12 @@ def perceive(robot, arm, out: Path | None) -> dict:
                  too_small=sum(side(d) < float(P.min_box_side_px) for d in fd), rejected=counts,
                  kept_side_px=[round(side(d), 1) for d in pieces])
     W, uv, zc = world_points(arm.cam, arm, D, q)
-    geo = [(d, piece_geometry(W, uv, d.mask, zc)) for d in pieces]
+    tilted = scene.tilt_deg() > 0.0                            # (a tilted look: the pieces' top faces, the wall in 3D)
+    band = float(cfg.get("perception.top_face_band_m", 0.006)) if tilted else None
+    geo = [(d, piece_geometry(W, uv, d.mask, zc, band)) for d in pieces]
     geo = [(d, g) for d, g in geo if g is not None]
-    ranked = rank(geo, bowl, float(arm.cam.colour.fx), ws) if geo else []
+    outline = rim_outline(bowl, arm, q, ws) if tilted and geo else None
+    ranked = rank(geo, bowl, float(arm.cam.colour.fx), ws, outline) if geo else []
     _draw(rgb, bowl, pieces, out, ranked[0]["d"] if ranked else None)
     if out is not None and pieces:                               # the masks themselves (rammp kit / offline replays)
         np.savez_compressed(out / "pieces.npz", masks=np.packbits(np.stack([d.mask for d in pieces]), axis=-1),
@@ -278,9 +314,9 @@ def perceive(robot, arm, out: Path | None) -> dict:
     log_ranked(ranked, ws)
     d, g = ranked[0]["d"], ranked[0]["g"]
     T, _ = arm.tool(q)
-    tip = arm.tip(q)
-    goal = [float(T[0] + g["xy"][0] - tip[0]), float(T[1] + g["xy"][1] - tip[1]), float(T[2])]
-    tgt = dict(piece=dict(g, box=d.box, score=d.score), tool_now=[float(v) for v in T], tool_goal=goal, t=time.time())
+    tg = scene.target_goal(arm, q, g["xy"])
+    goal = tg["tool_goal"]
+    tgt = dict(piece=dict(g, box=d.box, score=d.score), tool_now=[float(v) for v in T], **tg, t=time.time())
     record.save_json(out, "target.json", tgt)
     log.info("  target: the piece at (%.3f, %.3f), its top z %.3f (median %.3f); the tool slides %+.1f, %+.1f mm",
              *g["xy"], g["top_z"], g["height_z"], 1000 * (goal[0] - T[0]), 1000 * (goal[1] - T[1]))

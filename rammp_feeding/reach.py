@@ -131,9 +131,8 @@ def chain(arm, xy) -> str | None:
         j = min(arm.limits, key=lambda i: arm.limits[i] - abs(q_fd[i]))
         return "food_detect_start takes joint %d to %.1f deg, %.2f deg from its limit: inside the planner's " \
                "joint-limit margin (%.2f deg, planner.joint_limit_margin_rad)" % (j + 1, q_fd[j], arm.margin(q_fd), need)
-    T, R = arm.tool(q_fd)
-    tip = arm.tip(q_fd)
-    over, why, _ = arm.line(q_fd, T + np.array([xy[0] - tip[0], xy[1] - tip[1], 0.0]), R)
+    tg = scene.target_goal(arm, q_fd, xy)                 # (OVER as perceive aims it: tilted, the turn back down)
+    over, why, _ = arm.line(q_fd, np.array(tg["tool_goal"]), np.array(tg.get("tool_goal_rot", arm.tool(q_fd)[1])))
     if over is None:
         return "OVER: %s" % why
     q0 = over[-1]
