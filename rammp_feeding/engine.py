@@ -685,31 +685,15 @@ class Feeding(CapabilityEngine):
         if self._holding:                                   # the food still on the fork: present it again
             self._recover(robot, arm, to_bowl=False)
         else:
-            if not scene.is_at_food_detect_start(arm):
-                step("over", 0.05, "Moving over the bowl")
-                self._recover(robot, arm)
-                back_over(arm)                              # (out of the bowl: straight back across, no planner)
-                arm.travel(scene.overlook_joints(arm), "to food_detect_start")
-            step("perceive", 0.1, "Finding the food")
+            view = self._wrist_view(robot, arm)              # (the wrist camera on the screen: node.wrist_view)
             try:
-                rc, target = perceive_target(robot, arm)
-            except (MoveError, RuntimeError, ValueError) as e:      # (a depth read, implausible food: nothing moved)
-                self._fell_back("pickup_retry", "perceive", e, robot, arm)
-            if rc == 3:
+                empty = self._pick_up(robot, arm, step, view, scene, acquire, back_over, perceive_target, record,
+                                      fork, MoveError)
+            finally:
+                if view is not None:
+                    view.close()                             # (closed before the swing: never waited for)
+            if empty:
                 return {"bite_taken": False, "bowl_empty": True}
-            if rc != 0:
-                self._belief = {"ended": "no_pickable_piece", "food": None}
-                raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
-            step("acquire", 0.25, "Picking up the food")
-            try:
-                acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
-                        fingers=self._gripper().position)                # pre-check's arm_links; each its switch)
-            except (fork.ForkLost, fork.LiftRecovered):
-                raise                                                    # (the fork not in the fingers: the meal ends)
-            except (MoveError, RuntimeError, ValueError) as e:           # (refused before moving, or a guard's stop)
-                if isinstance(e, MoveError) and arm.fingers_unfit():     # (the fingers not round the fork: ends)
-                    raise
-                self._fell_back("pickup_retry", "acquire", e, robot, arm)
             self._holding = True
         stage_dir = record.stage("deliver")
         info = {}
@@ -725,6 +709,53 @@ class Feeding(CapabilityEngine):
         finally:
             arm.bite_press = None
         return self._after_delivery(robot, arm, rc, info)
+
+    def _pick_up(self, robot, arm, step, view, scene, acquire, back_over, perceive_target, record, fork, MoveError):
+        """A new piece found and picked up (the bite's first half), the wrist view told what it shows as it goes.
+        True: the bowl is empty (nothing picked up)."""
+        if not scene.is_at_food_detect_start(arm):
+            step("over", 0.05, "Moving over the bowl")
+            self._recover(robot, arm)
+            back_over(arm)                              # (out of the bowl: straight back across, no planner)
+            arm.travel(scene.overlook_joints(arm), "to food_detect_start")
+        step("perceive", 0.1, "Finding the food")
+        if view is not None:
+            view.look()
+        try:
+            rc, target = perceive_target(robot, arm)
+        except (MoveError, RuntimeError, ValueError) as e:      # (a depth read, implausible food: nothing moved)
+            self._fell_back("pickup_retry", "perceive", e, robot, arm)
+        if rc == 3:
+            return True
+        if rc != 0:
+            self._belief = {"ended": "no_pickable_piece", "food": None}
+            raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
+        if view is not None:
+            view.aim(target)
+        step("acquire", 0.25, "Picking up the food")
+        try:
+            acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
+                    fingers=self._gripper().position)                # pre-check's arm_links; each its switch)
+        except (fork.ForkLost, fork.LiftRecovered):
+            raise                                                    # (the fork not in the fingers: the meal ends)
+        except (MoveError, RuntimeError, ValueError) as e:           # (refused before moving, or a guard's stop)
+            if isinstance(e, MoveError) and arm.fingers_unfit():     # (the fingers not round the fork: ends)
+                raise
+            self._fell_back("pickup_retry", "acquire", e, robot, arm)
+        return False
+
+    def _wrist_view(self, robot, arm):
+        """This bite's wrist view (rammp_feeding/wrist_view.py), or None: node.wrist_view.use off, no action's UI, or
+        it could not start (logged; the bite goes on without it)."""
+        from rammp_feeding import wrist_view
+        run_ui = getattr(self, "_run_ui", None)
+        if run_ui is None or not wrist_view.on():
+            return None
+        try:
+            return wrist_view.WristView(run_ui[0], robot, arm)
+        except Exception as e:  # noqa: BLE001
+            log.warning("  wrist view: not started (%s: %s)", type(e).__name__, e)
+            return None
 
     def _deliver(self, deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork):
         stages = {"swing": (0.5, "Bringing the food over"), "present": (0.6, "Waiting for an open mouth"),
