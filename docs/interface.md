@@ -189,9 +189,12 @@ timed on a Jetson). It gives `p(food)`: at least
 neither the meal's reference nor a fixed pose. At food_detect_start with a reference, the mask check above
 cross-checks it: when both are sure and they disagree, the answer is not known; when the net is unsure, the mask's
 verdict stands. With no model or no cv2 the reference's check runs as before. Each call saves the crop
-(`fork_food_<n>_nn.jpg`) and logs `p(food)`. It was trained on Blender renders of the fjork's tines with food,
-composited over real wrist frames (`tools/forkfood/`). Turn it on only once logged crops show real empty and loaded
-forks separated at the delivery look. To retrain: `tools/forkfood/fork_crops_labels.py <meal runs> --out labels.json
+(`fork_food_<n>_nn.jpg`) and logs `p(food)`. From 0.8.19 its weights are trained on Blender renders of the fjork's tines
+with food, composited over real wrist frames and shippable face plates only (the two smoke-test faces; no FFHQ), plus
+the 2026-12-06 meals' logged crops with a seated user, labelled by the person's own answers (`bite_label`,
+`bite_choice`) and when the food left (`tools/forkfood/fork_crops_labels.py --truth`). Held out by meal, it read 13 of
+14 delivery moments right; one small cheese piece at a tine's side read empty. Turn it on only once another held-out
+seated meal shows every delivery moment separated. To retrain: `tools/forkfood/fork_crops_labels.py <meal runs> --out labels.json
 --test-meals N` labels the logged crops from the engine's steps, then `tools/forkfood/train.py ... --crops-labels
 labels.json` and `export_onnx.py`.
 

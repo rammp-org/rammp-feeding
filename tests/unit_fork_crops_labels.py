@@ -71,6 +71,42 @@ class Labels(unittest.TestCase):
         self.assertEqual({c["split"] for c in a}, {"train"})
         self.assertEqual({c["split"] for c in L if c["meal"] == "20261208_110000_meal"}, {"test"})
 
+    def test_the_persons_labels_win(self):
+        """bite_label / bite_choice and truth.json: food until the lips, the bite dropped, empty after it (truth); a
+        fork empty with no truth: dropped until the back-off (it may never have had food); food_on: food throughout;
+        unlabelled then "same": food."""
+        root = Path(tempfile.mkdtemp())
+        steps = [("perceive", "x", False, 2), ("acquire", "x", False, 2), ("deliver.swing", "x", True, 3),
+                 ("deliver.present", "x", True, 3), ("deliver.bite", "x", True, 6), ("deliver.retract", "x", True, 3),
+                 ("delivered", "rc 0", False, 2),
+                 ("acquire", "x", False, 2), ("deliver.swing", "x", True, 3), ("deliver.present", "x", True, 3),
+                 ("deliver.retract", "x", True, 3), ("delivered", "rc 0 (early_bite)", False, 3),
+                 ("acquire", "x", False, 2), ("deliver.swing", "x", True, 3), ("deliver.retract", "x", True, 3),
+                 ("delivered", "rc 0 (early_bite)", True, 3)]
+        # times (2 Hz from t=1000): delivery 1 swing 1004, presented 1007, bite 1010, retract 1016, delivered 1019;
+        # the stab 1021; delivery 2 swing 1023, retract 1029, delivered 1032; the stab 1035; delivery 3 swing 1037
+        ev = [dict(kind="bite_label", t=1020.0, fork="fork_empty", what="real_bite", t_asked=1019.0,
+                   delivery=dict(t_start=1004.0, t_presented=1007.0, t_back_off=1016.0)),
+              dict(kind="bite_label", t=1032.0, fork="fork_empty", what="touched_not_taken", t_asked=1032.0,
+                   delivery=dict(t_start=1023.0, t_back_off=1029.0)),
+              dict(kind="bite_label", t=1042.0, fork=None, what="unlabelled", t_asked=1042.0,
+                   delivery=dict(t_start=1037.0, t_back_off=1040.0)),
+              dict(kind="bite_choice", t=1042.5, button="same")]
+        meal(root / "20261208_120000_meal", steps, events=ev)
+        truth = root / "truth.json"
+        truth.write_text(json.dumps({"20261208_120000_meal/1007.000": {"before": 1.0, "gone": 2.0}}))
+        out = root / "l.json"
+        fl.main([str(root / "20261208_120000_meal"), "--out", str(out), "--truth", str(truth)])
+        L = {c["t"]: c for c in json.loads(out.read_text())}
+        self.assertEqual((L[1007.5]["label"], L[1008.5]["label"], L[1009.5]["label"]), ("food", "drop", "empty"))
+        self.assertTrue(L[1007.5]["human"] and L[1007.5]["confirmed"])
+        self.assertEqual(L[1004.5]["label"], "food")                  # (the swing, before presenting)
+        self.assertEqual(L[1019.0]["label"], "empty")                 # (back over the bowl, until the next stab)
+        self.assertEqual(L[1024.0]["label"], "drop")                  # (fork empty, no truth: before the back-off)
+        self.assertEqual(L[1032.0]["label"], "empty")
+        self.assertEqual(L[1038.0]["label"], "food")                  # (unlabelled, then "same")
+        self.assertEqual(L[1035.5]["label"], "drop")                  # (the stab is never relabelled)
+
 
 if __name__ == "__main__":
     unittest.main()

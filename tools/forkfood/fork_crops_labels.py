@@ -20,9 +20,16 @@ doubt. "face": in a delivery where the engine saw a face (approach_goal or open_
 without, False; outside deliveries, null. "pose": bowl (at or round food_detect_start), delivery (present, approach, bite), transit (swing, retract).
 Human labels (0.8.16+, delivery.label.use: data meals): events.jsonl's bite_label events are a person's answer after
 each delivery (what: real_bite / false_bite / took_it / touched_not_taken / nothing_touched / did_not_bite / bit_missed
-/ touched / got_it / unlabelled; fork: food_on / fork_empty / unlabelled, with t_asked). Where one exists it should
-win over the step guesses above for that delivery: fork food_on -> food, fork_empty -> empty for the delivery's
-retract crops and the bowl crops up to the next step change, and confirmed true (not yet read here).
+/ touched / got_it / unlabelled; fork: food_on / fork_empty / unlabelled, with t_asked) and bite_choice presses
+(same: the food still on; new after a bite: empty). Where one exists it wins over the step guesses above (human
+true) from the delivery's start until the next stab (acquire) or the next delivery:
+  food_on (or unlabelled, then "same")   food throughout
+  fork_empty (or unlabelled, then "new")  food until the food left, empty after it, the moment between dropped: with
+      --truth (the analysis's truth.json: seconds after t_presented, "before" the lips met it, "gone" off the fork)
+      exactly; else dropped to t_back_off + 1 s (the food may never have been on), empty after
+  truth "no_bite" with a "hand" window   food, the hand's window dropped
+  neither                                 the whole window dropped
+Human-labelled crops are "confirmed".
 "split": whole meals go to test or train (--test-meals: the last N meals by time to test), never a meal on both sides.
 """
 from __future__ import annotations
@@ -125,17 +132,74 @@ def label_meal(run: Path) -> list[dict]:
     return out
 
 
+def human(run: Path, crops: list[dict], truth: dict) -> int:
+    """The person's labels win over the step guesses (see the module's doc). Returns the crops relabelled."""
+    events = _lines(run / "events.jsonl")
+    labels = sorted((e for e in events if e.get("kind") == "bite_label" and isinstance(e.get("delivery"), dict)),
+                    key=lambda e: e["delivery"].get("t_start", 0))
+    choices = sorted((e for e in events if e.get("kind") == "bite_choice"), key=lambda e: e["t"])
+    acq = sorted(c["t"] for c in crops if c["step"] == "acquire")
+    n = 0
+    for k, e in enumerate(labels):
+        d = e["delivery"]
+        t0 = d["t_start"]
+        t_next = labels[k + 1]["delivery"]["t_start"] if k + 1 < len(labels) else float("inf")
+        t_end = min([t for t in acq if t > d.get("t_back_off", t0)] + [t_next])
+        fork = e.get("fork")
+        if fork not in ("food_on", "fork_empty"):
+            after = [c for c in choices if c["t"] >= e.get("t_asked", t0)]
+            b = after[0]["button"] if after else None
+            fork = "food_on" if b == "same" else "fork_empty" if b == "new" else None
+        tp = d.get("t_presented")
+        tr = None
+        if tp is not None:                             # (truth.json's keys: t_presented to the millisecond)
+            tr = next((v for k_, v in truth.items() if k_.startswith(run.name + "/") and isinstance(v, dict)
+                       and abs(float(k_.split("/")[1]) - tp) < 0.01), None)
+
+        def lab(t):
+            if fork is None:
+                return "drop", "human: not known"
+            if tr and tr.get("no_bite"):
+                h = tr.get("hand")
+                if h and tp + h[0] - 0.5 <= t <= tp + h[1] + 0.5:
+                    return "drop", "human: a hand on the fork"
+                return "food", "human: no bite (truth)"
+            if fork == "food_on":
+                return "food", "human: food on"
+            if tr and "gone" in tr:
+                if t < tp + tr.get("before", 0.0):
+                    return "food", "human: before the lips (truth)"
+                if t < tp + tr["gone"]:
+                    return "drop", "human: the bite (truth)"
+                return "empty", "human: gone (truth)"
+            if t < d.get("t_back_off", t0) + 1.0:          # (it may never have been on: a missed stab, a piece
+                return "drop", "human: when the food left is not known"   # dropped on the way; 194805's 4th)
+            return "empty", "human: fork empty"
+        for c in crops:
+            if t0 <= c["t"] < t_end:
+                c["label"], c["why"] = lab(c["t"])
+                c["human"], c["confirmed"] = True, c["label"] != "drop"
+                n += 1
+    return n
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("runs", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--test-meals", type=int, default=0, help="the last N meals (by name) to the test split")
+    ap.add_argument("--test", nargs="*", default=[], help="meals (by name) to the test split")
+    ap.add_argument("--truth", type=Path, help="truth.json: when the food left the fork, per delivery (see human())")
     a = ap.parse_args(argv)
     meals = sorted(r for r in a.runs if (r / "fork_crops.jsonl").exists())
     test = set(m.name for m in meals[len(meals) - a.test_meals:]) if a.test_meals else set()
+    test |= set(a.test)
+    truth = json.loads(a.truth.read_text()) if a.truth else {}
     allc = []
     for m in meals:
-        for c in label_meal(m):
+        cs = label_meal(m)
+        human(m, cs, truth)
+        for c in cs:
             c["split"] = "test" if m.name in test else "train"
             allc.append(c)
     a.out.write_text(json.dumps(allc, indent=0))
