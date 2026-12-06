@@ -52,27 +52,62 @@ def _in(mask: np.ndarray, uv: np.ndarray) -> np.ndarray:
     return out
 
 
-def food(rgb: np.ndarray, dets, bowl: np.ndarray) -> list[Detection]:
-    """The food detections worth aiming at, best first."""
+REJECTS = ("size", "aspect", "utensil", "bowl_inside", "bowl_frac", "overlap")
+
+
+def food(rgb: np.ndarray, dets, bowl: np.ndarray, counts: dict | None = None,
+         fates: dict | None = None) -> list[Detection]:
+    """The food detections worth aiming at, best first. counts (given): how many each filter dropped (REJECTS);
+    fates (given): id(detection) -> "kept" or the filter that dropped it."""
     ute = np.zeros(rgb.shape[:2], bool)
     x1, y1, x2, y2 = cfg.utensil.image_region_px
     ute[y1:y2, x1:x2] = True
     out, masks = [], []
+    c = {k: 0 for k in REJECTS}
+    area = int(bowl.sum())
     for d in sorted(dets, key=lambda d: -d.score):
         w, h = d.box[2] - d.box[0], d.box[3] - d.box[1]
-        if min(w, h) < float(P.min_box_side_px) or max(w, h) / max(1.0, min(w, h)) > float(P.max_box_aspect):
-            continue
         m = d.mask
         n = max(1, int(m.sum()))
-        if (m & ute).sum() / n >= float(P.inside_utensil_max):
-            continue
-        if (m & bowl).sum() / n <= float(P.food_inside_bowl_min) or n >= float(P.food_max_frac_of_bowl) * bowl.sum():
-            continue
-        if any((m & o).sum() / max(1, (m | o).sum()) > float(P.overlap_iou) for o in masks):
+        why = ("size" if min(w, h) < float(P.min_box_side_px) else
+               "aspect" if max(w, h) / max(1.0, min(w, h)) > float(P.max_box_aspect) else
+               "utensil" if (m & ute).sum() / n >= float(P.inside_utensil_max) else
+               "bowl_inside" if (m & bowl).sum() / n <= float(P.food_inside_bowl_min) else
+               "bowl_frac" if n >= float(P.food_max_frac_of_bowl) * area else
+               "overlap" if any((m & o).sum() / max(1, (m | o).sum()) > float(P.overlap_iou) for o in masks) else "")
+        if fates is not None:
+            fates[id(d)] = why or "kept"
+        if why:
+            c[why] += 1
             continue
         out.append(d)
         masks.append(m)
+    if counts is not None:
+        counts.update(c)
     return out
+
+
+def choose_bowl(hits: list[np.ndarray], rim: np.ndarray) -> tuple[np.ndarray, str]:
+    """The bowl's mask among SAM3's bowl masks covering its centre: the one most like the bowl as this meal measured
+    it (rim: its rim circle projected, rim_mask) -- the highest IoU with it, of those whose area is within
+    perception.bowl_mask.area_ratio of the rim disc's -- else the rim disc itself. (Before 0.8.23 the smallest hit:
+    on Snorlax 2026-12-06 22:31 a patch of bare tub floor between the pieces, every piece then "outside the bowl".)
+    -> (mask, what was used and why)."""
+    lo, hi = (float(v) for v in cfg.get("perception.bowl_mask.area_ratio", [0.4, 2.5]))
+    ra = max(1, int(rim.sum()))
+    best, why = None, []
+    for m in hits:
+        r = float(m.sum()) / ra
+        if not lo <= r <= hi:
+            why.append("%.2f x the rim disc" % r)
+            continue
+        iou = float((m & rim).sum()) / max(1, int((m | rim).sum()))
+        if best is None or iou > best[0]:
+            best = (iou, m, r)
+    if best is not None:
+        return best[1], "SAM3's (%.2f x the rim disc, IoU %.2f with it; %d covering the centre)" % (best[2], best[0],
+                                                                                                    len(hits))
+    return rim, "this meal's rim reading (SAM3's %s: not the bowl's size)" % ", ".join(why)
 
 
 def piece_geometry(W: np.ndarray, uv: np.ndarray, mask: np.ndarray, zc: np.ndarray | None = None) -> dict | None:
@@ -183,25 +218,45 @@ def perceive(robot, arm, out: Path | None) -> dict:
     o, Rc = scene.camera_pose(arm, q)                            # measured (the smallest such: not the table round it)
     c = Rc.T @ (np.array([*ws["bowl_xy"], ws["table_z"] + float(cfg.bowl.floor_above_table_m)]) - o)
     u, v = (int(round(float(x))) for x in arm.cam.pixel(c))
-    bowls = [binary_fill_holes(d.mask) for d in dets if d.label in P.bowl_prompts]
+    bowl_mask_of = {id(d): binary_fill_holes(d.mask) for d in dets if d.label in P.bowl_prompts}
+    bowls = list(bowl_mask_of.values())
     hits = [m for m in bowls if 0 <= v < m.shape[0] and 0 <= u < m.shape[1] and m[v, u]]
+    rim = rim_mask(arm, q, ws, rgb.shape[:2]) if hits else None
     if hits:
-        bowl = min(hits, key=lambda m: int(m.sum()))
+        bowl, bowl_why = choose_bowl(hits, rim)
+        log.info("  the bowl's mask: %s", bowl_why)
+        record.event("bowl_mask", source="sam3" if bowl is not rim else "reading", why=bowl_why)
     elif not bowls and 0 <= v < rgb.shape[0] and 0 <= u < rgb.shape[1]:   # not seen at all: this meal's reading of it
-        bowl = rim_mask(arm, q, ws, rgb.shape[:2])
+        bowl = rim = rim_mask(arm, q, ws, rgb.shape[:2])
         log.info("  SAM3 found no bowl: its rim from this meal's reading, (%.3f, %.3f) r %.3f",
                  *ws["bowl_xy"], ws["bowl_radius"])
         record.event("bowl_from_reading", bowl_xy=ws["bowl_xy"], bowl_radius=ws["bowl_radius"])
     else:                                    # a bowl seen elsewhere (it has moved), or this meal's reading out of view
         _draw(rgb, None, [], out)
+        save_detections(out, rgb, dets, {}, None, bowl_mask_of, None)
         raise MoveError("no SAM3 bowl mask covers the bowl's centre, (%.3f, %.3f) at pixel (%d, %d)%s"
                         % (*ws["bowl_xy"], u, v, " -- a bowl is seen elsewhere: find the bowl again" if bowls else ""))
     fd = [d for d in dets if d.label == str(cfg.food.prompt) and d.score >= float(P.score_threshold)]
-    pieces = food(rgb, fd, bowl)
-    log.info("  SAM3 %.2f s: the bowl, %d piece(s) of %d detections", time.time() - t0, len(pieces), len(dets))
+    chosen_bowl = next((k for k, m in bowl_mask_of.items() if m is bowl), None)
+    counts: dict = {}
+    fates: dict = {}
+    pieces = food(rgb, fd, bowl, counts, fates)
+    if not pieces and counts["bowl_inside"] + counts["bowl_frac"] and bowl is not rim:
+        retry: dict = {}                                         # food seen, all "outside the bowl": the bowl's mask
+        fates2: dict = {}                                        # is suspect -- once more with the rim reading's
+        again = food(rgb, fd, rim, retry, fates2)
+        log.info("  none of %d food detection(s) inside SAM3's bowl mask: with this meal's rim reading, %d piece(s)",
+                 len(fd), len(again))
+        record.event("bowl_retry", pieces=len(again), rejected=retry)
+        if again:
+            pieces, counts, bowl, fates, chosen_bowl = again, retry, rim, fates2, None
+    log.info("  SAM3 %.2f s: the bowl, %d piece(s) of %d detections (%d food over %.2f; dropped: %s)", time.time() - t0,
+             len(pieces), len(dets), len(fd), float(P.score_threshold),
+             ", ".join("%s %d" % (k, counts[k]) for k in REJECTS))
+    save_detections(out, rgb, dets, fates, bowl, bowl_mask_of, chosen_bowl)
     side = lambda d: float(min(d.box[2] - d.box[0], d.box[3] - d.box[1]))  # noqa: E731  (a box's short side, px)
     record.event("food_boxes", detections=len(fd), min_box_side_px=float(P.min_box_side_px),   # (rammp kit eval)
-                 too_small=sum(side(d) < float(P.min_box_side_px) for d in fd),
+                 too_small=sum(side(d) < float(P.min_box_side_px) for d in fd), rejected=counts,
                  kept_side_px=[round(side(d), 1) for d in pieces])
     W, uv, zc = world_points(arm.cam, arm, D, q)
     geo = [(d, piece_geometry(W, uv, d.mask, zc)) for d in pieces]
@@ -212,13 +267,14 @@ def perceive(robot, arm, out: Path | None) -> dict:
         np.savez_compressed(out / "pieces.npz", masks=np.packbits(np.stack([d.mask for d in pieces]), axis=-1),
                             shape=np.array(pieces[0].mask.shape), boxes=np.array([d.box for d in pieces], float),
                             scores=np.array([d.score for d in pieces], float), bowl=np.packbits(bowl, axis=-1))
-    if not geo:
-        left = food_left(W, uv, bowl, ws)
+    if not geo:                                                  # (SAM3's mask, or the rim reading's where that is
+        left = food_left(W, uv, bowl | rim if rim is not None else bowl, ws)   # bigger: never a floor patch alone)
         if left > float(P.food_left_min_frac):
             record.save_text(out, "food_left", "food left, no pickable piece detected\n")
             raise NoTarget("food is left in the bowl (%.0f%% stands above its floor) but no piece is pickable" % (100 * left), 5)
         record.save_text(out, "no_food", "no food detected\n")
-        raise NoTarget("no food in the bowl", 3)
+        raise NoTarget("no food in the bowl (%d food detection(s); dropped: %s)" % (
+            len(fd), ", ".join("%s %d" % (k, counts[k]) for k in REJECTS)), 3)
     log_ranked(ranked, ws)
     d, g = ranked[0]["d"], ranked[0]["g"]
     T, _ = arm.tool(q)
@@ -258,6 +314,53 @@ def rim_mask(arm, q, ws: dict, shape: tuple[int, int]) -> np.ndarray:
     im = Image.new("1", (shape[1], shape[0]), 0)
     ImageDraw.Draw(im).polygon([(float(x), float(y)) for x, y in zip(u, v)], fill=1)
     return np.asarray(im, dtype=bool)
+
+
+TAGS = dict(score="sc", size="sm", aspect="asp", utensil="ut", bowl_inside="out", bowl_frac="big", overlap="ov")
+
+
+def save_detections(out: Path | None, rgb, dets, fates: dict, bowl, bowl_mask_of: dict, chosen_bowl) -> None:
+    """Every SAM3 detection of this look, kept or not -> out/detections.npz (label, score, box, mask, fate: "kept", the
+    filter that dropped it (food), "score" (under perception.score_threshold), "bowl" / "bowl_chosen") and
+    out/detections_all.jpg: the bowl's mask used tinted, bowl masks outlined with label and score, kept pieces green,
+    dropped food thin with their fate's tag (TAGS). Never raises: the record only."""
+    if out is None:
+        return
+    try:
+        food_label = str(cfg.food.prompt)
+        fate = []
+        for d in dets:
+            if d.label == food_label:
+                fate.append(fates.get(id(d), "score"))
+            else:
+                fate.append("bowl_chosen" if id(d) == chosen_bowl else "bowl")
+        if dets:
+            np.savez_compressed(out / "detections.npz", labels=np.array([d.label for d in dets]),
+                                scores=np.array([d.score for d in dets], float),
+                                boxes=np.array([d.box for d in dets], float), fates=np.array(fate),
+                                masks=np.packbits(np.stack([d.mask for d in dets]), axis=-1),
+                                shape=np.array(dets[0].mask.shape))
+        im = rgb.copy()
+        if bowl is not None:
+            im[bowl] = (0.6 * im[bowl] + 0.4 * np.array([234, 179, 8])).astype(np.uint8)
+        pil = Image.fromarray(im)
+        dr = ImageDraw.Draw(pil)
+        for d, f in zip(dets, fate):
+            x1, y1 = d.box[0], d.box[1]
+            if f.startswith("bowl"):
+                m = bowl_mask_of.get(id(d), d.mask)
+                e = m & ~(np.roll(m, 1, 0) & np.roll(m, -1, 0) & np.roll(m, 1, 1) & np.roll(m, -1, 1))
+                v, u = np.nonzero(e)
+                dr.point(list(zip(u.tolist(), v.tolist())), fill=(59, 130, 246) if f == "bowl" else (234, 179, 8))
+                dr.text((x1 + 2, y1 + 2), "%s %.2f" % (d.label, d.score), fill=(59, 130, 246))
+            elif f == "kept":
+                dr.rectangle(d.box, outline=(34, 197, 94), width=3)
+            else:
+                dr.rectangle(d.box, outline=(239, 68, 68), width=1)
+                dr.text((x1 + 2, y1 + 1), TAGS.get(f, f[:3]), fill=(239, 68, 68))
+        record.save_image(out, "detections_all.jpg", pil)
+    except Exception as e:  # noqa: BLE001
+        log.warning("  the detections' record not saved: %s", e)
 
 
 def _draw(rgb, bowl: np.ndarray | None, pieces, out: Path | None, chosen=None) -> None:

@@ -429,6 +429,10 @@ perception:
   max_box_aspect: 3.0
   food_inside_bowl_min: 0.8     # fraction of a food box inside the bowl box
   food_max_frac_of_bowl: 0.15   # a "food" box bigger than this is the bowl
+  bowl_mask:                    # which of SAM3's bowl masks covering the bowl's centre is the bowl: the one most like
+    area_ratio: [0.4, 2.5]      # this meal's rim circle projected (highest IoU) with an area within these times the
+                                # rim disc's; none: the rim disc itself (Snorlax 2026-12-06 22:31: the smallest, a
+                                # patch of tub floor between the pieces, left every piece "outside the bowl")
   inside_utensil_max: 0.5
   overlap_iou: 0.5              # a food box overlapping a better one this much is the same piece
   rank:                         # which of the pieces is stabbed (perceive; logged "pieces ranked", event ranked). Score =
