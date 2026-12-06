@@ -84,6 +84,7 @@ class Tilt(unittest.TestCase):
             self.addCleanup(ctx.__exit__, None, None, None)
         scene._RESOLVED.clear()
         scene._SEARCHED.clear()
+        scene._LAST_LOOK.clear()
         read_at(BOWL)
 
     def test_zero_tilt_is_as_before(self):
@@ -160,6 +161,61 @@ class Tilt(unittest.TestCase):
             for p in densify(path, 1.0):
                 t = arm.tip(list(p))
                 self.assertGreater(t[2], scene.tip_floor(t[0], t[1]) - 1e-6)
+
+
+    def test_a_bowl_read_again_nearby_keeps_the_side_it_is_looked_at_from(self):
+        robot, arm = an_arm()
+        with setting({"workspace.overlook_tilt_deg": 25.0}):
+            first = scene.overlook_search(arm)
+            moved = (BOWL[0] + 0.006, BOWL[1] - 0.004)
+            read_at(moved)
+            again = scene.overlook_search(arm)
+            self.assertEqual(again["azimuth_deg"], first["azimuth_deg"])
+
+
+class TopFace(unittest.TestCase):
+    """A tilted look sees a piece's top and its side: its aim and its height are its top face's."""
+
+    def cube(self):
+        """A 20 mm cube, its top at z 0.200 centred on (0.50, -0.20), seen with its +x side: points on the top and on
+        that side (x 0.510, z 0.180..0.200), all in its mask."""
+        g = np.linspace(-0.01, 0.01, 11)
+        top = np.array([[0.50 + a, -0.20 + b, 0.200] for a in g for b in g])
+        side = np.array([[0.510, -0.20 + b, 0.18 + c] for b in g for c in np.linspace(0.0, 0.019, 20)])
+        W = np.vstack([top, side])
+        uv = np.stack([np.arange(len(W)) % 50, np.arange(len(W)) // 50], 1)
+        mask = np.ones((50, 50), bool)
+        return W, uv, mask
+
+    def test_aim_and_height_from_the_top_face(self):
+        from rammp_feeding.perception import piece_geometry
+        W, uv, mask = self.cube()
+        old = piece_geometry(W, uv, mask)
+        new = piece_geometry(W, uv, mask, top_band_m=0.006)
+        self.assertGreater(old["xy"][0] - 0.50, 0.002)                  # the side pulls the centroid toward it
+        self.assertLess(abs(new["xy"][0] - 0.50), 0.0005)               # the top face's centre
+        self.assertLess(abs(new["xy"][1] + 0.20), 0.0005)
+        self.assertLess(old["height_z"], 0.199)                         # the side pulls the median down
+        self.assertAlmostEqual(new["height_z"], 0.200, delta=0.0005)
+        self.assertEqual(old["top_z"], new["top_z"])
+
+    def test_the_walls_room_from_the_outline_in_metres(self):
+        from rammp_feeding.perception import rank
+        a = np.linspace(0, 2 * np.pi, 90, endpoint=False)
+        outline = np.stack([0.50 + 0.05 * np.cos(a), -0.20 + 0.05 * np.sin(a)], 1)
+        bowl = np.ones((40, 40), bool)
+
+        class D:
+            def __init__(self, c):
+                self.mask = np.zeros((40, 40), bool)
+                self.mask[c - 2:c + 2, c - 2:c + 2] = True
+                self.score, self.box = 0.9, [0, 0, 4, 4]
+        geo = [(D(20), dict(xy=[0.50, -0.20], top_z=0.2, height_z=0.2, range_m=0.35)),
+               (D(10), dict(xy=[0.545, -0.20], top_z=0.2, height_z=0.2, range_m=0.35))]
+        r = rank(geo, bowl, 400.0, {"bowl_xy": [0.5, -0.2]}, outline)
+        self.assertAlmostEqual(r[0]["wall_m"], 0.05, delta=0.001)
+        self.assertAlmostEqual(r[1]["wall_m"], 0.005, delta=0.001)
+        self.assertEqual(r[1]["why"], "too near the wall")
 
 
 if __name__ == "__main__":

@@ -455,6 +455,9 @@ perception:
     wall_per_mm: 1.0
     size_m: [0.012, 0.040]      # one piece's size (sqrt of its mask's area at its depth): outside, - size_per_mm per mm
     size_per_mm: 0.5            # (a sliver; several pieces in one mask)
+  top_face_band_m: 0.006       # a tilted look (workspace.overlook_tilt_deg > 0) sees the pieces' sides: a piece's aim and
+                                # its ranking height from its points within this of its top (its top face); the wall's
+                                # room from the bowl mask's outline on the rim's plane, in metres. Straight down: as before
   food_half_width_m: 0.017      # the floor ring round the spot under the tip
   tip_line_radius_m: 0.004      # "straight under the tip": depth points this near its vertical line
   utensil_depth_margin_m: 0.005 # under the tip, depth no farther than the tip + this is the utensil itself

@@ -279,15 +279,41 @@ SEARCH_KEEP = 6                     # the arm shapes that run the whole chain co
 SEARCH_MAX = 40                     # ... of at most this many tried, in order of their own joint margin at the look
 
 
+LOOK_SPREAD = 20                    # of the fork pick's fixed spread of seeds, this many (each costs an IK per azimuth)
+
+
 def look_seeds(arm) -> list[list[float]]:
-    """The tilted look's IK seeds: the fork pick's own (fork._seeds: the arm's joints and home's, each with joint 7
-    half round either way, then its fixed spread), and the captured overlook's the same way."""
+    """The tilted look's IK seeds: the captured overlook's, then the fork pick's own (fork._seeds: the arm's joints and
+    home's, each with joint 7 half round either way, then the first LOOK_SPREAD of its fixed spread)."""
     from rammp_feeding import fork
     q0 = captured("overlook")
-    return [list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)] + fork._seeds(arm)
+    pick = fork._seeds(arm)
+    return ([list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)] + pick[:6]
+            + pick[6:6 + LOOK_SPREAD])
+
+
+_LAST_LOOK: dict = {}               # the last tilted look chosen: its bowl and azimuth (overlook_search's stickiness)
+STICK_M = 0.03                      # a bowl read again within this of the last: that look's azimuth first
 
 
 def overlook_search(arm, bowl_xy=None) -> dict:
+    """overlook_search_at, the last look's azimuth tried alone first when the bowl is read again within STICK_M of it
+    (the wrist camera's second reading moves it a few mm: the arm keeps looking from the same side, not swung round
+    for a fraction of a degree of margin)."""
+    ws = workspace()
+    xy = tuple(ws["bowl_xy"]) if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
+    last = _LAST_LOOK.get("xy")
+    if last is not None and math.hypot(xy[0] - last[0], xy[1] - last[1]) <= STICK_M:
+        try:
+            return overlook_search_at(arm, xy, [_LAST_LOOK["azimuth_deg"]])
+        except Exception:  # noqa: BLE001      (that side no longer goes: all of them, as for a new bowl)
+            pass
+    got = overlook_search_at(arm, xy)
+    _LAST_LOOK.update(xy=xy, azimuth_deg=got["azimuth_deg"])
+    return got
+
+
+def overlook_search_at(arm, xy, azimuths=None) -> dict:
     """workspace.overlook_tilt_deg: food_detect_start chosen per bowl position, as the fork pick chooses its way in
     (fork.insertion: every seed, the shape that keeps the joints furthest from their limits): over the azimuths
     (workspace.overlook_azimuths_deg, the camera's side of the bowl) and the IK seeds (look_seeds), the shapes that
@@ -302,8 +328,7 @@ def overlook_search(arm, bowl_xy=None) -> dict:
     from rammp_feeding.arm import MoveError
     from rammp_feeding.geometry import densify
     ws = workspace()
-    xy = tuple(ws["bowl_xy"]) if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
-    azs = [float(v) for v in (cfg.get("workspace.overlook_azimuths_deg", None) or range(0, 360, 30))]
+    azs = [float(v) for v in (azimuths or cfg.get("workspace.overlook_azimuths_deg", None) or range(0, 360, 30))]
     key = (round(xy[0], 4), round(xy[1], 4), tilt_deg(), round(float(cfg.workspace.overlook_camera_height_m), 4),
            tuple(np.round(captured("overlook"), 3)), round(ws["table_z"], 4), tuple(azs))
     if key in _SEARCHED:
