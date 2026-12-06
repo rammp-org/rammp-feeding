@@ -171,7 +171,10 @@ food_detect_start, one wrist frame's box round the tine tips is compared with th
 (taken at food_detect_start right after the fork pick, where the bowl is found). Food seen: the next Feed presents it
 again; none: the bite counts (or a new piece is picked); not known (between the thresholds, no reference, the arm off
 the reference's joints): as before, the user asked. Each check: one log line with its score and verdict, the event
-`fork_food`, and `fork_food_<n>.jpg` (reference | now | changed pixels) in the run record.
+`fork_food`, and `fork_food_<n>.jpg` (reference | now | changed pixels) in the run record. From 0.8.13 the score is read
+on the tines and within `food_check.mask.ring_px` of them only (`food_check.mask.*`: the tines found in the meal's
+reference, `fork_food_mask.png` in the run record), so food moving in the bowl behind the fork no longer counts; still
+at food_detect_start only.
 
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
 from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
