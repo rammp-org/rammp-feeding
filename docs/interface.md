@@ -202,6 +202,35 @@ shows every delivery moment separated. To retrain: `tools/forkfood/fork_crops_la
 --test-meals N` labels the logged crops from the engine's steps, then `tools/forkfood/train.py ... --crops-labels
 labels.json` and `export_onnx.py`.
 
+**Food on the fork after the pick-up, by a wiggle** (`rammp_feeding/fork_wiggle.py`, `food_check.wiggle.*`, from
+0.8.26, **off by default**: `food_check.wiggle.use: false`). Right after the lift, before the swing is planned, the wrist
+turns `amplitude_deg` (4°) and back about an axis through the wrist camera's optical centre: the vertical while the
+fork is level (after the scoop's turn; on Snorlax mostly joint 6, 4.4°, with 4 and 1), the level axis across the view
+when it points down. The arm's acceleration cap (45 deg/s²) sets its pace: about 1.4 s. The food sees about 0.02 g. It
+is refused, with nothing moved and the verdict unsure, where IK or the joints' margin (`joint_margin_deg`) or the arm's
+world checks fail. It runs under the free-space torque-step guard (6 N·m; recorded transits stepped at most 3.5). The
+wrist camera's frames are read meanwhile at the camera's own rate. Past the tine tips, edges that stay put while the
+background moves are on the fork. Those beyond the same map of this meal's empty fork (wiggled at food_detect_start
+right after the fork pick: about 1.7 s once a meal) are food. The background's motion is read per frame pair. Under
+`gate_px` on too many pairs (fewer than `min_pairs` moving), the verdict is unsure. The excess count gives the verdict:
+at most `empty_max_px` is **empty**, under `small_max_px` is **small**, more is **food**. The bite loop
+(`Feeding._pick_checked`) acts on it:
+
+| verdict | what the arm does |
+|---|---|
+| food, unsure | on to the user, as before |
+| empty | (`retry`, on) back over the bowl, looks again, stabs a **different** piece, no press; up to `max_tries` (3) stabs a bite; then the question: "Couldn't pick a piece up after 3 tries." (code `pickup_empty`), New bite the default |
+| small | (`top_up`, on) one more piece stabbed onto it, once a bite, then on |
+
+Each empty stab is a `bite_failed` event with stage `wiggle`, and the panel's step says "That one didn't come up.
+Trying another piece.". Where a stab came up empty is remembered (`perception.avoid_radius_m`, 20 mm): the ranking
+puts pieces there after every other ("tried at hh:mm, skipped" in the pieces-ranked lines) while any other is
+pickable, and takes `avoid_penalty` off them after that. A spot is forgotten once a piece comes up near it, after
+`avoid_stabs` stabs, or at a new meal. Each call saves `wiggle_<n>_<check|reference>/` in the run record:
+`frame_<k>.jpg`, `rigid.png`, `excess.png`, `strip.jpg` (the mean | rigid | the reference's | excess) and
+`wiggle.json` (verdict, excess px, px moved per pair, late frames, the turn's timing and joints). It also logs one line
+`fork food after the lift (wiggle): ...` and writes the events `fork_wiggle` and `food_check` (after `lift`).
+
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
 from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
 checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge
