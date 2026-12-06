@@ -48,9 +48,58 @@ log = logging.getLogger("rammp")
 FORK_PERCEPTION_CLASS = "fork"          # the world-state object this engine itself creates on pick-up (issue #8)
 FEED_BUTTON = {"button_id": "feed", "label": "Feed a bite"}
 FINISH_BUTTON = {"button_id": "finish", "label": "Done eating"}
-# after a presentation refused, what is on the fork is not known (the food may have been taken on the way in): both
-AGAIN_BUTTON = {"button_id": "again", "label": "Try again"}      # the fork brought again as it is
-NEW_BUTTON = {"button_id": "new", "label": "New bite"}           # a new piece picked up first
+# between bites (after the meal's first question), always these three in this order: the person says what is true and
+# what to do next, whatever the engine believes (which only picks the sentence and the default: ui_text.bite_choice)
+NEW_BUTTON = {"button_id": "new", "label": "New bite"}           # a new piece picked up, then brought
+SAME_BUTTON = {"button_id": "same", "label": "Same bite again"}  # the fork brought back as it is, no stab
+# at the mouth, while the bite is waited for, beside Stop (_BitePress; the felt bite still ends it with no press)
+GOT_BUTTON = {"button_id": "got", "label": "Got it"}             # the bite taken: counted, back over the bowl
+NOT_NOW_BUTTON = {"button_id": "not_now", "label": "Not now"}    # back over the bowl with the food, no bite
+
+
+class _BitePress:
+    """The panel at the mouth while the bite is waited for (deliver.pressed calls it every sample): Got it, Not now
+    and Stop, shown on the first call (the Stop watcher quieted: its loop drops every other button), the UI's events
+    polled every 0.05 s from here instead. Returns "got" / "not_now" once pressed (and on every call after), else
+    None; Stop cancels the action as the watcher would. Every press: event bite_choice (the label data for the fork's
+    crops: fork_crops.jsonl)."""
+
+    def __init__(self, ui, ctx, belief: dict):
+        self.ui, self.ctx, self.belief = ui, ctx, belief
+        self.shown, self.pressed, self.t_poll = False, None, 0.0
+
+    def __call__(self):
+        from rammp_feeding import record, ui_text
+        if self.pressed is not None:
+            return self.pressed
+        if not self.shown:
+            self.shown = True
+            try:
+                from capability_ui.panels import STOP
+            except ImportError:                              # (the offline tests' stand-in library)
+                STOP = {"button_id": "stop", "label": "Stop"}
+            self.ui.quiet()
+            self.ui.send(ui_text.AT_MOUTH, [GOT_BUTTON, NOT_NOW_BUTTON, STOP])
+        now = time.monotonic()
+        if now - self.t_poll < 0.05:
+            return None
+        self.t_poll = now
+        if self.ctx.cancelled():
+            raise Cancelled()
+        event = self.ctx.poll_ui_event() or {}
+        if event.get("type") != "button":
+            return None
+        button = event.get("button_id")
+        if button == "stop":
+            stop = getattr(self.ui, "_stop", None)
+            if stop is not None:
+                stop()
+            raise Cancelled()
+        if button in (GOT_BUTTON["button_id"], NOT_NOW_BUTTON["button_id"]):
+            self.pressed = button
+            record.event("bite_choice", button=button, at="mouth", **self.belief)
+            log.info("  [start_meal] pressed at the mouth: %s", button)
+        return self.pressed
 
 
 
@@ -348,19 +397,28 @@ class Feeding(CapabilityEngine):
         from rammp_feeding import record, ui_text
         from rammp_feeding.config import cfg
         poll_s = float(cfg.node.feed_wait_poll_s)
-        bites, last = 0, None
+        bites, first, deliveries = 0, True, 0
+        self._belief = {"ended": None, "food": None}
         while True:
             ctx.checkpoint()
-            ctx.progress("wait_tap", 0.65, "Waiting for Feed a bite or Done eating", pausable=False)
+            ctx.progress("wait_tap", 0.65, "Waiting for a choice between bites", pausable=False)
             t0 = time.monotonic()
-            unknown = getattr(self, "_holding", False) is None          # (after presentation_refused: _feed)
-            buttons = [AGAIN_BUTTON, NEW_BUTTON, FINISH_BUTTON] if unknown else [FEED_BUTTON, FINISH_BUTTON]
-            tapped = ui.ask(ui_text.bite_question(last), buttons, timeout_s=poll_s)
-            if unknown and tapped in (AGAIN_BUTTON["button_id"], NEW_BUTTON["button_id"]):
-                self._holding = tapped == AGAIN_BUTTON["button_id"]       # (the user says which: as it is, or new)
-                tapped = FEED_BUTTON["button_id"]
-            if tapped == FEED_BUTTON["button_id"]:
-                last = None
+            ended, food = (None, None) if first else (self._belief.get("ended"), self._belief.get("food"))
+            text, default = ui_text.bite_choice(ended, food, self._belief.get("message"))
+            buttons = [FEED_BUTTON, FINISH_BUTTON] if first else [NEW_BUTTON, SAME_BUTTON, FINISH_BUTTON]
+            buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
+            tapped = ui.ask(text, buttons, timeout_s=poll_s)
+            if tapped in {b["button_id"] for b in buttons}:          # (the label data: what was pressed, believing)
+                record.event("bite_choice", button=tapped, default=default, ended=ended, food_check=food,
+                             holding=getattr(self, "_holding", None), bites=bites)
+                log.info("  [start_meal] pressed %s (the engine believed: %s, food check %s; default %s)", tapped,
+                         ended, food, default)
+            if tapped == SAME_BUTTON["button_id"]:
+                self._holding = True                             # (the fork brought back as it is: no stab)
+            elif tapped in (NEW_BUTTON["button_id"], FEED_BUTTON["button_id"]):
+                self._holding = False                            # (a new piece picked up first)
+            if tapped in (FEED_BUTTON["button_id"], NEW_BUTTON["button_id"], SAME_BUTTON["button_id"]):
+                first = False
                 try:
                     result = self._feed(robot, arm, step)
                 except EngineError as e:
@@ -371,13 +429,22 @@ class Feeding(CapabilityEngine):
                         record.event("bite_failed", code=e.error_code, message=str(e)[:500])
                     except Exception:  # noqa: BLE001
                         pass
-                    last = (e.error_code, str(e))
+                    if self._belief.get("ended") != e.error_code:
+                        self._belief = {"ended": e.error_code, "food": None, "message": str(e)}
+                    deliveries += e.error_code in ("no_bite", "presentation_refused")
+                    if e.error_code in ("no_bite", "presentation_refused"):
+                        self._ask_label(ui, deliveries)
                     continue
                 bites += bool(result.get("bite_taken"))
                 if result.get("bowl_empty"):
                     return {"bites": bites, "bowl_empty": True}
-                if result.get("declined"):
-                    last = result
+                ended = ("bite" if result.get("bite_taken") else "declined" if result.get("declined") else
+                         "not_now" if result.get("not_now") else "early_food")
+                if self._belief.get("ended") != ended:          # (_after_delivery's own, with its food check, kept)
+                    self._belief = {"ended": ended, "food": None}
+                deliveries += 1
+                if ended != "declined":                         # (no open mouth: nothing touched, nothing to ask)
+                    self._ask_label(ui, deliveries)
                 continue
             if tapped == FINISH_BUTTON["button_id"]:
                 return {"bites": bites}
@@ -385,6 +452,44 @@ class Feeding(CapabilityEngine):
                 return {"bites": bites}
             if time.monotonic() - t0 < 1.0:           # the question not sent (the bridge not ready): no busy loop
                 time.sleep(1.0)
+
+    def _ask_label(self, ui, n: int) -> dict | None:
+        """The labelling mode (delivery.label.use): after delivery n, what really happened, asked by what the engine
+        believed (ui_text.LABEL_ASK), then the fork's state where the answer does not settle it (LABEL_FORK) -- at most
+        two single-tap panels, each delivery.label.timeout_s (10 s) at most: no press, "unlabelled", and the meal goes
+        on. A bite confirmed with Got it is the person's own label: recorded, nothing asked. Event bite_label: the
+        answers, the engine's belief, what the delivery measured (deliver.LAST: times presented / bite felt / back-off,
+        the bite's peak and threshold, the approach's stop) and the last food check (food_check.LAST)."""
+        from rammp_feeding import deliver as dv, food_check, record, ui_text
+        from rammp_feeding.config import cfg
+        if not dv.label_on():
+            return None
+        b = dict(getattr(self, "_belief", {}) or {})
+        ended, how = b.get("ended"), b.get("how")
+        kind = ({"got_it": None, "early": "early", "food_check": "felt"}.get(how, "felt") if ended == "bite" else
+                "early" if ended == "early_food" else "no_bite" if ended in ("no_bite", "not_now") else
+                "refused" if ended == "presentation_refused" else None)
+        timeout = float(cfg.get("delivery.label.timeout_s", 10.0))
+        label = dict(bite=n, ended=ended, how=how, food_check=b.get("food"), what=None, fork=None,
+                     t_asked=time.time())
+        if kind is None:
+            label["what"] = "got_it" if how == "got_it" else None
+        else:
+            question, choices = ui_text.LABEL_ASK[kind]
+            got = ui.ask(question, [{"button_id": i, "label": t} for i, t in choices], timeout_s=timeout)
+            label["what"] = got if got in {i for i, _ in choices} else "unlabelled"
+        if label["what"] in ui_text.LABEL_EMPTY + ("got_it",):
+            label["fork"] = "fork_empty"                     # (implied: taken)
+        elif label["what"] not in (None, "unlabelled"):
+            question, choices = ui_text.LABEL_FORK
+            got = ui.ask(question, [{"button_id": i, "label": t} for i, t in choices], timeout_s=timeout)
+            label["fork"] = got if got in {i for i, _ in choices} else "unlabelled"
+        label.update(t_answered=time.time(), delivery={k: v for k, v in dv.LAST.items()},
+                     food_check_last=dict(food_check.LAST))
+        record.event("bite_label", **label)
+        log.info("  [start_meal] label for delivery %d: %s, fork %s (the engine believed %s/%s)", n, label["what"],
+                 label["fork"], ended, how)
+        return label
 
     def _finish_feeding(self, robot, arm, ctx, step) -> dict:
         """Recovery/escape-hatch action: the fork put back on its own (e.g. after start_meal ended early, Stopped
@@ -513,37 +618,65 @@ class Feeding(CapabilityEngine):
             if rc == 3:
                 return {"bite_taken": False, "bowl_empty": True}
             if rc != 0:
+                self._belief = {"ended": "no_pickable_piece", "food": None}
                 raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
             step("acquire", 0.25, "Picking up the food")
             acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
                     fingers=self._gripper().position)                # pre-check's arm_links; each checks its switch)
             self._holding = True
-        stages = {"swing": (0.5, "Bringing the food over"), "present": (0.6, "Waiting for an open mouth"),
-                  "bite": (0.8, "Waiting for the bite"), "retract": (0.9, "Going back to the bowl")}
         stage_dir = record.stage("deliver")
         info = {}
-        rc = deliver(robot, arm, sensing.now().face(arm), stage_dir, info=info,
+        run_ui = getattr(self, "_run_ui", None)              # (the panel at the mouth: Got it / Not now, _BitePress)
+        self._press = arm.bite_press = None if run_ui is None else _BitePress(
+            *run_ui, {"ended": "waiting_for_bite", "holding": self._holding})
+        try:
+            rc = self._deliver(deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork)
+        finally:
+            arm.bite_press = None
+        return self._after_delivery(robot, arm, rc, info)
+
+    def _deliver(self, deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork):
+        stages = {"swing": (0.5, "Bringing the food over"), "present": (0.6, "Waiting for an open mouth"),
+                  "bite": (0.8, "Waiting for the bite"), "retract": (0.9, "Going back to the bowl")}
+        return deliver(robot, arm, sensing.now().face(arm), stage_dir, info=info,  # noqa: E128
                      open_timeout_s=max(float(N.open_mouth_timeout_s) - found_s, float(N.open_mouth_min_s)),
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),
                      step=lambda name: (step("deliver", *stages[name]), food_check.note_phase("deliver." + name,
                                                                                                stages[name][1])),
                      fingers=self._gripper().position if fork.held_check_on() else None,
                      say=lambda text: step("deliver", 0.9, text))
+
+    def _after_delivery(self, robot, arm, rc: int, info: dict) -> dict:
+        """What a delivery's end means for the fork and the count, and what the engine believes (self._belief: the
+        next question's sentence and default, ui_text.bite_choice)."""
+        from rammp_feeding import food_check
         after = "early_bite" if rc == 0 and info.get("early_bite") else {4: "no_bite", 8: "presentation_refused"}.get(rc)
         food_check.note_phase("delivered", "rc %s%s" % (rc, " (%s)" % after if after else ""))   # (the crops' label)
         seen = self._food_on_fork(robot, arm, after) if after else None
         if after == "early_bite" and seen is True:          # (stopped near the mouth, the food still there: not a bite)
             self._holding = True
+            self._belief = {"ended": "early_food", "food": True}
             return {"bite_taken": False, "food_on_fork": True}
         if after == "no_bite" and seen is False:            # (no bite felt, but the food gone: taken)
             rc = 0
-        if rc == 0:                                         # (a bite felt, or taken early on the way in)
+        if rc == 0:                                         # (a bite felt, Got it, or taken early on the way in)
+            press = getattr(self, "_press", None)
+            how = ("got_it" if press is not None and press.pressed == GOT_BUTTON["button_id"] else
+                   "early" if after == "early_bite" else "food_check" if after == "no_bite" else "felt")
             self._holding = False
+            self._belief = {"ended": "bite", "food": seen, "how": how}
             return {"bite_taken": True}
+        if rc == 5:                                         # (Not now at the mouth: back with the food)
+            self._holding = True
+            self._belief = {"ended": "not_now", "food": None}
+            return {"bite_taken": False, "not_now": True, "food_on_fork": True}
         if rc == 7:
+            self._belief = {"ended": "declined", "food": None}
             return {"bite_taken": False, "declined": True, "food_on_fork": True}
         if rc == 4:
+            self._belief = {"ended": "no_bite", "food": seen}
             raise EngineError("no_bite", "no bite was felt; the food is still on the fork", recoverable=True)
+        self._belief = {"ended": "presentation_refused", "food": seen}
         self._holding = seen                                # (stopped on the way in: the food may have been taken;
                                                             # None, not known: the user asked, _feed_loop)
         raise EngineError("presentation_refused", "the arm could not present the food at the mouth; whether the food "

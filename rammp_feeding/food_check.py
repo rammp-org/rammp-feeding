@@ -68,6 +68,7 @@ class ForkFood(NamedTuple):
 
 _ref: dict = {}                  # this meal's empty fork: rgb, q (joints, deg), t
 _n = [0]
+LAST: dict = {}                  # the last check's verdict and score (the label mode's event: engine bite_label)
 
 
 def _cfg():
@@ -419,6 +420,8 @@ def _done(r: ForkFood, rgb, shown, out: Path | None, t0: float, after: str | Non
     log.info("  fork food%s: %s (score %s; food >= %.3f, empty <= %.3f; %s) %.2f s", " after " + after if after else "",
              r.verdict.upper(), "%.3f" % r.score if r.score is not None else "-", float(T.food_min),
              float(T.empty_max), r.why, time.time() - t0)
+    LAST.clear()
+    LAST.update(after=after, verdict=r.verdict, score=r.score, why=r.why, t=time.time())
     record.event("fork_food", after=after, verdict=r.verdict, score=r.score, why=r.why, food_min=float(T.food_min),
                  empty_max=float(T.empty_max), mask=r.why.endswith("(mask)"), nn=r.why.endswith("(nn)"))
     if rgb is not None and shown is not None:

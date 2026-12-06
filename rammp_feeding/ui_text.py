@@ -24,8 +24,6 @@ FORK_HELD_AWAY = f"The fork is still in the gripper. {PUT_BACK}: the arm returns
 FOOD_ON_FORK = "The food is still on the fork."
 FOOD_UNKNOWN = "The arm can't tell whether the food is still on the fork."    # (presentation_refused: stopped on the
                                                                               # way in, the food maybe taken)
-AGAIN = "Try again"                       # ... then the meal's three buttons (engine.AGAIN_BUTTON, NEW_BUTTON)
-NEW = "New bite"
 CHECK_ARM = "Check where the arm is before the next try."
 
 # error_code (engine.error_code and the engine's own EngineErrors) -> (what happened, the state left in, what to do).
@@ -77,10 +75,6 @@ SAYS = (
 BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece")
 
 QUESTION = "Ready for the next bite?"
-# after a bite that did not end with a bite taken: what each button does next (bite_question)
-AGAIN_FOOD = "the arm brings the same food to you again"
-AGAIN_LOOK = "the arm looks for a piece in the bowl again"
-DONE_NEXT = "the arm puts the fork back in its holder"
 
 
 def _words():
@@ -124,22 +118,71 @@ def stopped_note(fork_held=False, food_on_fork=False):
     return " ".join(parts) or None
 
 
-def bite_question(last=None):
-    """The question between bites; `last` says how the last bite went when it did not end with a bite taken: a result
-    dict (declined: no open mouth) or an EngineError code and message (BITE_RETRY_CODES)."""
-    if last is None:
-        return f"{QUESTION} Tap {FEED} or {FINISH}."
-    if isinstance(last, dict):
-        said, again = "No open mouth was seen. The food is still on the fork.", AGAIN_FOOD
+# The meal's buttons (engine.*_BUTTON): between bites always these three, in this order, whatever the engine believes
+# (the first question of a meal: Feed a bite or Done eating); at the mouth, while the bite is waited for, two beside
+# Stop. What the engine believes only changes the sentence above them and which one is marked the default.
+NEW_BITE = "New bite"                     # a new piece picked up, then brought
+SAME_BITE = "Same bite again"             # the fork brought back as it is, no stab
+GOT_IT = "Got it"                         # at the mouth: the bite taken (counted), back over the bowl
+NOT_NOW = "Not now"                       # at the mouth: back over the bowl with the food, no bite counted
+AT_MOUTH = f"Take the bite when you're ready. Tap {GOT_IT} if you took it, or {NOT_NOW}."
+CHOICES = f"Tap {NEW_BITE}, {SAME_BITE} or {FINISH}."
+OVER_BOWL = "The arm is back over the bowl."
+STILL_ON = "The food looks to be still on the fork."
+MAYBE_ON = "The food may still be on the fork."
+
+
+def bite_choice(ended=None, food=None, code_message=None):
+    """The question between bites: (its text, the default button: "feed" for the meal's first, else "new" or
+    "same"). ended: how the last bite ended -- None (the meal's first question), "bite" (felt, Got it, taken early,
+    or no bite felt and the fork seen empty), "no_bite", "presentation_refused", "declined" (no open mouth),
+    "not_now", "early_food" (stopped near the mouth, the food seen still on), "no_pickable_piece"; food: the food
+    check's verdict (True / False / None: not known or off)."""
+    if ended is None:
+        return f"{QUESTION} Tap {FEED} or {FINISH}.", "feed"
+    if ended == "bite":
+        said, default = "Bite taken. Ready for the next one?", "new"
+    elif ended == "no_bite":
+        said, default = "No bite was felt. " + (STILL_ON if food else MAYBE_ON), "same"
+    elif ended == "presentation_refused":
+        on = STILL_ON if food else "The fork looks empty." if food is False else FOOD_UNKNOWN
+        said, default = WORDS["presentation_refused"][0] + " " + on, "new" if food is False else "same"
+    elif ended == "declined":
+        said, default = "No open mouth was seen. " + FOOD_ON_FORK, "same"
+    elif ended == "not_now":
+        said, default = "OK, not now. " + FOOD_ON_FORK, "same"
+    elif ended == "early_food":
+        said, default = "The arm stopped near your mouth. " + STILL_ON, "same"
     else:
-        code, message = last
-        reason, state, _ = WORDS.get(code, (str(message), None, None))
-        said = " ".join(p for p in (reason, state) if p)
-        if state == FOOD_UNKNOWN:
-            return (f"{said} The arm is back over the bowl. Tap {AGAIN} (the arm brings the fork to you again as it "
-                    f"is), {NEW} (the arm picks up another piece first), or {FINISH} ({DONE_NEXT}).")
-        again = AGAIN_FOOD if state == FOOD_ON_FORK else AGAIN_LOOK
-    return f"{said} The arm is back over the bowl. Tap {FEED} to try again ({again}), or {FINISH} ({DONE_NEXT})."
+        reason = WORDS.get(ended, (str(code_message or ""), None, None))[0]
+        said, default = reason, "new"
+    return f"{said} {OVER_BOWL} {CHOICES}", default
+
+
+# The labelling mode (delivery.label.use, data meals): after a delivery, what really happened -- one panel by what the
+# engine believed (how), then, where the answer does not settle it, the fork's state: (question, [(id, label), ...]).
+LABEL_ASK = {
+    "felt": ("Was that a real bite?", [("real_bite", "Real bite"), ("false_bite", "False bite: I did not bite")]),
+    "early": ("The arm stopped near you. What happened?",
+              [("took_it", "I took it"), ("touched_not_taken", "I touched the fork but did not take it"),
+               ("nothing_touched", "Nothing touched it")]),
+    "no_bite": ("No bite was counted. What happened?",
+                [("did_not_bite", "I did not bite"), ("bit_missed", "I bit and it missed it")]),
+    "refused": ("The arm stopped on the way in. What happened?",
+                [("touched", "I touched it"), ("nothing_touched", "Nothing touched it")]),
+}
+LABEL_FORK = ("Is there food on the fork?", [("food_on", "Food still on the fork"), ("fork_empty", "Fork is empty")])
+LABEL_EMPTY = ("real_bite", "took_it")    # (answers that say the fork is empty: no second panel)
+
+
+def bite_question(last=None):
+    """The question's text for `last` (None, a declined result dict, or an EngineError's (code, message)): bite_choice's,
+    as before 0.8.16's callers had it."""
+    if last is None:
+        return bite_choice()[0]
+    if isinstance(last, dict):
+        return bite_choice("declined")[0]
+    return bite_choice(last[0], code_message=last[1])[0]
 
 
 def done(action_id, result):

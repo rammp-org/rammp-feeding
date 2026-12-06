@@ -111,30 +111,27 @@ class Failure(unittest.TestCase):
 
 class MealTexts(unittest.TestCase):
     def test_the_question_between_bites(self):
-        self.assertEqual(ui_text.bite_question(), "Ready for the next bite? Tap Feed a bite or Done eating.")
-        self.assertIn("No open mouth", ui_text.bite_question({"declined": True}))
-        q = ui_text.bite_question(("no_bite", "no bite was felt; the food is still on the fork"))
-        self.assertEqual(q, "No bite was felt. The food is still on the fork. The arm is back over the bowl. Tap Feed a "
-                            "bite to try again (the arm brings the same food to you again), or Done eating (the arm "
-                            "puts the fork back in its holder).")
-        q = ui_text.bite_question(("no_pickable_piece", "food is left in the bowl but no piece can be picked up"))
-        self.assertIn("(the arm looks for a piece in the bowl again)", q)
-        q = ui_text.bite_question({"declined": True})
-        self.assertTrue(q.startswith("No open mouth was seen. The food is still on the fork. The arm is back over "
-                                     "the bowl."), q)
-        self.assertIn("(the arm brings the same food to you again)", q)
-
-    def test_after_a_refused_presentation_the_food_is_not_asserted_and_three_choices(self):
-        """Snorlax 2026-12-05: "the food is still on the fork" after a presentation refused on contact, when the user
-        had taken it: the engine cannot know. Not said; the question offers Try again, New bite and Done eating."""
-        msg = "the arm could not present the food at the mouth; whether the food is still on the fork is not known"
-        q = ui_text.bite_question(("presentation_refused", msg))
-        self.assertNotIn(ui_text.FOOD_ON_FORK, q)
-        self.assertEqual(q, "The arm couldn't bring the food close enough to your mouth. The arm can't tell whether "
-                            "the food is still on the fork. The arm is back over the bowl. Tap Try again (the arm "
-                            "brings the fork to you again as it is), New bite (the arm picks up another piece first), "
-                            "or Done eating (the arm puts the fork back in its holder).")
-        self.assertNotIn("still on the fork.", ui_text.failure("presentation_refused", msg))
+        """Between bites the three choices are always the same; what the engine believes changes the sentence and
+        the default only. The meal's first question keeps Feed a bite / Done eating."""
+        self.assertEqual(ui_text.bite_choice(), ("Ready for the next bite? Tap Feed a bite or Done eating.", "feed"))
+        tail = " The arm is back over the bowl. Tap New bite, Same bite again or Done eating."
+        cases = {
+            ("bite", None): ("Bite taken. Ready for the next one?", "new"),
+            ("no_bite", None): ("No bite was felt. The food may still be on the fork.", "same"),
+            ("no_bite", True): ("No bite was felt. The food looks to be still on the fork.", "same"),
+            ("presentation_refused", None): ("The arm couldn't bring the food close enough to your mouth. The arm "
+                                             "can't tell whether the food is still on the fork.", "same"),
+            ("presentation_refused", False): ("The arm couldn't bring the food close enough to your mouth. The fork "
+                                              "looks empty.", "new"),
+            ("declined", None): ("No open mouth was seen. The food is still on the fork.", "same"),
+            ("not_now", None): ("OK, not now. The food is still on the fork.", "same"),
+            ("early_food", True): ("The arm stopped near your mouth. The food looks to be still on the fork.", "same"),
+            ("no_pickable_piece", None): ("There is food in the bowl, but no piece the fork can pick up.", "new"),
+        }
+        for (ended, food), (said, default) in cases.items():
+            self.assertEqual(ui_text.bite_choice(ended, food), (said + tail, default), (ended, food))
+        self.assertTrue(ui_text.bite_question({"declined": True}).startswith("No open mouth"))
+        self.assertLess(len(ui_text.AT_MOUTH), 90, ui_text.AT_MOUTH)
 
     def test_done(self):
         self.assertEqual(ui_text.done("start_meal", {"bites": 3, "put_down": True}),
