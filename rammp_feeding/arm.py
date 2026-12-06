@@ -624,11 +624,12 @@ class Arm:
                     "planner.arm_spheres_fingers) -- the arm's links not checked as if they were" % (at, *span))
         return None
 
-    def link_gaps(self, path, boxes, step_deg: float | None = None):
+    def link_gaps(self, path, boxes, step_deg: float | None = None, planner: bool = False):
         """The arm's wrist and gripper (link_spheres) against boxes along a path as it runs (densify): (gaps m
         (samples, spheres, boxes), per sphere its link's name, the samples' joints); None with no box or no sphere.
         The fork's stand's gaps less acquisition.precheck.holder_padding_m (the arm's own margin there, over the box's
-        utensil.pick.holder_padding_m)."""
+        utensil.pick.holder_padding_m); planner: from the box as the planner pads it (planner.world_padding_m) instead
+        -- where a planned move will start (acquire.precheck: the motion's end)."""
         spheres = self.link_spheres()
         if boxes is None or not len(boxes[0]) or not spheres:
             return None
@@ -643,7 +644,12 @@ class Arm:
             centres.append(np.concatenate([sp[:, :3] @ poses[n][:3, :3].T + poses[n][:3, 3] for n, sp in spheres]))
         gap = sphere_box_clearance(np.array(centres), radii, *boxes[:3])
         pad = float(cfg.get("acquisition.precheck.holder_padding_m", 0.0) or 0.0)
-        return gap - pad * np.array([n == "fork_stand" for n in boxes[3]], float), names, qs
+        stand = np.array([nm == "fork_stand" for nm in boxes[3]], float)
+        if planner:                                   # the stand as the planner pads it (planner.world_padding_m), not
+            hp = cfg.get("utensil.pick.holder_padding_m", None)          # as our utensil check grows it
+            grown = float(hp if hp is not None else M.free_space.utensil_padding_m)
+            pad += float(cfg.get("planner.world_padding_m", 0.02) or 0.0) - grown
+        return gap - pad * stand, names, qs
 
     def check_links(self, path, boxes) -> None:
         """MoveError if a sphere of the arm's wrist or gripper (link_spheres) comes nearer a box than
