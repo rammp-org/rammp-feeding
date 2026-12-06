@@ -4,9 +4,10 @@ driver's camera_info and /tf_static) and the camera's pose from the arm.
 
 perceive: one colour frame and a depth median from frames after the arm stopped; SAM3, one call, for the bowl and the
 food (boxes and masks); the bowl the mask round the bowl's centre as rammp detect measured it (the smallest such);
-the food filtered (slivers, the utensil's own pixels, outside or too big for the bowl, overlaps); the piece nearest
-the bowl's centre (the most rim clearance), aimed at the centroid of its points; the tool's goal the level slide that
-puts the utensil tip right above it. When SAM3 finds no bowl at all, the bowl's rim from this meal's reading is its
+the food filtered (slivers, the utensil's own pixels, outside or too big for the bowl, overlaps); the pieces ranked
+(rank: the one standing highest by the median of its depth, with room from the bowl's wall and the size of one piece;
+perception.rank.use false: the piece nearest the bowl's centre, as before 0.8.20), each logged with its score, and the
+best aimed at the centroid of its points; the tool's goal the level slide that puts the utensil tip right above it. When SAM3 finds no bowl at all, the bowl's rim from this meal's reading is its
 mask; refused when a bowl is seen but none covers that centre (it has moved). Exit 3: the bowl is empty; 5: food is
 left but no piece is pickable.
 """
@@ -74,14 +75,83 @@ def food(rgb: np.ndarray, dets, bowl: np.ndarray) -> list[Detection]:
     return out
 
 
-def piece_geometry(W: np.ndarray, uv: np.ndarray, mask: np.ndarray) -> dict | None:
-    """A piece from its mask: where to aim (the centroid of its points) and its top (their highest), or None with too
-    little depth on it."""
+def piece_geometry(W: np.ndarray, uv: np.ndarray, mask: np.ndarray, zc: np.ndarray | None = None) -> dict | None:
+    """A piece from its mask: where to aim (the centroid of its points), its top (their 95th percentile: logged, as
+    before), its height for the ranking (their median: a stray high reading moves it little) and, with the points'
+    depth from the camera (zc), that depth's median (for metres per pixel); or None with too little depth on it."""
     inside = _in(mask, uv)
     if inside.sum() < 20:
         return None
     pts = W[inside]
-    return dict(xy=[float(v) for v in pts[:, :2].mean(0)], top_z=float(np.percentile(pts[:, 2], 95)))
+    g = dict(xy=[float(v) for v in pts[:, :2].mean(0)], top_z=float(np.percentile(pts[:, 2], 95)),
+             height_z=float(np.median(pts[:, 2])))
+    if zc is not None:
+        g["range_m"] = float(np.median(zc[inside]))
+    return g
+
+
+def rank(geo: list, bowl: np.ndarray, fx: float, ws: dict) -> list[dict]:
+    """The pieces (detection, geometry) best first, each a dict: d, g, score and its parts. perception.rank:
+
+      height  + height_per_mm for each mm its median height stands above the lowest piece's: the piece on top of
+              the pile is unobstructed, and the fork goes into it square
+      wall    the piece's centre (the centroid of its mask) from the edge of the bowl's mask (SAM3's, as the camera
+              sees it now; its pixels to metres at the piece's depth): under wall_soft_m, - wall_per_mm per mm short;
+              under wall_min_m it is not taken while any piece clears it (the fork's block needs room)
+      size    the square root of its mask's area at its depth: outside size_m, - size_per_mm per mm outside (a sliver,
+              or several pieces in one mask)
+
+    rank.use false: the piece nearest the bowl's centre (ws bowl_xy) first, as before 0.8.20."""
+    from scipy.ndimage import distance_transform_edt
+    R = cfg.perception.get("rank", {}) or {}
+    if not bool(R.get("use", True)):
+        near = lambda dg: math.hypot(dg[1]["xy"][0] - ws["bowl_xy"][0], dg[1]["xy"][1] - ws["bowl_xy"][1])  # noqa: E731
+        return [dict(d=d, g=g, score=-1000.0 * near((d, g)), height_mm=0.0, wall_m=None, size_m=None, why="nearest")
+                for d, g in sorted(geo, key=near)]
+    edt = distance_transform_edt(bowl)
+    lo = min(g["height_z"] for _, g in geo)
+    wmin, wsoft = float(R.get("wall_min_m", 0.012)), float(R.get("wall_soft_m", 0.022))
+    smin, smax = (float(v) for v in R.get("size_m", [0.012, 0.040]))
+    out = []
+    for d, g in geo:
+        mpp = g.get("range_m", 0.3) / float(fx)                  # metres per pixel at the piece
+        v, u = np.nonzero(d.mask)
+        cu, cv = int(round(float(u.mean()))), int(round(float(v.mean())))
+        wall = float(edt[min(max(cv, 0), edt.shape[0] - 1), min(max(cu, 0), edt.shape[1] - 1)]) * mpp
+        size = math.sqrt(float(d.mask.sum())) * mpp
+        h = 1000.0 * (g["height_z"] - lo)
+        s_h = float(R.get("height_per_mm", 1.0)) * h
+        s_w = -float(R.get("wall_per_mm", 1.0)) * 1000.0 * max(0.0, wsoft - wall)
+        s_s = -float(R.get("size_per_mm", 0.5)) * 1000.0 * max(0.0, smin - size, size - smax)
+        out.append(dict(d=d, g=g, score=s_h + s_w + s_s, height_mm=h, wall_m=wall, size_m=size, centre_px=[cu, cv],
+                        parts=dict(height=round(s_h, 1), wall=round(s_w, 1), size=round(s_s, 1)),
+                        why="" if wall >= wmin else "too near the wall"))
+    clear = [r for r in out if not r["why"]]
+    key = lambda r: -r["score"]                                  # noqa: E731
+    return sorted(clear, key=key) + sorted([r for r in out if r["why"]], key=key) if clear else sorted(out, key=key)
+
+
+def log_ranked(ranked: list[dict], ws: dict, n: int = 8) -> None:
+    """The ranked pieces, best first: the target line's reasons, readable from the log."""
+    log.info("  pieces ranked (perception.rank; best first, score = height + wall + size):")
+    for i, r in enumerate(ranked[:n]):
+        g, d = r["g"], r["d"]
+        if r["wall_m"] is None:
+            log.info("    %d. (%.3f, %.3f) %.0f mm from the bowl's centre, its top z %.3f, SAM3 %.2f", i + 1, *g["xy"],
+                     -r["score"], g["top_z"], d.score)
+            continue
+        log.info("    %d. (%.3f, %.3f) median z %.3f (+%.0f mm), wall %.0f mm, size %.0f mm, SAM3 %.2f: %+.1f%s", i + 1,
+                 *g["xy"], g["height_z"], r["height_mm"], 1000 * r["wall_m"], 1000 * r["size_m"], d.score, r["score"],
+                 "  (%s)" % r["why"] if r["why"] else "")
+    if len(ranked) > n:
+        log.info("    ... and %d more", len(ranked) - n)
+    record.event("ranked", rule="nearest" if ranked and ranked[0]["wall_m"] is None else "rank",
+                 pieces=[dict(xy=[round(v, 4) for v in r["g"]["xy"]], top_z=round(r["g"]["top_z"], 4),
+                              height_z=round(r["g"].get("height_z", r["g"]["top_z"]), 4), box=[round(float(v), 1) for v in r["d"].box],
+                              score=round(r["score"], 1), sam3=round(float(r["d"].score), 3),
+                              wall_m=None if r["wall_m"] is None else round(r["wall_m"], 4),
+                              size_m=None if r["size_m"] is None else round(r["size_m"], 4), why=r["why"])
+                         for r in ranked])
 
 
 def food_left(W: np.ndarray, uv: np.ndarray, bowl: np.ndarray, ws: dict) -> float:
@@ -132,10 +202,15 @@ def perceive(robot, arm, out: Path | None) -> dict:
     record.event("food_boxes", detections=len(fd), min_box_side_px=float(P.min_box_side_px),   # (rammp kit eval)
                  too_small=sum(side(d) < float(P.min_box_side_px) for d in fd),
                  kept_side_px=[round(side(d), 1) for d in pieces])
-    W, uv, _ = world_points(arm.cam, arm, D, q)
-    geo = [(d, piece_geometry(W, uv, d.mask)) for d in pieces]
+    W, uv, zc = world_points(arm.cam, arm, D, q)
+    geo = [(d, piece_geometry(W, uv, d.mask, zc)) for d in pieces]
     geo = [(d, g) for d, g in geo if g is not None]
-    _draw(rgb, bowl, pieces, out)
+    ranked = rank(geo, bowl, float(arm.cam.colour.fx), ws) if geo else []
+    _draw(rgb, bowl, pieces, out, ranked[0]["d"] if ranked else None)
+    if out is not None and pieces:                               # the masks themselves (rammp kit / offline replays)
+        np.savez_compressed(out / "pieces.npz", masks=np.packbits(np.stack([d.mask for d in pieces]), axis=-1),
+                            shape=np.array(pieces[0].mask.shape), boxes=np.array([d.box for d in pieces], float),
+                            scores=np.array([d.score for d in pieces], float), bowl=np.packbits(bowl, axis=-1))
     if not geo:
         left = food_left(W, uv, bowl, ws)
         if left > float(P.food_left_min_frac):
@@ -143,14 +218,15 @@ def perceive(robot, arm, out: Path | None) -> dict:
             raise NoTarget("food is left in the bowl (%.0f%% stands above its floor) but no piece is pickable" % (100 * left), 5)
         record.save_text(out, "no_food", "no food detected\n")
         raise NoTarget("no food in the bowl", 3)
-    d, g = min(geo, key=lambda dg: math.hypot(dg[1]["xy"][0] - ws["bowl_xy"][0], dg[1]["xy"][1] - ws["bowl_xy"][1]))
+    log_ranked(ranked, ws)
+    d, g = ranked[0]["d"], ranked[0]["g"]
     T, _ = arm.tool(q)
     tip = arm.tip(q)
     goal = [float(T[0] + g["xy"][0] - tip[0]), float(T[1] + g["xy"][1] - tip[1]), float(T[2])]
     tgt = dict(piece=dict(g, box=d.box, score=d.score), tool_now=[float(v) for v in T], tool_goal=goal, t=time.time())
     record.save_json(out, "target.json", tgt)
-    log.info("  target: the piece at (%.3f, %.3f), its top z %.3f; the tool slides %+.1f, %+.1f mm", *g["xy"], g["top_z"],
-             1000 * (goal[0] - T[0]), 1000 * (goal[1] - T[1]))
+    log.info("  target: the piece at (%.3f, %.3f), its top z %.3f (median %.3f); the tool slides %+.1f, %+.1f mm",
+             *g["xy"], g["top_z"], g["height_z"], 1000 * (goal[0] - T[0]), 1000 * (goal[1] - T[1]))
     record.event("perceived", target=tgt, pieces=len(geo))
     return tgt
 
@@ -168,8 +244,8 @@ def rim_mask(arm, q, ws: dict, shape: tuple[int, int]) -> np.ndarray:
     return np.asarray(im, dtype=bool)
 
 
-def _draw(rgb, bowl: np.ndarray | None, pieces, out: Path | None) -> None:
-    """The detections drawn on the frame -> out/detection.jpg (the record)."""
+def _draw(rgb, bowl: np.ndarray | None, pieces, out: Path | None, chosen=None) -> None:
+    """The detections drawn on the frame -> out/detection.jpg (the record): the chosen piece's box red."""
     if out is None:
         return
     im = rgb.copy()
@@ -179,6 +255,8 @@ def _draw(rgb, bowl: np.ndarray | None, pieces, out: Path | None) -> None:
     dr = ImageDraw.Draw(pil)
     for d in pieces:
         dr.rectangle(d.box, outline=(34, 197, 94), width=3)
+    if chosen is not None:
+        dr.rectangle(chosen.box, outline=(239, 68, 68), width=3)
     dr.rectangle(list(cfg.utensil.image_region_px), outline=(148, 163, 184), width=1)
     record.save_image(out, "detection.jpg", pil)
 

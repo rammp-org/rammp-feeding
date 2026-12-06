@@ -431,6 +431,17 @@ perception:
   food_max_frac_of_bowl: 0.15   # a "food" box bigger than this is the bowl
   inside_utensil_max: 0.5
   overlap_iou: 0.5              # a food box overlapping a better one this much is the same piece
+  rank:                         # which of the pieces is stabbed (perceive; logged "pieces ranked", event ranked). Score =
+    use: true                   # height + wall + size, best first. false: the piece nearest the bowl's centre (before
+                                # 0.8.20; Snorlax 2026-12-06: height played no part, and 7 of 8 stabs took a piece under
+                                # the 90th percentile of the food's height in the bowl)
+    height_per_mm: 1.0          # + this per mm the piece's median height (not its max: stray depth) is over the lowest's
+    wall_min_m: 0.012           # its centre at least this far inside the bowl's mask edge (SAM3's bowl, as seen now),
+                                # while any piece is; nearer is ranked after all that are (the fork's block needs room)
+    wall_soft_m: 0.022          # nearer than this: - wall_per_mm per mm short of it
+    wall_per_mm: 1.0
+    size_m: [0.012, 0.040]      # one piece's size (sqrt of its mask's area at its depth): outside, - size_per_mm per mm
+    size_per_mm: 0.5            # (a sliver; several pieces in one mask)
   food_half_width_m: 0.017      # the floor ring round the spot under the tip
   tip_line_radius_m: 0.004      # "straight under the tip": depth points this near its vertical line
   utensil_depth_margin_m: 0.005 # under the tip, depth no farther than the tip + this is the utensil itself
