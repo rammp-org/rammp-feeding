@@ -39,6 +39,9 @@ ros:                            # the RAMMP stack's interfaces this module uses 
                                                      # ArmInterface, its own STATE_WAIT_S 10 s.)
 
 planner:                         # the shared planner: the arm's paths; the utensil is ours to check (Arm.check_path)
+  world_padding_m: 0.02          # the planner's own (RAMMP-CuRobo's world padding per side, certify.py's too): the
+                                 # pre-check's arm_links judges the fork's stand against its box padded this much, so
+                                 # what it allows the planner can plan from
   joint_limit_margin_rad: 0.1    # the planner's own (RAMMP-CuRobo's joint_limit_margin_rad): a goal joint nearer its
                                  # limit than this is refused (GOAL_IN_LIMIT_MARGIN). The reach check (reach.chain)
                                  # holds food_detect_start's joints to it, so it refuses what the planner would
@@ -403,7 +406,8 @@ acquisition:
                                 # (planner.arm_spheres) kept out of our boxes (the fork's stand, the user) on OVER, the
                                 # plunge, the scoop and the lift -- the planner checks the links only on its own paths
     holder_padding_m: 0.0       # with arm_links, the wrist and the gripper kept this much further off the fork's stand
-                                # than its box (utensil.pick.holder_padding_m, which the utensil's check keeps too): the
+                                # than the planner's padded box (planner.world_padding_m; before 0.8.17: than the
+                                # utensil check's, utensil.pick.holder_padding_m, 10 mm less on Snorlax): the
                                 # arm's spheres' own error there. 0: the box as it is
   stepped:                      # the hover route, for aim checks (tip_px: rammp acquire --stop-after hover10, rise)
     hover_m: {hover30: 0.030, hover10: 0.010}

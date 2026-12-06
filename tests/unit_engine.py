@@ -525,6 +525,117 @@ class MealLoop(unittest.TestCase):
                 self.assertEqual(saved["bite_ee"]["wrench"].shape[1], 7)
                 self.assertEqual(dv.LAST["bite_end"], "got_it")
 
+    def failing_meal(self, fail, taps, back=True):
+        """The real bite loop and _feed, the arm and the sensing stood in: every Feed fails as `fail` says ("acquire":
+        the pre-check refused; "plunge": a guard stopped it; "swing": the swing's plan refused, start in collision;
+        "lost": the fork slid off), the way back over the bowl going (back) or not. (asked [(text, ids)], the
+        bite_failed events, _feed's raise)."""
+        from rammp_feeding import cli, deliver as dv, fork, record as rec, scene, sensing
+        from rammp_feeding.arm import MoveError, PlanError
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._meal, e._holding = True, False
+        asked, events, backs = [], [], []
+        taps = list(taps)
+        why = {"acquire": MoveError("acquire REFUSED before the plunge starts: the arm's arm_robotiq_85_base_link 8 mm "
+                                    "into fork_stand -- nothing moved"),
+               "plunge": MoveError("plunge STOPPED: 9.1 N on the tool (at most 8.0)"),
+               "swing": PlanError("swing to the user: cuRobo found no collision-free path: "
+                                  "INVALID_START_STATE_WORLD_COLLISION [start collides with fork_stand (5 mm)]"),
+               "lost": fork.ForkLost("the fingers at 0.20 before the swing")}[fail]
+
+        def acquire(*a, **k):
+            if fail in ("acquire", "plunge", "lost"):
+                raise why
+
+        def deliver_(self_, *a, **k):
+            if fail == "swing":
+                raise why
+            return 0
+
+        def ask(message, buttons, timeout_s):
+            asked.append((message, [b["button_id"] for b in buttons]))
+            return taps.pop(0) if taps else "finish"
+        ui = types.SimpleNamespace(ask=ask, connected=True)
+        ctx = types.SimpleNamespace(checkpoint=lambda: None, progress=lambda *a, **k: None)
+        real = rec.event
+        raised = None
+        with mock.patch.object(scene, "is_at_food_detect_start", lambda arm: True), \
+                mock.patch.object(cli, "perceive_target", lambda robot, arm: (0, {"xy": [0, 0]})), \
+                mock.patch("rammp_feeding.acquire.acquire", acquire), \
+                mock.patch.object(engine.Feeding, "_deliver", deliver_), \
+                mock.patch.object(engine.Feeding, "_back_over_bowl", lambda self_, r, a: backs.append(1) or back), \
+                mock.patch.object(engine.Feeding, "_recover", lambda *a, **k: None), \
+                mock.patch.object(engine.Feeding, "_gripper", lambda self_: types.SimpleNamespace(position=None)), \
+                mock.patch.object(rec, "stage", lambda name: None), \
+                mock.patch.object(rec, "event", lambda name, *a, **k: (events.append((name, k)), real(name, *a, **k))):
+            try:
+                e._feed_loop(None, types.SimpleNamespace(fingers_unfit=lambda: None), ctx, lambda *a: None, ui)
+            except Exception as err:  # noqa: BLE001
+                raised = err
+        return asked, [k for n, k in events if n == "bite_failed"], raised, backs
+
+    def test_a_failed_pickup_or_swing_plan_goes_back_to_the_question(self):
+        """Snorlax 2026-12-06: a shallow stab, then the swing's plan refused (start in the planner's padded stand), and
+        the meal ended with only Put the fork back left. A failure with the arm safe near the bowl -- the pre-check's
+        refusal, a guard's stop in the plunge, the swing's plan refused -- brings the arm back over the bowl and the
+        question back, with what failed and the same three buttons, nothing said about the fork; bite_failed with its
+        stage. Three in a row at the same stage: said, the buttons kept, never a loop without a press."""
+        for fail, says, default in (("acquire", "Couldn't pick that piece up.", "new"),
+                                    ("plunge", "Couldn't pick that piece up.", "new"),
+                                    ("swing", "Couldn't find a way to bring it to you from there.", "same")):
+            asked, failed, raised, backs = self.failing_meal(fail, ["feed", "new", "new", "new"])
+            self.assertIsNone(raised, fail)
+            self.assertEqual(len(asked), 5, fail)                     # (four tries, each answered; then Done eating)
+            for text, ids in asked[1:]:
+                self.assertTrue(text.startswith(says), (fail, text))
+                self.assertEqual(ids, ["new", "same", "finish"], fail)
+                self.assertNotIn("on the fork", text)
+                self.assertNotIn("empty", text)
+            self.assertNotIn("failed 2 times", asked[2][0])
+            self.assertIn("That has failed 3 times: the bowl or fork holder may need moving.", asked[3][0])
+            self.assertIn("failed 4 times", asked[4][0])
+            stage = {"acquire": "acquire", "plunge": "acquire", "swing": "swing"}[fail]
+            self.assertEqual([(f["code"], f["stage"]) for f in failed],
+                             [("pickup_retry" if fail != "swing" else "delivery_retry", stage)] * 4)
+            self.assertEqual(len(backs), 4)
+
+    def test_back_over_the_bowl_after_a_failed_stab(self):
+        """_back_over_bowl on the fake arm: from the plunge's depth, out of the bowl and back to food_detect_start; where
+        the planned move is refused too, False (the meal then ends as before)."""
+        import json
+        import time
+        import numpy as np
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import acquire as acq, cli, scene
+        from rammp_feeding.arm import Arm, PlanError
+        from rammp_feeding.config import state_dir
+        sc = Scene()
+        (state_dir() / "scene_state.json").write_text(json.dumps(dict(
+            bowl_xy=list(sc.bowl_xy), table_z=sc.table_z, bowl_top_z=sc.table_z + sc.rim_height,
+            rim_radius_m=sc.bowl_radius, t=time.time())))
+        robot = FakeRobot(sc, scene.captured("home"))
+        arm = Arm(robot)
+        arm.travel(scene.overlook_joints(arm), "to food_detect_start")
+        T, R = arm.tool()
+        arm.straight(T - np.array([0.0, 0.0, 0.08]), R, 0.05, "down into the bowl", inside=("bowl",))
+        e = engine.Feeding.__new__(engine.Feeding)
+        self.assertTrue(e._back_over_bowl(robot, arm))
+        self.assertTrue(scene.is_at_food_detect_start(arm))
+        arm.straight(T + np.array([0.03, 0.0, -0.02]), R, 0.05, "off to the side", inside=("bowl",))
+        with mock.patch.object(acq, "back_over", lambda arm_: False), \
+                mock.patch.object(Arm, "travel", side_effect=PlanError("INVALID_START_STATE_WORLD_COLLISION")):
+            self.assertFalse(e._back_over_bowl(robot, arm))
+
+    def test_no_way_back_over_the_bowl_ends_the_meal_as_before(self):
+        from rammp_feeding.arm import MoveError
+        from rammp_feeding.fork import ForkLost
+        asked, failed, raised, backs = self.failing_meal("swing", ["feed"], back=False)
+        self.assertIsInstance(raised, MoveError)
+        self.assertIn("INVALID_START_STATE_WORLD_COLLISION", str(raised))
+        asked, failed, raised, backs = self.failing_meal("lost", ["feed"])
+        self.assertIsInstance(raised, ForkLost)                       # (the fork not in the fingers: ends, as before)
+        self.assertEqual(backs, [])
+
     def feed_after(self, rc, early=False, seen=None, use=True):
         """_feed with the food on the fork (presented again), deliver ending rc (early: a bite taken early), and the
         food check (food_check.use) answering seen: (_feed's result or its EngineError's code, _holding after, the

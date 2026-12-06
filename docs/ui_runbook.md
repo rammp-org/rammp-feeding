@@ -70,6 +70,12 @@ At the mouth, while the arm waits for the bite: "Take the bite when you're ready
 now." with **Got it** (the bite counted, back over the bowl: for a bite the force did not feel), **Not now** (back over
 the bowl with the food, no bite) and **Stop**. A felt bite still needs no press.
 
+A bite that fails with the arm still near the bowl (0.8.17) -- the pick-up refused before it moved or stopped by a
+guard, or the swing to you refused by the planner -- does not end the meal: the arm goes back over the bowl and the
+question comes back with "Couldn't pick that piece up." or "Couldn't find a way to bring it to you from there." and
+the same three buttons. The same failure three times in a row adds "That has failed 3 times: the bowl or fork
+holder may need moving." Only where the arm cannot get back over the bowl does the meal end as before.
+
 **Labelling mode** (`delivery.label.use`, off by default; for data meals): after each delivery, one or two quick
 panels ask what really happened and whether food is on the fork (10 s each, `delivery.label.timeout_s`; no press:
 "unlabelled", the meal goes on). Each answer is the event `bite_label` in the run record.

@@ -677,6 +677,22 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
                 nearest = (float(gap[k, s, b]), names[s], boxes[3][b], name)
         if nearest[1]:
             ev.update(link_gap_m=round(nearest[0], 4), link=nearest[1], obstacle=nearest[2], part=nearest[3])
+        # where the motion ends the next move is planned from (the swing): the stand as the planner pads it there,
+        # so what this allows the planner can leave from (Snorlax 2026-12-06: passed "2 mm from fork_stand" on our
+        # box, then "start collides with fork_stand (5 mm)" on the planner's 20 mm)
+        name, path = parts[-1]
+        boxes = arm.world_boxes(("bowl",), carrying=name != "plunge")
+        got = arm.link_gaps([path[-1]], boxes, planner=True)
+        if got is not None:
+            gap, names, _ = got
+            s, b = np.unravel_index(int(np.argmin(gap[0])), gap[0].shape)
+            if boxes[3][b] == "fork_stand" and gap[0][s, b] < 0:
+                g = float(gap[0][s, b])
+                refuse("the arm's %s ends %.0f mm into fork_stand as the planner pads it (planner.world_padding_m, "
+                       "and holder_padding_m): the swing could not start there" % (names[s], 1000 * abs(g)),
+                       link=names[s], obstacle="fork_stand", gap_m=round(g, 4), part=name, end=True)
+            if "fork_stand" in boxes[3]:
+                ev["end_planner_gap_m"] = round(float(gap[0][:, list(boxes[3]).index("fork_stand")].min()), 4)
     record.event("precheck", outcome="clear", before=before, parts=[n for n, _ in parts], **ev)
     log.info("    checked before %s: %s; joints >= %.1f deg from their limits%s", before,
              " + ".join(n for n, _ in parts), m, "; the wrist and gripper %.0f mm from %s" % (

@@ -25,7 +25,9 @@ from rammp_feeding.geometry import rot  # noqa: E402
 from unit_motion import setting  # noqa: E402
 from unit_test import site  # noqa: E402
 
-LINKS = {"acquisition.precheck.arm_links": True}
+# (the planner's padding as our utensil check's, 10 mm: these cases were built round the stand's box as that check grows
+# it; the planner's own 20 mm is Planner.test_what_the_precheck_allows_the_planner_can_leave_from)
+LINKS = {"acquisition.precheck.arm_links": True, "planner.world_padding_m": 0.01}
 # RAMMP-CuRobo's wrist and gripper (planner.arm_spheres before the fitted ones): the outline's turn tested on the
 # spheres its case was built round, the bracelet wider and the gripper rounder than the fitted ones
 CUROBO_WRIST = {"planner.arm_spheres.bracelet_link": [[0.0, 0.0, -0.045, 0.050], [0.0, -0.05, -0.045, 0.050],
@@ -119,6 +121,34 @@ class Precheck(unittest.TestCase):
             acq.plunge(arm, u, None)
         self.assertEqual(len(robot.moves), 3)
         self.assertEqual(self.events()[-1]["outcome"], "clear")
+
+    def test_what_the_precheck_allows_the_planner_can_leave_from(self):
+        """Snorlax 2026-12-06: the pre-check passed the scoop's end "the wrist and gripper 2 mm from fork_stand" -- 2 mm
+        from the box our utensil check grows by 10 mm, less holder_padding_m 0.01 -- and the swing's plan from there
+        was refused, "start collides with fork_stand (5 mm)": the planner pads every box 20 mm. Judged against the
+        planner's own padding (planner.world_padding_m 0.02), the same place is refused before the plunge; 25 mm
+        further off, it goes."""
+        robot, arm, u = at_over()
+        scoop = planned(arm, u)[1]
+
+        def goes(into, planner_pad):
+            box = stand_at_wrist_end(arm, scoop, into)
+            with mock.patch.object(scene, "stand_box", return_value=box), \
+                    setting({"acquisition.precheck.arm_links": True, "acquisition.precheck.holder_padding_m": 0.01,
+                             "planner.world_padding_m": planner_pad}):
+                try:
+                    acq.precheck(arm, [("scoop", scoop)], "the scoop")
+                    return True
+                except MoveError as e:
+                    self.assertIn("into fork_stand", str(e))
+                    return False
+        tried = [(round(-0.002 * k, 3), goes(-0.002 * k, 0.01), goes(-0.002 * k, 0.02)) for k in range(0, 40)]
+        old_only = [t for t, old, new in tried if old and not new]
+        self.assertTrue(old_only, tried)                              # (passed before, now refused)
+        self.assertTrue(any(new for _, _, new in tried), tried)       # (further off: clear on the planner's padding)
+        self.assertFalse(any(new and not old for _, old, new in tried), tried)   # (never looser than before)
+        span = max(old_only) - min(old_only)                          # (about the 10 mm between the two paddings,
+        self.assertTrue(0.006 <= span <= 0.016, (span, tried))        # on 2 mm steps and the box's slope)
 
     def test_the_stand_clear_of_the_wrist_goes_through(self):
         robot, arm, u = at_over()

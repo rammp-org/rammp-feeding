@@ -36,6 +36,8 @@ WORDS = {
     "bowl_not_found": ("The bowl wasn't found.", None,
                        "Make sure the bowl is on the table in view of the camera, then try again."),
     "perception_failed": ("The camera couldn't make out the food.", None, "Try again."),
+    "pickup_retry": ("Couldn't pick that piece up.", None, None),
+    "delivery_retry": ("Couldn't find a way to bring it to you from there.", None, None),
     "no_pickable_piece": ("There is food in the bowl, but no piece the fork can pick up.", None,
                           "Move the food toward the middle of the bowl, then try again."),
     "pickup_failed": ("The fork couldn't pick up a piece of food.", None, CHECK_ARM),
@@ -72,7 +74,11 @@ SAYS = (
 
 # Within a meal: a bite that ended one of these ways leaves the arm where the next bite starts from, so the meal goes
 # on (the next Feed a bite presents the food still on the fork, or looks again); any other failure ends the meal.
-BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece")
+BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece", "pickup_retry", "delivery_retry")
+# a bite that failed with the arm safe near the bowl, then back over it (engine._fell_back): the question says what
+# failed, nothing about the fork; the same failure at the same stage REPEAT_AT times in a row says so too
+REPEAT_AT = 3
+REPEATED = "That has failed %d times: the bowl or fork holder may need moving."
 
 QUESTION = "Ready for the next bite?"
 
@@ -132,12 +138,13 @@ STILL_ON = "The food looks to be still on the fork."
 MAYBE_ON = "The food may still be on the fork."
 
 
-def bite_choice(ended=None, food=None, code_message=None):
+def bite_choice(ended=None, food=None, code_message=None, repeat=0):
     """The question between bites: (its text, the default button: "feed" for the meal's first, else "new" or
     "same"). ended: how the last bite ended -- None (the meal's first question), "bite" (felt, Got it, taken early,
     or no bite felt and the fork seen empty), "no_bite", "presentation_refused", "declined" (no open mouth),
-    "not_now", "early_food" (stopped near the mouth, the food seen still on), "no_pickable_piece"; food: the food
-    check's verdict (True / False / None: not known or off)."""
+    "not_now", "early_food" (stopped near the mouth, the food seen still on), "no_pickable_piece", "pickup_retry",
+    "delivery_retry"; food: the food check's verdict (True / False / None: not known or off); repeat: how many times
+    in a row the same failure came (REPEAT_AT or more: said)."""
     if ended is None:
         return f"{QUESTION} Tap {FEED} or {FINISH}.", "feed"
     if ended == "bite":
@@ -155,7 +162,9 @@ def bite_choice(ended=None, food=None, code_message=None):
         said, default = "The arm stopped near your mouth. " + STILL_ON, "same"
     else:
         reason = WORDS.get(ended, (str(code_message or ""), None, None))[0]
-        said, default = reason, "new"
+        said, default = reason, "same" if ended == "delivery_retry" else "new"
+        if ended in ("pickup_retry", "delivery_retry") and repeat >= REPEAT_AT:
+            said += " " + REPEATED % repeat
     return f"{said} {OVER_BOWL} {CHOICES}", default
 
 

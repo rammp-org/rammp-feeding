@@ -398,13 +398,15 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.config import cfg
         poll_s = float(cfg.node.feed_wait_poll_s)
         bites, first, deliveries = 0, True, 0
+        last_fail, repeats = None, 0                             # (the same failure in a row: said at 3)
         self._belief = {"ended": None, "food": None}
         while True:
             ctx.checkpoint()
             ctx.progress("wait_tap", 0.65, "Waiting for a choice between bites", pausable=False)
             t0 = time.monotonic()
             ended, food = (None, None) if first else (self._belief.get("ended"), self._belief.get("food"))
-            text, default = ui_text.bite_choice(ended, food, self._belief.get("message"))
+            text, default = ui_text.bite_choice(ended, food, self._belief.get("message"),
+                                                self._belief.get("repeat", 0))
             buttons = [FEED_BUTTON, FINISH_BUTTON] if first else [NEW_BUTTON, SAME_BUTTON, FINISH_BUTTON]
             buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
             tapped = ui.ask(text, buttons, timeout_s=poll_s)
@@ -426,15 +428,21 @@ class Feeding(CapabilityEngine):
                         raise
                     log.warning("  [start_meal] the bite ended %s: %s -- the meal goes on", e.error_code, e)
                     try:
-                        record.event("bite_failed", code=e.error_code, message=str(e)[:500])
+                        record.event("bite_failed", code=e.error_code, stage=self._belief.get("stage"),
+                                     message=str(e)[:500])
                     except Exception:  # noqa: BLE001
                         pass
                     if self._belief.get("ended") != e.error_code:
                         self._belief = {"ended": e.error_code, "food": None, "message": str(e)}
+                    key = (e.error_code, self._belief.get("stage"))
+                    repeats = repeats + 1 if key == last_fail else 1
+                    last_fail = key
+                    self._belief["repeat"] = repeats
                     deliveries += e.error_code in ("no_bite", "presentation_refused")
                     if e.error_code in ("no_bite", "presentation_refused"):
                         self._ask_label(ui, deliveries)
                     continue
+                last_fail, repeats = None, 0
                 bites += bool(result.get("bite_taken"))
                 if result.get("bowl_empty"):
                     return {"bites": bites, "bowl_empty": True}
@@ -598,6 +606,7 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.config import cfg
         from rammp_feeding.deliver import deliver
         from rammp_feeding import food_check, fork, record, sensing
+        from rammp_feeding.arm import MoveError, PlanError
         N = cfg.node
         found_s = 0.0
         if not self._meal:                                  # the meal's first bite: its bowl found first (never the
@@ -614,15 +623,25 @@ class Feeding(CapabilityEngine):
                 back_over(arm)                              # (out of the bowl: straight back across, no planner)
                 arm.travel(scene.overlook_joints(arm), "to food_detect_start")
             step("perceive", 0.1, "Finding the food")
-            rc, target = perceive_target(robot, arm)
+            try:
+                rc, target = perceive_target(robot, arm)
+            except (MoveError, RuntimeError, ValueError) as e:      # (a depth read, implausible food: nothing moved)
+                self._fell_back("pickup_retry", "perceive", e, robot, arm)
             if rc == 3:
                 return {"bite_taken": False, "bowl_empty": True}
             if rc != 0:
                 self._belief = {"ended": "no_pickable_piece", "food": None}
                 raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
             step("acquire", 0.25, "Picking up the food")
-            acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
-                    fingers=self._gripper().position)                # pre-check's arm_links; each checks its switch)
+            try:
+                acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
+                        fingers=self._gripper().position)                # pre-check's arm_links; each its switch)
+            except (fork.ForkLost, fork.LiftRecovered):
+                raise                                                    # (the fork not in the fingers: the meal ends)
+            except (MoveError, RuntimeError, ValueError) as e:           # (refused before moving, or a guard's stop)
+                if isinstance(e, MoveError) and arm.fingers_unfit():     # (the fingers not round the fork: ends)
+                    raise
+                self._fell_back("pickup_retry", "acquire", e, robot, arm)
             self._holding = True
         stage_dir = record.stage("deliver")
         info = {}
@@ -631,6 +650,10 @@ class Feeding(CapabilityEngine):
             *run_ui, {"ended": "waiting_for_bite", "holding": self._holding})
         try:
             rc = self._deliver(deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork)
+        except PlanError as e:                              # (the swing's plan refused: nothing moved, over the bowl)
+            if info.get("stage", "swing") != "swing":
+                raise
+            self._fell_back("delivery_retry", "swing", e, robot, arm)
         finally:
             arm.bite_press = None
         return self._after_delivery(robot, arm, rc, info)
@@ -641,10 +664,43 @@ class Feeding(CapabilityEngine):
         return deliver(robot, arm, sensing.now().face(arm), stage_dir, info=info,  # noqa: E128
                      open_timeout_s=max(float(N.open_mouth_timeout_s) - found_s, float(N.open_mouth_min_s)),
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),
-                     step=lambda name: (step("deliver", *stages[name]), food_check.note_phase("deliver." + name,
-                                                                                               stages[name][1])),
+                     step=lambda name: (info.__setitem__("stage", name), step("deliver", *stages[name]),
+                                        food_check.note_phase("deliver." + name, stages[name][1])),
                      fingers=self._gripper().position if fork.held_check_on() else None,
                      say=lambda text: step("deliver", 0.9, text))
+
+    def _fell_back(self, code: str, stage: str, e: Exception, robot, arm) -> None:
+        """A bite that failed with the arm safe over or near the bowl (a refusal before moving, a guard's stop in the
+        plunge or the scoop, the swing's plan refused): the arm back to food_detect_start (_back_over_bowl) and
+        EngineError(code: pickup_retry / delivery_retry, in ui_text.BITE_RETRY_CODES), so the meal's question comes
+        back with what failed -- what is on the fork not claimed (_holding not known). Where the arm cannot get back
+        over the bowl: the original failure, as before."""
+        log.warning("  [start_meal] the bite failed at %s: %s -- back over the bowl", stage, e)
+        if not self._back_over_bowl(robot, arm):
+            raise e
+        self._holding = None
+        self._belief = {"ended": code, "food": None, "stage": stage, "message": str(e)}
+        raise EngineError(code, "%s: %s" % (stage, e), recoverable=True) from e
+
+    def _back_over_bowl(self, robot, arm) -> bool:
+        """The arm back to food_detect_start after a failed bite near the bowl: out of the bowl (_recover: straight
+        up), straight across where it can (acquire.back_over), else straight up to food_detect_start's height (rise:
+        away from the holder, where a start inside the planner's padded stand is refused) and then the planned move.
+        False (logged) where none of that goes."""
+        from rammp_feeding import scene
+        from rammp_feeding.acquire import back_over, rise
+        try:
+            self._recover(robot, arm)
+            if scene.is_at_food_detect_start(arm) or back_over(arm):
+                return True
+            rise(arm, "up, away from the holder")
+            arm.travel(scene.overlook_joints(arm), "back to food_detect_start")
+            return True
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("  [start_meal] could not get back over the bowl (%s: %s) -- the meal ends", type(e).__name__, e)
+            return False
 
     def _after_delivery(self, robot, arm, rc: int, info: dict) -> dict:
         """What a delivery's end means for the fork and the count, and what the engine believes (self._belief: the

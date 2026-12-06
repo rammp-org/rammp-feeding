@@ -35,7 +35,8 @@ from rammp_feeding import ui_text  # noqa: E402
 
 CODES = ("not_set_up", "robot_unavailable", "bowl_not_found", "perception_failed", "no_pickable_piece",
          "pickup_failed", "delivery_failed", "no_bite", "presentation_refused", "move_failed", "fork_not_found",
-         "fork_pickup_failed", "fork_putdown_failed", "not_lined_up", "bowl_out_of_reach")
+         "fork_pickup_failed", "fork_putdown_failed", "not_lined_up", "bowl_out_of_reach",
+         "pickup_retry", "delivery_retry")
 
 
 class Failure(unittest.TestCase):
