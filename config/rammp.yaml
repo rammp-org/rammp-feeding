@@ -458,6 +458,10 @@ perception:
   top_face_band_m: 0.006       # a tilted look (workspace.overlook_tilt_deg > 0) sees the pieces' sides: a piece's aim and
                                 # its ranking height from its points within this of its top (its top face); the wall's
                                 # room from the bowl mask's outline on the rim's plane, in metres. Straight down: as before
+  avoid_radius_m: 0.020         # a stab came up empty (food_check.wiggle): pieces within this of where it aimed are
+                                # ranked after every other while any other is pickable ("tried at hh:mm, skipped") ...
+  avoid_penalty: 50.0           # ... and lose this much score after that
+  avoid_stabs: 4                # a spot forgotten after this many stabs (the food moves), or once a piece comes up near it
   food_half_width_m: 0.017      # the floor ring round the spot under the tip
   tip_line_radius_m: 0.004      # "straight under the tip": depth points this near its vertical line
   utensil_depth_margin_m: 0.005 # under the tip, depth no farther than the tip + this is the utensil itself
@@ -671,6 +675,37 @@ food_check:                     # "is there food on the fork?" after an approach
     input_px: 128               # the crop resized to this square
     food_min: 0.80              # p(food) at least this: food
     empty_max: 0.20             # at most this: empty; between: not known
+
+  wiggle:                       # food on the fork right after the pick-up (rammp_feeding/fork_wiggle.py): the wrist
+                                # turned a few deg and back about an axis through the camera, the wrist camera's frames
+                                # meanwhile; edges past the tips that stay put beyond this meal's empty fork's (wiggled
+                                # the same way at food_detect_start right after the fork pick) are food. The engine
+                                # (Feeding._pick_checked): empty -> another piece stabbed, small -> one more onto it
+    use: false
+    retry: true                 # empty: back over the bowl, a different piece (perception.avoid_*), no press
+    max_tries: 3                # stabs a bite at most (the top-up's included); then the question (pickup_empty)
+    top_up: true                # small: one more piece stabbed onto it, once a bite
+    axis: auto                  # auto: the world's vertical with the camera within 45 deg of level (a level fork stays
+                                # level), else the level axis across the camera's view; or vertical / horizontal
+    amplitude_deg: 4.0          # out and back, a raised cosine
+    frequency_hz: 2.0           # as asked: the arm's caps (motion.joint_accel_dps2 45) stretch it -- 4 deg takes ~1.3 s
+    duration_s: 0.5             # out and back this many periods' worth (rounded up to whole ones)
+    max_dps: 30.0               # no joint faster than this in the wiggle
+    joint_margin_deg: 5.0       # every limited joint at least this far from its limit over it, else not run (unsure)
+    torque_step_nm: null        # the guard's torque step; null: guards.torque_step_nm.free_space
+    lead_s: 0.15                # frames taken this long before and after the turn
+    fps: 15.0                   # the camera's rate (a gap over 1.5 frames counts as late)
+    box_px: [60, 90, 70, 16]    # past the tips: left, up, right, down of utensil.tip_px (px)
+    conf_min: 8.0               # a pair's background motion read from the image at this phase-correlation confidence,
+                                # else the turn's own angle x the focal length
+    gate_px: 3.0                # a pair is scored when the background moved at least this (px) ...
+    min_pairs: 6                # ... and at least this many such pairs, else unsure (2026-12-05: >= 7 pairs at >= 2 px
+                                # separate every recorded stretch; 4 pairs need >= 4 px)
+    gmin: 10.0                  # an edge: median gradient (Sobel, 8 x the slope) over this
+    rigid_px_per_frame: 0.5     # rigid: moved under this (px/frame, median over the scored pairs)
+    ref_dilate_px: 4            # the empty fork's rigid edges grown this much (the grip shifts the tines between picks)
+    empty_max_px: 3             # excess rigid px at most this: empty (recorded: empty forks 0)
+    small_max_px: 60            # under this: small (a piece low on the tines 9-47 at 2 Hz; firm pieces 86-1139)
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them

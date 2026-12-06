@@ -155,6 +155,50 @@ def rim_outline(bowl: np.ndarray, arm, q, ws: dict) -> np.ndarray | None:
     return pts if len(pts) >= 8 else None
 
 
+# ---------------------------------------------------------------- spots where a stab came up empty (food_check.wiggle)
+# Where a stab came up empty this meal (base-frame xy, when): the next looks keep away from them (rank: perception.
+# avoid_radius_m round each; a piece there is ranked after every other while any other is pickable, and loses
+# avoid_penalty after that). A spot is forgotten once a piece comes up from near it, after avoid_stabs stabs (the food
+# moves), and at a new meal (avoid_clear).
+_AVOID: list = []
+
+
+def avoid(xy) -> None:
+    """A stab aimed at xy came up empty."""
+    _AVOID.append(dict(xy=[float(xy[0]), float(xy[1])], t=time.time(), stabs=0))
+    record.event("avoid", xy=[round(float(v), 4) for v in xy], spots=len(_AVOID))
+    log.info("  the stab at (%.3f, %.3f) came up empty: the next looks keep %.0f mm away from it (%d spot(s))",
+             float(xy[0]), float(xy[1]), 1000 * _avoid_r(), len(_AVOID))
+
+
+def picked_near(xy) -> None:
+    """A piece came up from xy: spots near it are clear again."""
+    r = _avoid_r()
+    _AVOID[:] = [a for a in _AVOID if math.hypot(a["xy"][0] - xy[0], a["xy"][1] - xy[1]) >= r]
+
+
+def picked_bite() -> None:
+    """One more stab this meal: spots older than avoid_stabs stabs are forgotten."""
+    n = int(cfg.perception.get("avoid_stabs", 4))
+    for a in _AVOID:
+        a["stabs"] += 1
+    _AVOID[:] = [a for a in _AVOID if a["stabs"] <= n]
+
+
+def avoid_clear() -> None:
+    _AVOID.clear()
+
+
+def _avoid_r() -> float:
+    return float(cfg.perception.get("avoid_radius_m", 0.020))
+
+
+def _tried(xy) -> dict | None:
+    r = _avoid_r()
+    near = [a for a in _AVOID if math.hypot(a["xy"][0] - xy[0], a["xy"][1] - xy[1]) < r]
+    return max(near, key=lambda a: a["t"]) if near else None
+
+
 def rank(geo: list, bowl: np.ndarray, fx: float, ws: dict, outline: np.ndarray | None = None) -> list[dict]:
     """The pieces (detection, geometry) best first, each a dict: d, g, score and its parts. perception.rank:
 
@@ -172,8 +216,8 @@ def rank(geo: list, bowl: np.ndarray, fx: float, ws: dict, outline: np.ndarray |
     R = cfg.perception.get("rank", {}) or {}
     if not bool(R.get("use", True)):
         near = lambda dg: math.hypot(dg[1]["xy"][0] - ws["bowl_xy"][0], dg[1]["xy"][1] - ws["bowl_xy"][1])  # noqa: E731
-        return [dict(d=d, g=g, score=-1000.0 * near((d, g)), height_mm=0.0, wall_m=None, size_m=None, why="nearest")
-                for d, g in sorted(geo, key=near)]
+        return _kept_clear([dict(d=d, g=g, score=-1000.0 * near((d, g)), height_mm=0.0, wall_m=None, size_m=None,
+                                 why="") for d, g in sorted(geo, key=near)])
     edt = distance_transform_edt(bowl)
     lo = min(g["height_z"] for _, g in geo)
     wmin, wsoft = float(R.get("wall_min_m", 0.012)), float(R.get("wall_soft_m", 0.022))
@@ -196,7 +240,28 @@ def rank(geo: list, bowl: np.ndarray, fx: float, ws: dict, outline: np.ndarray |
                         why="" if wall >= wmin else "too near the wall"))
     clear = [r for r in out if not r["why"]]
     key = lambda r: -r["score"]                                  # noqa: E731
-    return sorted(clear, key=key) + sorted([r for r in out if r["why"]], key=key) if clear else sorted(out, key=key)
+    return _kept_clear(sorted(clear, key=key) + sorted([r for r in out if r["why"]], key=key) if clear else
+                       sorted(out, key=key))
+
+
+def _kept_clear(ranked: list[dict]) -> list[dict]:
+    """ranked with the pieces near a spot where a stab came up empty (avoid) moved after all the others, each losing
+    perception.avoid_penalty and saying when it was tried."""
+    if not _AVOID:
+        return ranked
+    pen = float(cfg.perception.get("avoid_penalty", 50.0))
+    tried, rest = [], []
+    for r in ranked:
+        a = _tried(r["g"]["xy"])
+        if a is None:
+            rest.append(r)
+            continue
+        if r["wall_m"] is not None:                              # (the nearest rule's score is its distance: its
+            r["score"] -= pen                                    # order alone moves it)
+        r["why"] = "; ".join(w for w in (r["why"], "tried at %s, skipped" % time.strftime(
+            "%H:%M", time.localtime(a["t"]))) if w)
+        tried.append(r)
+    return rest + sorted(tried, key=lambda r: -r["score"])
 
 
 def log_ranked(ranked: list[dict], ws: dict, n: int = 8) -> None:
@@ -205,8 +270,8 @@ def log_ranked(ranked: list[dict], ws: dict, n: int = 8) -> None:
     for i, r in enumerate(ranked[:n]):
         g, d = r["g"], r["d"]
         if r["wall_m"] is None:
-            log.info("    %d. (%.3f, %.3f) %.0f mm from the bowl's centre, its top z %.3f, SAM3 %.2f", i + 1, *g["xy"],
-                     -r["score"], g["top_z"], d.score)
+            log.info("    %d. (%.3f, %.3f) %.0f mm from the bowl's centre, its top z %.3f, SAM3 %.2f%s", i + 1,
+                     *g["xy"], -r["score"], g["top_z"], d.score, "  (%s)" % r["why"] if r["why"] else "")
             continue
         log.info("    %d. (%.3f, %.3f) median z %.3f (+%.0f mm), wall %.0f mm, size %.0f mm, SAM3 %.2f: %+.1f%s", i + 1,
                  *g["xy"], g["height_z"], r["height_mm"], 1000 * r["wall_m"], 1000 * r["size_m"], d.score, r["score"],

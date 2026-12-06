@@ -37,6 +37,7 @@ WORDS = {
                        "Make sure the bowl is on the table in view of the camera, then try again."),
     "perception_failed": ("The camera couldn't make out the food.", None, "Try again."),
     "pickup_retry": ("Couldn't pick that piece up.", None, None),
+    "pickup_empty": ("Couldn't pick a piece up.", None, None),        # (the wiggle's tries ran out: its count said)
     "delivery_retry": ("Couldn't find a way to bring it to you from there.", None, None),
     "no_pickable_piece": ("There is food in the bowl, but no piece the fork can pick up.", None,
                           "Move the food toward the middle of the bowl, then try again."),
@@ -74,7 +75,8 @@ SAYS = (
 
 # Within a meal: a bite that ended one of these ways leaves the arm where the next bite starts from, so the meal goes
 # on (the next Feed a bite presents the food still on the fork, or looks again); any other failure ends the meal.
-BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece", "pickup_retry", "delivery_retry")
+BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece", "pickup_retry", "delivery_retry",
+                    "pickup_empty")
 # a bite that failed with the arm safe near the bowl, then back over it (engine._fell_back): the question says what
 # failed, nothing about the fork; the same failure at the same stage REPEAT_AT times in a row says so too
 REPEAT_AT = 3
@@ -161,9 +163,10 @@ def bite_choice(ended=None, food=None, code_message=None, repeat=0):
     elif ended == "early_food":
         said, default = "The arm stopped near your mouth. " + STILL_ON, "same"
     else:
-        reason = WORDS.get(ended, (str(code_message or ""), None, None))[0]
+        reason = (code_message or WORDS["pickup_empty"][0]) if ended == "pickup_empty" else \
+            WORDS.get(ended, (str(code_message or ""), None, None))[0]
         said, default = reason, "same" if ended == "delivery_retry" else "new"
-        if ended in ("pickup_retry", "delivery_retry") and repeat >= REPEAT_AT:
+        if ended in ("pickup_retry", "delivery_retry", "pickup_empty") and repeat >= REPEAT_AT:
             said += " " + REPEATED % repeat
     return f"{said} {OVER_BOWL} {CHOICES}", default
 

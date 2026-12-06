@@ -218,8 +218,10 @@ def _grab(robot) -> np.ndarray:
 
 
 def forget() -> None:
-    """No reference (the fork put back, or a new pick: the grip moves a few mm, the tines with it)."""
+    """No reference (the fork put back, or a new pick: the grip moves a few mm, the tines with it); the wiggle's too."""
     _ref.clear()
+    from rammp_feeding import fork_wiggle
+    fork_wiggle.forget()
 
 
 def has_reference() -> bool:
