@@ -685,10 +685,11 @@ food_check:                     # "is there food on the fork?" after an approach
     retry: true                 # empty: back over the bowl, a different piece (perception.avoid_*), no press
     max_tries: 3                # stabs a bite at most (the top-up's included); then the question (pickup_empty)
     top_up: true                # small: one more piece stabbed onto it, once a bite
-    axis: auto                  # auto: the world's vertical with the camera within 45 deg of level (a level fork stays
-                                # level), else the level axis across the camera's view; or vertical / horizontal
-    amplitude_deg: 4.0          # out and back, a raised cosine
-    frequency_hz: 2.0           # as asked: the arm's caps (motion.joint_accel_dps2 45) stretch it -- 4 deg takes ~1.3 s
+    axis: horizontal            # a level axis through the camera, across its view, whatever the fork's orientation (the
+                                # fork pointing down over the bowl, or level); auto: the vertical where the camera looks
+                                # within 45 deg of level (a level fork stays level); or vertical
+    amplitude_deg: 3.0          # out and back, a raised cosine (3 deg: ~1.4 s from food_detect_start on Snorlax)
+    frequency_hz: 2.0           # as asked: the arm's caps (motion.joint_accel_dps2 45) stretch it (logged: stretch)
     duration_s: 0.5             # out and back this many periods' worth (rounded up to whole ones)
     max_dps: 30.0               # no joint faster than this in the wiggle
     joint_margin_deg: 5.0       # every limited joint at least this far from its limit over it, else not run (unsure)
@@ -698,14 +699,18 @@ food_check:                     # "is there food on the fork?" after an approach
     box_px: [60, 90, 70, 16]    # past the tips: left, up, right, down of utensil.tip_px (px)
     conf_min: 8.0               # a pair's background motion read from the image at this phase-correlation confidence,
                                 # else the turn's own angle x the focal length
-    gate_px: 3.0                # a pair is scored when the background moved at least this (px) ...
-    min_pairs: 6                # ... and at least this many such pairs, else unsure (2026-12-05: >= 7 pairs at >= 2 px
-                                # separate every recorded stretch; 4 pairs need >= 4 px)
+    pair_stride: 2              # the frames compared are this many apart (15 fps: 0.13 s; twice the motion of neighbours)
+    gate_px: 4.0                # a pair is scored when the background moved at least this between its frames (px) ...
+    min_pairs: 6                # ... and at least this many such pairs, else unsure
     gmin: 10.0                  # an edge: median gradient (Sobel, 8 x the slope) over this
-    rigid_px_per_frame: 0.5     # rigid: moved under this (px/frame, median over the scored pairs)
+    evidence_grey: 8.0          # on the fork: |frame - the other shifted as the background moved| - |frame - the other|
+                                # over this (grey levels, median over the scored pairs): it did not move with the
+                                # background. An edge along the turn's motion looks the same either way: not counted
     ref_dilate_px: 4            # the empty fork's rigid edges grown this much (the grip shifts the tines between picks)
-    empty_max_px: 3             # excess rigid px at most this: empty (recorded: empty forks 0)
-    small_max_px: 60            # under this: small (a piece low on the tines 9-47 at 2 Hz; firm pieces 86-1139)
+    empty_max_px: 10            # excess px at most this: empty (recorded empty forks 0; simulated over the bowl, the
+                                # table: 0-7)
+    small_max_px: 300           # under this: small (cubes 546-1561 recorded and simulated; no small piece at full rate
+                                # yet: tune from the run record's wiggle.json)
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them
