@@ -625,6 +625,16 @@ food_check:                     # "is there food on the fork?" after an approach
   log_crops_box: [80, 110, 80, 50]   # the crop round utensil.tip_px: left, up (past the tips: the food), right, down (px)
   log_crops_max: 2400           # at most this many a meal (20 min at 2 Hz, ~6 kB each: ~15 MB)
   log_crops_quality: 85         # JPEG quality
+  nn:                           # the learned check (rammp_feeding/food_check.py, tools/forkfood/): p(food) from the crop
+                                # round the tines at ANY pose, through cv2.dnn; at food_detect_start the mask above is
+                                # its cross-check (both sure and disagreeing: not known). Off until it separates real
+                                # empty and loaded forks at the delivery look on logged crops (docs/interface.md)
+    use: false
+    model: models/forkfood.onnx # in the package (rammp_feeding/), or an absolute path
+    box_px: [80, 110, 80, 50]   # the crop round utensil.tip_px: left, up, right, down (as log_crops_box)
+    input_px: 128               # the crop resized to this square
+    food_min: 0.80              # p(food) at least this: food
+    empty_max: 0.20             # at most this: empty; between: not known
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them

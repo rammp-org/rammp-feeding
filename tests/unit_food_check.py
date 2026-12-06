@@ -268,5 +268,77 @@ class CropLog(unittest.TestCase):
         self.assertFalse(fc.CropLog().start(Robot(img), Arm(Q), lambda: None, None))   # (the record off)
 
 
+class LearnedCheck(unittest.TestCase):
+    """food_check.nn: the packaged ONNX model through cv2.dnn on the fixtures' crops; the verdict at any pose; the
+    mask's cross-check at food_detect_start (agree, the net unsure, disagree); no model: the reference's check."""
+
+    def setUp(self):
+        fc.forget()
+        self.tip = mock.patch.object(fc, "_tip_px", lambda: list(TIP))
+        self.tip.start()
+
+    def tearDown(self):
+        self.tip.stop()
+        fc.forget()
+
+    def test_the_packaged_model_runs_through_cv2_dnn(self):
+        try:
+            import cv2  # noqa: F401
+        except ImportError:
+            self.skipTest("no cv2 here")
+        self.assertTrue(fc._nn_path().exists(), fc._nn_path())
+        t = time.time()
+        for name in ("meal_reference", "meal_food", "stab_scrap"):
+            p, crop = fc.nn_score(frame(name))
+            self.assertEqual(crop.shape, (160, 160, 3))
+            self.assertTrue(0.0 <= p <= 1.0, p)
+        self.assertLess(time.time() - t, 3.0)
+
+    def nn(self, p, img="meal_food", q=Q, ref=True):
+        with setting({"food_check.use": True, "food_check.nn.use": True, "food_check.mask.use": True}), \
+                mock.patch.object(fc, "nn_score", lambda rgb, tip_px=None: (p, np.zeros((160, 160, 3), np.uint8))):
+            if ref:
+                fc.take_reference(Robot(frame("meal_reference")), Arm(Q))
+            else:
+                fc.forget()
+            return fc.check(Robot(frame(img)), Arm(q), after="no_bite")
+
+    def test_any_pose_and_the_cross_check(self):
+        off = list(Q)
+        off[0] += 20.0
+        self.assertEqual(self.nn(0.95, q=off).verdict, fc.FOOD)            # (the delivery look: the net alone)
+        self.assertEqual(self.nn(0.05, q=off).verdict, fc.EMPTY)
+        self.assertEqual(self.nn(0.5, q=off).verdict, fc.UNSURE)
+        self.assertEqual(self.nn(0.05, ref=False).verdict, fc.EMPTY)       # (no reference this meal: the net alone)
+        r = self.nn(0.95)                                                  # (food_detect_start: the mask agrees)
+        self.assertEqual(r.verdict, fc.FOOD)
+        self.assertIn("agrees", r.why)
+        self.assertEqual(self.nn(0.5).verdict, fc.FOOD)                    # (the net unsure: the mask's)
+        r = self.nn(0.05)                                                  # (the net says empty, the mask food)
+        self.assertEqual(r.verdict, fc.UNSURE)
+        self.assertIn("disagree", r.why)
+        self.assertEqual(self.nn(0.05, img="meal_empty").verdict, fc.EMPTY)
+
+    def test_no_model_falls_back_to_the_reference(self):
+        with setting({"food_check.use": True, "food_check.nn.use": True, "food_check.nn.model": "/nonexistent.onnx"}):
+            fc._nn.clear()
+            fc.take_reference(Robot(frame("meal_reference")), Arm(Q))
+            r = fc.check(Robot(frame("meal_food")), Arm(Q), after="no_bite")
+        fc._nn.clear()
+        self.assertEqual(r.verdict, fc.FOOD)
+        self.assertFalse(r.why.endswith("(nn)"))
+
+    def test_the_crop_saved_on_every_call(self):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        off = list(Q)
+        off[0] += 20.0
+        with setting({"food_check.use": True, "food_check.nn.use": True}), \
+                mock.patch.object(fc, "nn_score", lambda rgb, tip_px=None: (0.9, np.zeros((160, 160, 3), np.uint8))):
+            fc.check(Robot(frame("meal_food")), Arm(off), out=d, after="early_bite")
+        names = {p.name for p in d.iterdir()}
+        self.assertTrue(any(n.endswith("_nn.jpg") for n in names), names)
+
+
 if __name__ == "__main__":
     unittest.main()

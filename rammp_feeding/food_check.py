@@ -273,24 +273,33 @@ def _mask_on() -> bool:
 
 
 def check(robot, arm, out: Path | None = None, after: str | None = None) -> ForkFood:
-    """Food on the fork, from one wrist frame against this meal's empty reference (take_reference). Never moves the
-    arm; call it with the arm at food_detect_start and still. ForkFood(verdict FOOD / EMPTY / UNSURE, score, why);
-    UNSURE whenever it cannot tell (see the module's doc) -- the caller keeps its old behaviour then."""
+    """Food on the fork. With food_check.nn.use: the learned check on one wrist frame, at any pose (_nn_check);
+    otherwise, or with no model: one frame against this meal's empty reference (take_reference), the arm at
+    food_detect_start. Never moves the arm. ForkFood(verdict FOOD / EMPTY / UNSURE, score, why); UNSURE whenever it
+    cannot tell (see the module's doc) -- the caller keeps its old behaviour then."""
     t0 = time.time()
     if not on():
         return _done(ForkFood(UNSURE, None, "the check is off (food_check.use)"), None, None, out, t0, after)
+    if _nn_on():
+        return _nn_check(robot, arm, out, after, t0)
+    return _done(*_mask_check(robot, arm), out, t0, after)
+
+
+def _mask_check(robot, arm, rgb=None) -> tuple[ForkFood, np.ndarray | None, tuple | None]:
+    """The reference's check (#49/#50): (ForkFood, the frame, (changed mask, box)) -- the frame and the mask None
+    where it did not get that far. rgb: a frame already taken (else one is grabbed)."""
     if not has_reference():
-        return _done(ForkFood(UNSURE, None, "no empty reference this meal"), None, None, out, t0, after)
+        return ForkFood(UNSURE, None, "no empty reference this meal"), None, None
     F = _cfg()
     try:
         q = [float(v) for v in arm.q()]
         off = float(np.max(np.abs(np.subtract(q, _ref["q"]))))
         if off > float(F.pose_tol_deg):
-            return _done(ForkFood(UNSURE, None, "the arm is %.2f deg off the reference's joints (at most %.2f): not "
-                                  "at food_detect_start" % (off, float(F.pose_tol_deg))), None, None, out, t0, after)
-        rgb = _grab(robot)
+            return ForkFood(UNSURE, None, "the arm is %.2f deg off the reference's joints (at most %.2f): not "
+                            "at food_detect_start" % (off, float(F.pose_tol_deg))), None, None
+        rgb = _grab(robot) if rgb is None else rgb
     except Exception as e:
-        return _done(ForkFood(UNSURE, None, "no frame (%s)" % e), None, None, out, t0, after)
+        return ForkFood(UNSURE, None, "no frame (%s)" % e), None, None
     ringed = "region" in _ref and _mask_on()
     try:
         if ringed:
@@ -302,22 +311,116 @@ def check(robot, arm, out: Path | None = None, after: str | None = None) -> Fork
                                    int(F.shift_px))
             v = judge(s)
     except Exception as e:  # noqa: BLE001
-        return _done(ForkFood(UNSURE, None, "the comparison failed (%s: %s)" % (type(e).__name__, e)), None, None,
-                     out, t0, after)
+        return ForkFood(UNSURE, None, "the comparison failed (%s: %s)" % (type(e).__name__, e)), None, None
     what = "the tines and round them" if ringed else "the tines' box"
     why = {FOOD: what + " changed", EMPTY: what + " as the empty fork's", UNSURE: "between empty_max and food_min"}[v]
-    return _done(ForkFood(v, s, why + (" (mask)" if ringed else " (box)")), rgb, (mask, box), out, t0, after)
+    return ForkFood(v, s, why + (" (mask)" if ringed else " (box)")), rgb, (mask, box)
+
+
+# ---------------------------------------------------------------- the learned check (food_check.nn)
+# A small classifier (MobileNetV3-small, ImageNet-initialised, trained on Blender renders of the fjork's tines with
+# food composited over real wrist frames; tools/forkfood/) reads the crop round utensil.tip_px the crop log saves
+# (food_check.nn.box_px, 160 x 160) resized to nn.input_px, through OpenCV's DNN module (no new runtime), and gives
+# p(food). It does not need the meal's reference or a fixed pose. At food_detect_start with a reference the mask's
+# verdict is the cross-check: the two disagreeing (both sure) is UNSURE; the net unsure and the mask sure is the mask's.
+_nn: dict = {}
+
+
+def _nn_on() -> bool:
+    from rammp_feeding.config import cfg
+    return bool(cfg.get("food_check.nn.use", False))
+
+
+def _nn_path() -> Path:
+    from rammp_feeding.config import cfg
+    p = Path(str(cfg.get("food_check.nn.model", "models/forkfood.onnx")))
+    return p if p.is_absolute() else Path(__file__).resolve().parent / p
+
+
+def nn_net():
+    """The ONNX model through cv2.dnn, loaded once (its path as configured)."""
+    p = _nn_path()
+    if _nn.get("path") != p:
+        import cv2
+        _nn.update(net=cv2.dnn.readNetFromONNX(str(p)), path=p)
+    return _nn["net"]
+
+
+def nn_crop(rgb: np.ndarray, tip_px=None, box_px=None) -> np.ndarray:
+    """The crop the net reads: box_px (left, up, right, down) round tip_px, padded by edge pixels to its full size."""
+    from rammp_feeding.config import cfg
+    tip = _tip_px() if tip_px is None else tip_px
+    le, up, ri, dn = [int(v) for v in (box_px or cfg.get("food_check.nn.box_px", [80, 110, 80, 50]))]
+    u, v = int(tip[0]), int(tip[1])
+    pad = max(le, up, ri, dn)
+    big = np.pad(np.asarray(rgb)[..., :3], ((pad, pad), (pad, pad), (0, 0)), mode="edge")
+    return big[v - up + pad:v + dn + pad, u - le + pad:u + ri + pad]
+
+
+_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+_STD = np.array([0.229, 0.224, 0.225], np.float32)
+
+
+def nn_score(rgb: np.ndarray, tip_px=None) -> tuple[float, np.ndarray]:
+    """(p(food), the crop) for one RGB frame."""
+    import cv2
+    from rammp_feeding.config import cfg
+    c = nn_crop(rgb, tip_px)
+    n = int(cfg.get("food_check.nn.input_px", 128))
+    x = cv2.resize(c, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    x = ((x - _MEAN) / _STD).transpose(2, 0, 1)[None]
+    net = nn_net()
+    net.setInput(np.ascontiguousarray(x))
+    p = float(np.asarray(net.forward()).ravel()[0])
+    return p, c
+
+
+def _nn_check(robot, arm, out: Path | None, after: str | None, t0: float) -> ForkFood:
+    from rammp_feeding.config import cfg
+    N = cfg.food_check.nn
+    try:
+        rgb = _grab(robot)
+    except Exception as e:  # noqa: BLE001
+        return _done(ForkFood(UNSURE, None, "no frame (%s) (nn)" % e), None, None, out, t0, after)
+    try:
+        p, crop = nn_score(rgb)
+    except Exception as e:  # noqa: BLE001          (no model, no cv2: the reference's check, as without the net)
+        log.info("  fork food: the net failed (%s: %s) -- the reference's check", type(e).__name__, e)
+        return _done(*_mask_check(robot, arm, rgb), out, t0, after)
+    v = judge(p, float(N.food_min), float(N.empty_max))
+    m, _, shown = _mask_check(robot, arm, rgb) if has_reference() else (None, None, None)
+    why = "p(food) %.3f" % p
+    if m is not None and m.verdict != UNSURE:
+        if v == UNSURE:
+            v, why = m.verdict, why + ", unsure; the mask's %s (%.3f)" % (m.verdict, m.score)
+        elif v != m.verdict:
+            v, why = UNSURE, why + " says %s, the mask %s (%.3f): they disagree" % (v, m.verdict, m.score)
+        else:
+            why += ", the mask agrees (%.3f)" % m.score
+    elif m is not None:
+        why += " (the mask: %s)" % m.why
+    r = _done(ForkFood(v, p, why + " (nn)"), rgb, shown, out, t0, after)
+    from rammp_feeding import record
+    d = out if out is not None else record.here()
+    try:
+        record.save_image(d, "fork_food_%d_nn.jpg" % (_n[0] + (0 if shown is not None else 1)), crop)
+        if shown is None:
+            _n[0] += 1
+            record.save_image(d, "fork_food_%d_frame.jpg" % _n[0], rgb)
+    except Exception:  # noqa: BLE001
+        pass
+    return r
 
 
 def _done(r: ForkFood, rgb, shown, out: Path | None, t0: float, after: str | None = None) -> ForkFood:
     from rammp_feeding import record
     F = _cfg()
-    T = F.mask if r.why.endswith("(mask)") else F
+    T = F.nn if r.why.endswith("(nn)") else F.mask if r.why.endswith("(mask)") else F
     log.info("  fork food%s: %s (score %s; food >= %.3f, empty <= %.3f; %s) %.2f s", " after " + after if after else "",
              r.verdict.upper(), "%.3f" % r.score if r.score is not None else "-", float(T.food_min),
              float(T.empty_max), r.why, time.time() - t0)
     record.event("fork_food", after=after, verdict=r.verdict, score=r.score, why=r.why, food_min=float(T.food_min),
-                 empty_max=float(T.empty_max), mask=T is not F)
+                 empty_max=float(T.empty_max), mask=r.why.endswith("(mask)"), nn=r.why.endswith("(nn)"))
     if rgb is not None and shown is not None:
         _n[0] += 1
         d = out if out is not None else record.here()

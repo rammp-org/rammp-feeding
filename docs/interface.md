@@ -181,6 +181,20 @@ every meal into the run record (`<meal>/fork_crops/<n>.jpg`, at most `food_check
 retract; `delivered` with the result) and `holding` (the engine's belief: food on the fork from the stab to a felt
 bite). These label themselves for a check learned at any pose.
 
+From 0.8.15 a learned check is in the package, **off by default** (`food_check.nn.use: false`). It is a
+MobileNetV3-small that reads the same 160×160 crop resized to 128 px, through `cv2.dnn` (the image's OpenCV, no new
+runtime; `rammp_feeding/models/forkfood.onnx`, 6 MB, 1.5 ms on one x86 core and 0.8 ms on an M-series core; not yet
+timed on a Jetson). It gives `p(food)`: at least
+`food_check.nn.food_min` means food, at most `food_check.nn.empty_max` means empty, otherwise not known. It needs
+neither the meal's reference nor a fixed pose. At food_detect_start with a reference, the mask check above
+cross-checks it: when both are sure and they disagree, the answer is not known; when the net is unsure, the mask's
+verdict stands. With no model or no cv2 the reference's check runs as before. Each call saves the crop
+(`fork_food_<n>_nn.jpg`) and logs `p(food)`. It was trained on Blender renders of the fjork's tines with food,
+composited over real wrist frames (`tools/forkfood/`). Turn it on only once logged crops show real empty and loaded
+forks separated at the delivery look. To retrain: `tools/forkfood/fork_crops_labels.py <meal runs> --out labels.json
+--test-meals N` labels the logged crops from the engine's steps, then `tools/forkfood/train.py ... --crops-labels
+labels.json` and `export_onnx.py`.
+
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
 from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
 checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge

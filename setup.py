@@ -4,8 +4,9 @@ from setuptools import setup
 
 setup(
     name="rammp_feeding",
-    version="0.8.14",
+    version="0.8.15",
     packages=["rammp_feeding"],
+    package_data={"rammp_feeding": ["models/*.onnx"]},   # (food_check.nn's model)
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/rammp_feeding"]),
         ("share/rammp_feeding", ["package.xml"]),
