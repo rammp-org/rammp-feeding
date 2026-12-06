@@ -76,10 +76,9 @@ def perceive(robot, arm, out: Path | None) -> dict:
         raise NoTarget("no food in the bowl (the fake pieces are all taken)", 3)
     p = min(left, key=lambda p: math.hypot(p[0] - ws["bowl_xy"][0], p[1] - ws["bowl_xy"][1]))
     T, _ = arm.tool(q)
-    tip = arm.tip(q)
-    goal = [float(T[0] + p[0] - tip[0]), float(T[1] + p[1] - tip[1]), float(T[2])]
+    tg = scene.target_goal(arm, q, p)
     g = dict(xy=[float(v) for v in p], top_z=_floor_z() + float(cfg.fakes.piece_height_m))
-    tgt = dict(piece=dict(g, fake=True), tool_now=[float(v) for v in T], tool_goal=goal, t=time.time())
+    tgt = dict(piece=dict(g, fake=True), tool_now=[float(v) for v in T], **tg, t=time.time())
     record.save_json(out, "target.json", tgt)
     log.info("  target (fake): the piece at (%.3f, %.3f), its top z %.3f; %d left", *g["xy"], g["top_z"], len(left))
     record.event("perceived", target=tgt, pieces=len(left), fake=True)

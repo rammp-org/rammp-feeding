@@ -168,11 +168,19 @@ def deliver_joints() -> list[float]:
     return q
 
 
-def overlook_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
-    """food_detect_start's tool pose: the captured overlook's orientation, the wrist camera overlook_camera_height_m
-    above the table with the bowl's centre on its optical axis -- the whole bowl in the middle of its image, which a
-    bowl reading a few cm off still leaves in view (the tip over the bowl instead left it at the image's edge).
-    bowl_xy: the bowl's centre there instead of the reading's (rammp_feeding/reach.py: a place the bowl might be)."""
+def tilt_deg() -> float:
+    """workspace.overlook_tilt_deg: food_detect_start's wrist camera axis this far off vertical (0: straight down, the
+    captured overlook's orientation, as before)."""
+    return float(cfg.get("workspace.overlook_tilt_deg", 0.0) or 0.0)
+
+
+def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
+    """The straight-down look's tool pose: the captured overlook's orientation, the wrist camera
+    overlook_camera_height_m above the table with the bowl's centre on its optical axis -- the whole bowl in the middle
+    of its image, which a bowl reading a few cm off still leaves in view (the tip over the bowl instead left it at the
+    image's edge). food_detect_start itself with overlook_tilt_deg 0; with a tilt, the orientation and the height OVER
+    (and the rise and the lift after the stab) keep the utensil at. bowl_xy: the bowl's centre there instead of the
+    reading's (rammp_feeding/reach.py: a place the bowl might be)."""
     from rammp_feeding.arm import MoveError
     _, R = arm.tool(captured("overlook"))
     ws = workspace()
@@ -186,13 +194,70 @@ def overlook_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     return np.array([bx - off[0], by - off[1], ws["table_z"] + h - cam[2]]), R
 
 
+def tilted_goal(arm, bowl_xy, azimuth_deg: float, tilt: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """food_detect_start's tool pose with overlook_tilt_deg: the wrist camera's optical axis `tilt` deg off vertical
+    through the bowl's centre on the table, the camera overlook_camera_height_m from that point along its axis (the
+    straight-down look's range), seen from azimuth_deg (the camera's side of the bowl, deg from the base's +x toward
+    +y). Its orientation: the captured overlook's, turned the least that tilts the camera's axis so (the image's roll
+    as the straight-down look's)."""
+    from rammp_feeding.geometry import rodrigues
+    tilt = tilt_deg() if tilt is None else float(tilt)
+    _, R0 = arm.tool(captured("overlook"))
+    ws = workspace()
+    bx, by = ws["bowl_xy"] if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
+    t, p = math.radians(tilt), math.radians(float(azimuth_deg))
+    a = np.array([-math.sin(t) * math.cos(p), -math.sin(t) * math.sin(p), -math.cos(t)])   # the axis, camera -> bowl
+    a0 = R0 @ cam_rot()[:, 2]
+    w = np.cross(a0, a)
+    ang = math.atan2(float(np.linalg.norm(w)), float(a0 @ a))
+    R = (rodrigues(w / np.linalg.norm(w) * ang) if np.linalg.norm(w) > 1e-12 else np.eye(3)) @ R0
+    cam = np.array([bx, by, ws["table_z"]]) - a * float(cfg.workspace.overlook_camera_height_m)
+    return cam - R @ cam_in_tool(), R
+
+
+def overlook_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
+    """food_detect_start's tool pose: the straight-down look (vertical_goal), or with workspace.overlook_tilt_deg the
+    tilted look the arm-shape search chose for the bowl there (overlook_joints)."""
+    if tilt_deg() <= 0.0:
+        return vertical_goal(arm, bowl_xy)
+    return arm.tool(overlook_joints(arm, bowl_xy))
+
+
+def over_goal(arm, xy, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
+    """OVER a piece at xy: the tool pose with the utensil straight down (the straight-down look's orientation) and its
+    tip over xy, at the straight-down look's height -- from the straight-down look a pure slide, as before."""
+    T, R = vertical_goal(arm, bowl_xy)
+    tip = R @ arm.tip_tool
+    return np.array([float(xy[0]) - tip[0], float(xy[1]) - tip[1], float(T[2])]), R
+
+
+def target_goal(arm, q, xy) -> dict:
+    """perceive's goal for OVER a piece at xy from food_detect_start (joints q): tool_goal, and with
+    overlook_tilt_deg tool_goal_rot (the straight-down orientation OVER turns back to). Straight down: the slide that
+    puts the tip over xy, the orientation and height held, as before."""
+    T, R = arm.tool(q)
+    if tilt_deg() <= 0.0:
+        tip = arm.tip(q)
+        return dict(tool_goal=[float(T[0] + xy[0] - tip[0]), float(T[1] + xy[1] - tip[1]), float(T[2])])
+    Tg, Rg = over_goal(arm, xy)
+    return dict(tool_goal=[float(v) for v in Tg], tool_goal_rot=np.asarray(Rg, float).round(9).tolist())
+
+
+def rise_top(arm) -> float:
+    """The height (tool z) the rise and the lift after the stab go straight up to: the straight-down look's."""
+    return float(vertical_goal(arm)[0][2])
+
+
 _RESOLVED: dict[tuple, list[float]] = {}
 
 
 def overlook_joints(arm, bowl_xy=None) -> list[float]:
-    """food_detect_start's joints: continuous IK from the captured overlook, its orientation held (one seeded IK can
-    land on another arm shape). bowl_xy: over a bowl there instead of the reading's (overlook_goal)."""
+    """food_detect_start's joints. Straight down (overlook_tilt_deg 0): continuous IK from the captured overlook, its
+    orientation held (one seeded IK can land on another arm shape). Tilted: overlook_search's arm shape and azimuth
+    for the bowl there. bowl_xy: over a bowl there instead of the reading's."""
     from rammp_feeding.arm import MoveError
+    if tilt_deg() > 0.0:
+        return overlook_search(arm, bowl_xy)["q"]
     T1, R = overlook_goal(arm, bowl_xy)
     name = "food_detect_start"
     seed = captured("overlook")
@@ -207,6 +272,120 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
                                                                         else bowl_xy), why))
         _RESOLVED[key] = path[-1]
     return list(_RESOLVED[key])
+
+
+_SEARCHED: dict[tuple, dict] = {}
+SEARCH_KEEP = 6                     # the arm shapes that run the whole chain compared (the best of them taken) ...
+SEARCH_MAX = 40                     # ... of at most this many tried, in order of their own joint margin at the look
+
+
+def look_seeds(arm) -> list[list[float]]:
+    """The tilted look's IK seeds: the fork pick's own (fork._seeds: the arm's joints and home's, each with joint 7
+    half round either way, then its fixed spread), and the captured overlook's the same way."""
+    from rammp_feeding import fork
+    q0 = captured("overlook")
+    return [list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)] + fork._seeds(arm)
+
+
+def overlook_search(arm, bowl_xy=None) -> dict:
+    """workspace.overlook_tilt_deg: food_detect_start chosen per bowl position, as the fork pick chooses its way in
+    (fork.insertion: every seed, the shape that keeps the joints furthest from their limits): over the azimuths
+    (workspace.overlook_azimuths_deg, the camera's side of the bowl) and the IK seeds (look_seeds), the shapes that
+    keep every joint planner.joint_limit_margin_rad from its limit with the tines above our tip floor there; of those,
+    in order of how far their joints are from their limits, up to SEARCH_KEEP that pass (of SEARCH_MAX tried) are run on to OVER the bowl's centre (the move with the turn back to
+    straight down, as acquire.over runs it), down to the bowl's floor and through the stab after it (the break, the
+    straight rise, the turn to level and the lift, as acquire plans them: the arm shape the look leaves is the one
+    they run in), at the bowl's centre and then at four pieces by its wall, and the one whose worst joint over all of
+    them stays furthest from its limit wins (the wrist and gripper clear of our boxes -- the fork's stand, the user -- at
+    the look: a shape inside one is not taken). Cached per bowl position and settings. MoveError: none."""
+    from rammp_feeding import acquire as acq
+    from rammp_feeding.arm import MoveError
+    from rammp_feeding.geometry import densify
+    ws = workspace()
+    xy = tuple(ws["bowl_xy"]) if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
+    azs = [float(v) for v in (cfg.get("workspace.overlook_azimuths_deg", None) or range(0, 360, 30))]
+    key = (round(xy[0], 4), round(xy[1], 4), tilt_deg(), round(float(cfg.workspace.overlook_camera_height_m), 4),
+           tuple(np.round(captured("overlook"), 3)), round(ws["table_z"], 4), tuple(azs))
+    if key in _SEARCHED:
+        return dict(_SEARCHED[key])
+    need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0))
+    seeds = look_seeds(arm)
+    found = []
+    for az in azs:
+        T, R = tilted_goal(arm, xy, az)
+        tip = T + R @ arm.tip_tool
+        if tip[2] < tip_floor(tip[0], tip[1]):
+            continue
+        for sd in seeds:
+            q = arm.ik(T, R, sd)
+            if q is None or arm.margin(q) < need:
+                continue
+            q = list(np.asarray(sd) + ((np.asarray(q) - np.asarray(sd) + 180.0) % 360.0 - 180.0))  # (near its seed)
+            if all(max(abs((a - b + 180.0) % 360.0 - 180.0) for a, b in zip(q, f["q"])) > 3.0 for f in found):
+                found.append(dict(q=q, azimuth_deg=az, margin_deg=arm.margin(q)))
+    if not found:
+        raise MoveError("no arm shape looks at the bowl at (%.3f, %.3f) %.0f deg off vertical from any azimuth with "
+                        "its joints %.1f deg from their limits" % (*xy, tilt_deg(), need))
+    found.sort(key=lambda f: -f["margin_deg"])
+    if bool(cfg.get("workspace.overlook_keep_shape", True)):   # the captured overlook's elbow and wrist (the signs of
+        q0 = captured("overlook")                              # joints 4 and 6): the stab, its lift and the swing to the
+        same = [f for f in found if all(np.sign(f["q"][j]) == np.sign(q0[j]) for j in (3, 5))]   # user as before
+        found = same + [f for f in found if f not in same]
+    boxes = arm.world_boxes(("bowl",))
+    best = None
+    floor = ws["table_z"] + float(cfg.bowl.floor_above_table_m) + float(cfg.utensil.punch_floor_margin_m)
+    food = acq.Food(float(cfg.get("fakes.piece_height_m", 0.02) or 0.02), float(cfg.utensil.punch_floor_margin_m))
+
+    def chain(q_look, at) -> float | None:
+        """The worst joint margin from the look over a piece at `at` through OVER, the plunge and the stab (None: it
+        does not run)."""
+        Tc, Rc = over_goal(arm, at, xy)
+        over, _, _ = arm.line(q_look, Tc, Rc)
+        if over is None:
+            return None
+        down = float((Tc + Rc @ arm.tip_tool)[2]) - floor
+        plunge, _ = arm.homotopy(over[-1], lambda s: (Tc - np.array([0.0, 0.0, down * s]), Rc),
+                                 max(2, int(math.ceil(down / 0.006))))
+        if plunge is None:
+            return None
+        try:                                               # (the stab after it, as acquire plans it: the arm shape
+            Tb = Tc - np.array([0.0, 0.0, down])           # the look leaves is the one the turn to level runs in)
+            brk = acq.plan_break(arm, plunge[-1], Tb, Rc, food) if acq.break_on() else None
+            start = brk["end"] if brk is not None else (plunge[-1], Tb, Rc)
+            rest = [q for _, p_ in acq.after_parts(arm, brk, acq.plan_scoop(arm, *start, food)) for q in p_]
+        except MoveError:
+            return None
+        return min(arm.margin(q) for q in densify(over + plunge[1:] + rest, 1.0))
+    q_cap = captured("overlook")
+
+    def keep(f) -> bool:
+        """In the captured overlook's arm family (workspace.overlook_keep_shape): preferred over any margin elsewhere."""
+        return bool(cfg.get("workspace.overlook_keep_shape", True)) and all(
+            np.sign(f["q"][j]) == np.sign(q_cap[j]) for j in (3, 5))
+    r = max(0.0, float(ws["bowl_radius"]) - 0.015)             # (a piece by the wall: the chain's far reaches)
+    pieces = [(xy[0] + dx, xy[1] + dy) for dx, dy in ((r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r))]
+    passed = tried = 0
+    for f in found:
+        if passed >= SEARCH_KEEP or tried >= SEARCH_MAX:
+            break
+        gaps = arm.link_gaps([f["q"]], boxes)
+        if gaps is not None and float(gaps[0].min()) < 0.0:
+            continue
+        tried += 1
+        m = chain(f["q"], xy)
+        if m is None:
+            continue
+        passed += 1
+        for at in pieces:                                  # (only for those that pass at the centre: the wall's pieces)
+            mp = chain(f["q"], at)
+            m = -1.0 if mp is None else min(m, mp)
+        if best is None or (keep(f), m) > (keep(best), best["chain_margin_deg"]):
+            best = dict(f, chain_margin_deg=m)
+    if best is None:
+        raise MoveError("no tilted look at the bowl at (%.3f, %.3f) runs on to OVER its centre and down (%d arm shapes "
+                        "tried)" % (*xy, len(found)))
+    _SEARCHED[key] = best
+    return dict(best)
 
 
 def off_pose(arm, q, goal) -> tuple[float, float]:

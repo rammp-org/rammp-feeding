@@ -124,6 +124,15 @@ workspace:                      # arm base frame, m (where the bowl and the tabl
   table_height_m: null          # SITE: the table's top, z (a tape from the arm's base): the one table every module on this
                                 # robot uses (feeding, drinking); null: each meal's scene camera reading
   overlook_camera_height_m: 0.45   # food_detect_start: the wrist camera this high above the table, over the bowl
+  overlook_tilt_deg: 0.0        # food_detect_start's wrist camera axis this far off vertical, through the bowl's centre,
+                                # the camera overlook_camera_height_m from it along the axis (0: straight down in the
+                                # captured overlook's orientation, as before). >0: the arm shape and the side it looks
+                                # from chosen per bowl position (scene.overlook_search, the fork pick's search); OVER then
+                                # turns the utensil back to straight down at the straight-down look's height
+  overlook_azimuths_deg: null   # the sides a tilted look may look from (deg from the base's +x toward +y); null: every 30
+  overlook_keep_shape: true     # a tilted look in the captured overlook's arm family (joints 4 and 6 the same sign) where
+                                # one runs the chain: the stab's lift and the swing to the user in the shape they always
+                                # had (another family turns the wrist over on the swing); false: the most joint margin
 
 reach:                          # the chair lined up with the bowl (rammp_feeding/reach.py; box opening's line-up): once the
                                 # wrist camera has read the bowl, the engine's chain from there (food_detect_start from

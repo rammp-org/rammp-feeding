@@ -278,9 +278,9 @@ def perceive(robot, arm, out: Path | None) -> dict:
     log_ranked(ranked, ws)
     d, g = ranked[0]["d"], ranked[0]["g"]
     T, _ = arm.tool(q)
-    tip = arm.tip(q)
-    goal = [float(T[0] + g["xy"][0] - tip[0]), float(T[1] + g["xy"][1] - tip[1]), float(T[2])]
-    tgt = dict(piece=dict(g, box=d.box, score=d.score), tool_now=[float(v) for v in T], tool_goal=goal, t=time.time())
+    tg = scene.target_goal(arm, q, g["xy"])
+    goal = tg["tool_goal"]
+    tgt = dict(piece=dict(g, box=d.box, score=d.score), tool_now=[float(v) for v in T], **tg, t=time.time())
     record.save_json(out, "target.json", tgt)
     log.info("  target: the piece at (%.3f, %.3f), its top z %.3f (median %.3f); the tool slides %+.1f, %+.1f mm",
              *g["xy"], g["top_z"], g["height_z"], 1000 * (goal[0] - T[0]), 1000 * (goal[1] - T[1]))

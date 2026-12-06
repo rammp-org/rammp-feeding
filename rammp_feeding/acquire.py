@@ -48,7 +48,7 @@ import numpy as np
 from rammp_feeding import fakes, force, record, scene, sensing
 from rammp_feeding.arm import Arm, MoveError, TorqueGuard
 from rammp_feeding.config import cfg
-from rammp_feeding.geometry import axis, densify, max_step, rot
+from rammp_feeding.geometry import axis, densify, max_step, rot, rot_log
 
 log = logging.getLogger("rammp")
 A = cfg.acquisition
@@ -78,8 +78,10 @@ def over(arm: Arm, target: dict) -> None:
     scene.at_food_detect_start(arm, q)
     T, R = arm.tool(q)
     goal = np.array(target["tool_goal"], float)
-    record.event("over", goal=goal, across_m=math.hypot(*(goal[:2] - T[:2])))
-    arm.straight(goal, R, float(A.over_speed_mps), "OVER", links=links_on())
+    Rg = np.array(target["tool_goal_rot"], float) if target.get("tool_goal_rot") is not None else R
+    turn = {} if Rg is R else {"turn_deg": round(math.degrees(float(np.linalg.norm(rot_log(Rg @ R.T)))), 2)}
+    record.event("over", goal=goal, across_m=math.hypot(*(goal[:2] - T[:2])), **turn)
+    arm.straight(goal, Rg, float(A.over_speed_mps), "OVER", links=links_on())
 
 
 def plunge_depth(u: dict, tip_z: float) -> tuple[float, Food]:
@@ -513,7 +515,6 @@ def plan_break(arm: Arm, q0, T0, R0, food: Food) -> dict:
 
 def turned_deg(R, R0) -> float:
     """R's turn from R0 about the base's x axis (deg, the scoop's sign rule)."""
-    from rammp_feeding.geometry import rot_log
     return math.degrees(float(rot_log(np.asarray(R) @ np.asarray(R0).T)[0]))
 
 
@@ -595,7 +596,7 @@ def lift_path(arm: Arm, q) -> list:
     """The lift as rise(arm, "lift") will run it from joints q: straight up to food_detect_start's height, the utensil's
     orientation held."""
     T, R = arm.tool(q)
-    top = scene.overlook_goal(arm)[0][2]
+    top = scene.rise_top(arm)
     if top - T[2] <= float(cfg.motion.arrived_m):
         return [list(q)]
     path, why, _ = arm.line(q, np.array([T[0], T[1], top]), R)
@@ -731,7 +732,7 @@ def rise(arm: Arm, label: str = "rise") -> None:
     """Straight up to food_detect_start's height, where it is, the utensil's orientation held: vertical after a hover
     or a plunge, level after the scoop."""
     T, R = arm.tool()
-    top = scene.overlook_goal(arm)[0][2]
+    top = scene.rise_top(arm)
     if top - T[2] > float(cfg.motion.arrived_m):
         arm.straight(np.array([T[0], T[1], top]), R, float(A.stepped.rise_mps), label, inside=("bowl",),
                      carrying=label == "lift", links=label == "lift" and links_on())
