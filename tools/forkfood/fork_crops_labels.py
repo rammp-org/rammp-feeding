@@ -28,7 +28,11 @@ true) from the delivery's start until the next stab (acquire) or the next delive
       --truth (the analysis's truth.json: seconds after t_presented, "before" the lips met it, "gone" off the fork)
       exactly; else dropped to t_back_off + 1 s (the food may never have been on), empty after
   truth "no_bite" with a "hand" window   food, the hand's window dropped
+  truth "empty"                           empty from the lift on (an empty stab carried to the face)
+  truth "food_until_s"                    food from the lift to t_start + that, dropped to the back-off, empty after
   neither                                 the whole window dropped
+Where truth says how the delivery started, the stab's last second (acquire) takes that label too, and with the
+swing's first second gets pose "lift": the look of a check right after the pick-up, before the swing.
 Human-labelled crops are "confirmed".
 "split": whole meals go to test or train (--test-meals: the last N meals by time to test), never a meal on both sides.
 """
@@ -43,6 +47,7 @@ BOWL = {"setup", "pick_up_fork", "locate", "detect", "perceive", "over", "delive
 DELIVERY = {"deliver.present", "deliver.look", "deliver.approach", "deliver.bite"}
 TRANSIT = {"deliver.swing", "deliver.retract"}
 EDGE_S, BITE_END_S = 1.0, 1.5
+LIFT_S = 1.0                    # the lift's end: the stab's last second and the swing's first
 
 
 def _lines(p: Path) -> list[dict]:
@@ -151,12 +156,22 @@ def human(run: Path, crops: list[dict], truth: dict) -> int:
             b = after[0]["button"] if after else None
             fork = "food_on" if b == "same" else "fork_empty" if b == "new" else None
         tp = d.get("t_presented")
-        tr = None
-        if tp is not None:                             # (truth.json's keys: t_presented to the millisecond)
-            tr = next((v for k_, v in truth.items() if k_.startswith(run.name + "/") and isinstance(v, dict)
-                       and abs(float(k_.split("/")[1]) - tp) < 0.01), None)
+        tr = None                                      # (truth's keys: <run>/<t_presented or t_start>, to the ms)
+        for k_, v in truth.items():
+            if k_.startswith(run.name + "/") and isinstance(v, dict):
+                tk = float(k_.split("/")[1])
+                if (tp is not None and abs(tk - tp) < 0.01) or abs(tk - t0) < 0.01:
+                    tr = v
 
         def lab(t):
+            if tr and tr.get("empty"):
+                return "empty", "truth: no food from the lift on (an empty stab)"
+            if tr and "food_until_s" in tr:
+                if t < t0 + tr["food_until_s"]:
+                    return "food", "truth: food on from the lift"
+                if t < d.get("t_back_off", t0) + 1.0:
+                    return "drop", "truth: the bite, its moment not read"
+                return "empty", "truth: gone"
             if fork is None:
                 return "drop", "human: not known"
             if tr and tr.get("no_bite"):
@@ -175,11 +190,21 @@ def human(run: Path, crops: list[dict], truth: dict) -> int:
             if t < d.get("t_back_off", t0) + 1.0:          # (it may never have been on: a missed stab, a piece
                 return "drop", "human: when the food left is not known"   # dropped on the way; 194805's 4th)
             return "empty", "human: fork empty"
+        # the lift's end (the stab's last second, before the swing): the state the delivery starts with, where it is
+        # known (truth: empty or food from the lift; food until the lips) -- the after-acquire check's look
+        start = lab(t0)
+        sure = tr is not None and (tr.get("empty") or "food_until_s" in tr or "before" in tr or tr.get("no_bite"))
         for c in crops:
             if t0 <= c["t"] < t_end:
                 c["label"], c["why"] = lab(c["t"])
                 c["human"], c["confirmed"] = True, c["label"] != "drop"
                 n += 1
+            elif sure and t0 - LIFT_S <= c["t"] < t0 and c["step"] == "acquire":
+                c["label"], c["why"] = start[0], start[1] + " (the lift's end)"
+                c["human"], c["confirmed"], c["pose"] = True, start[0] != "drop", "lift"
+                n += 1
+            if t0 <= c["t"] < t0 + LIFT_S and c["step"] == "deliver.swing":
+                c["pose"] = "lift"                      # (the swing's first second: still the lift's look)
     return n
 
 

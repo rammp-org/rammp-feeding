@@ -107,6 +107,36 @@ class Labels(unittest.TestCase):
         self.assertEqual(L[1038.0]["label"], "food")                  # (unlabelled, then "same")
         self.assertEqual(L[1035.5]["label"], "drop")                  # (the stab is never relabelled)
 
+    def test_truth_an_empty_stab_and_the_lift(self):
+        """truth.json keyed by a delivery's t_start: "empty" (an empty stab carried to the face) labels it empty from the
+        lift on, the stab's last second too (pose "lift", as the swing's first second); "food_until_s": food from the
+        lift, the bite dropped, empty after."""
+        root = Path(tempfile.mkdtemp())
+        steps = [("acquire", "x", False, 4), ("deliver.swing", "x", True, 4), ("deliver.present", "x", True, 4),
+                 ("deliver.retract", "x", True, 3), ("delivered", "rc 0", False, 2),
+                 ("acquire", "x", False, 4), ("deliver.swing", "x", True, 4), ("deliver.present", "x", True, 4),
+                 ("deliver.retract", "x", True, 3), ("delivered", "rc 0", False, 2)]
+        # delivery 1: acquire 1000-1003.5, swing 1004; delivery 2: acquire 1017-1020.5, swing 1021
+        ev = [dict(kind="bite_label", t=1016.0, fork="fork_empty", what="real_bite", t_asked=1015.0,
+                   delivery=dict(t_start=1004.0, t_presented=1008.0, t_back_off=1011.5)),
+              dict(kind="bite_label", t=1033.0, fork=None, what="unlabelled", t_asked=1032.0,
+                   delivery=dict(t_start=1021.0, t_presented=1025.0, t_back_off=1028.5))]
+        meal(root / "20261208_130000_meal", steps, events=ev)
+        truth = root / "t.json"
+        truth.write_text(json.dumps({"20261208_130000_meal/1004.000": {"food_until_s": 6.0},
+                                     "20261208_130000_meal/1021.000": {"empty": True}}))
+        out = root / "l.json"
+        fl.main([str(root / "20261208_130000_meal"), "--out", str(out), "--truth", str(truth)])
+        L = {c["t"]: c for c in json.loads(out.read_text())}
+        self.assertEqual((L[1003.5]["label"], L[1003.5]["pose"]), ("food", "lift"))       # (the stab's last second)
+        self.assertEqual(L[1002.5]["label"], "drop")                                       # (the stab before it)
+        self.assertEqual((L[1004.5]["label"], L[1004.5]["pose"]), ("food", "lift"))
+        self.assertEqual(L[1009.5]["label"], "food")
+        self.assertEqual(L[1011.0]["label"], "drop")
+        self.assertEqual(L[1013.0]["label"], "empty")
+        self.assertEqual((L[1020.5]["label"], L[1020.5]["pose"]), ("empty", "lift"))      # (an empty stab)
+        self.assertEqual(L[1026.0]["label"], "empty")
+
 
 if __name__ == "__main__":
     unittest.main()
