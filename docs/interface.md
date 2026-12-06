@@ -193,8 +193,12 @@ verdict stands. With no model or no cv2 the reference's check runs as before. Ea
 with food, composited over real wrist frames and shippable face plates only (the two smoke-test faces; no FFHQ), plus
 the 2026-12-06 meals' logged crops with a seated user, labelled by the person's own answers (`bite_label`,
 `bite_choice`) and when the food left (`tools/forkfood/fork_crops_labels.py --truth`). Held out by meal, it read 13 of
-14 delivery moments right; one small cheese piece at a tine's side read empty. Turn it on only once another held-out
-seated meal shows every delivery moment separated. To retrain: `tools/forkfood/fork_crops_labels.py <meal runs> --out labels.json
+14 delivery moments right; one small cheese piece at a tine's side read empty. From 0.8.24 the weights also have
+the third seated meal (20261206_224934, the look about 50 cm from the face, three empty stabs carried to it). Held out
+by meal (3 folds) at the delivery look: loaded 10 of 12 moments (1 not known, 1 read empty), empty 9 of 9; at the
+lift's end, just after the pick-up: loaded 11 of 12 (1 not known), empty stabs 3 of 4 (1 read food). Not yet used
+right after the pick-up: too few empty stabs (4) to trust it there. Turn it on only once another held-out seated meal
+shows every delivery moment separated. To retrain: `tools/forkfood/fork_crops_labels.py <meal runs> --out labels.json
 --test-meals N` labels the logged crops from the engine's steps, then `tools/forkfood/train.py ... --crops-labels
 labels.json` and `export_onnx.py`.
 
