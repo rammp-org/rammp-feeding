@@ -681,3 +681,9 @@ node:                           # the node's feed action (rammp_feeding/engine.p
                                 # often while idle between bites, well under the orchestrator's 120 s silence timeout
   reply_retry: true             # the action server's goal and result responses sent again until the client's reply
   reply_retry_s: 10.0           # reader is matched, for up to this long (rammp_feeding/reply_retry.py); false: once, as rclpy
+  wrist_view:                   # the wrist camera on the touchscreen while a bite is found and picked up (rammp_feeding/
+    use: true                   # wrist_view.py): the pieces outlined, the chosen one filled, where the tines land ringed,
+                                # a caption; through the UI bridge's engine overlay (RunUI.publish_overlay_image /
+                                # show_overlay), closed before the swing. Its own thread: the bite never waits on it
+    rate_hz: 4.0                # frames sent a second (640 x 400 rgb8: ~3 MB/s on the robot's DDS)
+    over_xy_m: 0.008            # the tines within this of the target (level): "Over the piece"

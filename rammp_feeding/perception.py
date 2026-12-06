@@ -228,7 +228,22 @@ def perceive(robot, arm, out: Path | None) -> dict:
     log.info("  target: the piece at (%.3f, %.3f), its top z %.3f (median %.3f); the tool slides %+.1f, %+.1f mm",
              *g["xy"], g["top_z"], g["height_z"], 1000 * (goal[0] - T[0]), 1000 * (goal[1] - T[1]))
     record.event("perceived", target=tgt, pieces=len(geo))
-    return tgt
+    tgt["_view"] = View(q=[float(v) for v in q], masks=[r["d"].mask for r in ranked], chosen=0)  # (the wrist view's
+    return tgt                                                   # outlines: in memory only, never in target.json)
+
+
+class View:
+    """The pieces as perceive saw them, for the wrist view (rammp_feeding/wrist_view.py): the arm's joints then, the
+    ranked pieces' masks, the chosen one's index. Written as "<wrist view>" wherever the target is logged (record's
+    JSON: str()), never its masks."""
+
+    def __init__(self, q, masks, chosen):
+        self.q, self.masks, self.chosen = q, masks, chosen
+
+    def __str__(self):
+        return "<wrist view>"
+
+    __repr__ = __str__
 
 
 def rim_mask(arm, q, ws: dict, shape: tuple[int, int]) -> np.ndarray:
