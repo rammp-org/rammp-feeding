@@ -1,10 +1,13 @@
 """Food on the fork (rammp_feeding/food_check.py) on Snorlax's real wrist frames, 2026-12-05: crops round the tine tips
-(tests/data/fork_food, tip_px at (70.5, 65) in each) from a meal's food_detect_start (its first bite's frame the
+(tests/data/fork_food, tip_px at (90.5, 70) in each) from a meal's food_detect_start (its first bite's frame the
 empty reference, its third's empty, its second's with the first cube still on the fork) and from the pose after a
 stab (stab4's empty fork the reference; an empty fork with a scrap torn off a tine, two cubes on, a scrap of cheese
 left on). The scores and verdicts at the config's thresholds; then food_on_fork end to end with a stand-in camera and
 arm: True / False / None, None with no reference, the arm off the reference's joints, the camera failing, or the
-switch off. (python3 tests/unit_food_check.py)"""
+switch off. The tines' mask (food_check.mask): found in each reference (four tines), the score on the tines and round
+them separating the same frames further, a fork slid in the fingers still empty, a loose cube behind the tines left
+out where the box's score takes it for food, and the box used when no tines are found.
+(python3 tests/unit_food_check.py)"""
 
 from __future__ import annotations
 
@@ -22,7 +25,7 @@ from rammp_feeding.config import cfg
 from unit_motion import setting
 
 DATA = Path(__file__).resolve().parent / "data" / "fork_food"
-TIP = (70.5, 65.0)
+TIP = (90.5, 70.0)
 
 
 def frame(name: str) -> np.ndarray:
@@ -90,6 +93,59 @@ class Scores(unittest.TestCase):
         self.assertLessEqual(s, float(cfg.food_check.empty_max))
 
 
+def mask_of(ref: str):
+    M = cfg.food_check.mask
+    return fc.tine_mask(frame(ref), TIP, float(M.blackhat), int(M.min_px), int(M.ring_px))
+
+
+def mask_score(name: str, ref: str, img=None) -> float:
+    F = cfg.food_check
+    return fc.changed_in(frame(name) if img is None else img, frame(ref), mask_of(ref)[1], float(F.pixel_delta),
+                         int(F.mask.shift_px))[0]
+
+
+class Mask(unittest.TestCase):
+    def judge(self, s):
+        M = cfg.food_check.mask
+        return fc.judge(s, float(M.food_min), float(M.empty_max))
+
+    def test_the_tines_found_in_each_reference(self):
+        from scipy import ndimage as ndi
+        for ref in ("meal_reference", "stab_reference"):
+            T, R, block = mask_of(ref)
+            self.assertEqual(ndi.label(T)[1], 4, ref)                      # (the fjork's four tines)
+            self.assertTrue(200 < T.sum() < 800 and R.sum() > 4 * T.sum(), (ref, T.sum(), R.sum()))
+            self.assertFalse(R[block:].any())
+
+    def test_same_pose_frames_separate_on_and_round_the_tines(self):
+        """Empty (one after the fork slid a few px in the fingers) at most empty_max, a cube at least food_min, a
+        scrap between."""
+        for name, ref, want in (("meal_empty", "meal_reference", fc.EMPTY), ("meal_food", "meal_reference", fc.FOOD),
+                                ("stab_empty", "stab_reference", fc.EMPTY), ("stab_food_a", "stab_reference", fc.FOOD),
+                                ("stab_food_b", "stab_reference", fc.FOOD), ("stab_scrap", "stab_reference", fc.UNSURE)):
+            s = mask_score(name, ref)
+            self.assertEqual(self.judge(s), want, "%s: %.4f" % (name, s))
+
+    def test_a_loose_cube_behind_the_tines_is_left_out(self):
+        """A cheese cube pasted 20 px past the tips (food moved in the bowl behind the fork): the mask's score stays
+        empty; the box's takes it for food."""
+        T = mask_of("stab_reference")[0]
+        img = frame("stab_empty").copy()
+        y2 = int(np.where(T.any(1))[0].min()) - 20
+        img[y2 - 28:y2, 76:104] = frame("meal_food")[30:58, 112:140]         # (the cube on the meal's fork)
+        self.assertEqual(self.judge(mask_score("stab_empty", "stab_reference", img)), fc.EMPTY)
+        F = cfg.food_check
+        box = fc.changed(img, frame("stab_reference"), TIP, [int(v) for v in F.box_px], float(F.pixel_delta),
+                         int(F.shift_px))[0]
+        self.assertGreaterEqual(box, 0.08)
+
+    def test_no_tines_no_mask(self):
+        """A dark background behind the tines: no mask (the box's score is used)."""
+        M = cfg.food_check.mask
+        dark = np.full_like(frame("meal_reference"), 20)
+        self.assertIsNone(fc.tine_mask(dark, TIP, float(M.blackhat), int(M.min_px), int(M.ring_px)))
+
+
 class FoodOnFork(unittest.TestCase):
     def setUp(self):
         fc.forget()
@@ -100,8 +156,8 @@ class FoodOnFork(unittest.TestCase):
         self.tip.stop()
         fc.forget()
 
-    def answer(self, img, q=Q, use=True, ref="meal_reference", after="no_bite"):
-        with setting({"food_check.use": use}):
+    def answer(self, img, q=Q, use=True, ref="meal_reference", after="no_bite", mask=True):
+        with setting({"food_check.use": use, "food_check.mask.use": mask}):
             if ref:
                 fc.take_reference(Robot(frame(ref)), Arm(Q))
             t = time.time()
@@ -110,9 +166,29 @@ class FoodOnFork(unittest.TestCase):
             return got
 
     def test_true_false_none(self):
-        self.assertIs(self.answer(frame("meal_food")), True)
-        self.assertIs(self.answer(frame("meal_empty")), False)
-        self.assertIsNone(self.answer(frame("stab_scrap"), ref="stab_reference"))
+        for mask in (True, False):                                  # (the tines' mask, and the box without it)
+            self.assertIs(self.answer(frame("meal_food"), mask=mask), True, mask)
+            self.assertIs(self.answer(frame("meal_empty"), mask=mask), False, mask)
+            self.assertIsNone(self.answer(frame("stab_scrap"), ref="stab_reference", mask=mask), mask)
+        self.answer(frame("meal_food"))
+        self.assertIn("region", fc._ref)                            # (the mask taken with the reference)
+
+    def test_the_mask_and_the_masked_crop_saved(self):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        with setting({"food_check.use": True, "food_check.mask.use": True}):
+            fc.take_reference(Robot(frame("meal_reference")), Arm(Q), out=d)
+            r = fc.check(Robot(frame("meal_food")), Arm(Q), out=d, after="no_bite")
+        self.assertEqual(r.verdict, fc.FOOD)
+        self.assertTrue(r.why.endswith("(mask)"))
+        names = {p.name for p in d.iterdir()}
+        self.assertTrue({"fork_food_reference.jpg", "fork_food_mask.png"} <= names, names)
+        self.assertTrue(any(n.startswith("fork_food_") and n.endswith("_frame.jpg") for n in names), names)
+        import re
+        strip = [n for n in names if re.fullmatch(r"fork_food_\d+\.jpg", n)]
+        self.assertEqual(len(strip), 1, names)                     # (reference | now | the masked crop)
+        w, h = Image.open(d / strip[0]).size
+        self.assertGreater(w, 2.5 * h)
 
     def test_not_known_without_its_conditions(self):
         self.assertIsNone(self.answer(frame("meal_food"), ref=None), "no reference this meal")

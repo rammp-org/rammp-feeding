@@ -604,6 +604,20 @@ food_check:                     # "is there food on the fork?" after an approach
   empty_max: 0.012              # at most this: empty; between the two: not known (the panel asks, as before)
   pose_tol_deg: 0.5             # the arm's joints within this of the reference's (food_detect_start repeats to 0.04 deg):
                                 # anywhere else the background differs and the check answers not known
+  mask:                         # the score read only on the tines and within ring_px of them (the tines found in this
+                                # meal's reference: darker than the table beside them, joined to the fingers' block);
+                                # the rest of the box -- the bowl behind, food moving in it -- left out. No tines found:
+                                # the box's score above. Still the same pose only: at the delivery look an empty fork's
+                                # tines change as much as a loaded one's (the light on them)
+    use: true
+    blackhat: 25.0              # a tine pixel: this much darker (8-bit L) than the brightest within 5 px along its row
+    min_px: 120                 # tines' pixels at least this (and two tines at least), else no mask
+    ring_px: 14                 # the region: the tines grown by this each way, above the block
+    shift_px: 3                 # a pixel matches the reference within this each way, per pixel (the fork turns or
+                                # slides a few px in the fingers over a meal's stabs)
+    food_min: 0.30              # the region's changed fraction at least this: food. Snorlax 2026-12-05, same pose:
+    empty_max: 0.04             # empty 0.000-0.021 (one after the fork slid), a cube 0.52-0.64, a scrap 0.18 (not
+                                # known); a loose cube 20-35 px past the tips 0.000-0.021 (the box: 0.025-0.106)
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them

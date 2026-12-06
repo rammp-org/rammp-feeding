@@ -22,6 +22,12 @@ tine tips (utensil.tip_px, food_check.box_px) in a fresh frame to it: the fracti
 than pixel_delta (CIELAB, the box's overall lightness change taken out, the best of small shifts for jitter) is the
 score.
 
+With food_check.mask (on by default) the score is read only on the tines and round them: the tines are found in the
+reference (tine_mask: darker than the table beside them, joined to the fingers' block), grown by ring_px, and a pixel
+there has changed when no reference pixel within shift_px of it matches its colour (changed_in) -- the bowl and the
+food moving in it farther out are left out, and a fork that turned a little in the fingers still matches. No tines
+found: the box, as above. The thresholds are mask.food_min / mask.empty_max then.
+
   score >= food_min    -> food (True)
   score <= empty_max   -> empty (False)
   otherwise, or no reference this meal, the arm more than pose_tol_deg off the reference's joints, the camera not
@@ -31,10 +37,13 @@ Each check logs one line (score, verdict, time), writes the event fork_food and 
 reference's crop | this frame's | the changed pixels in magenta, x3) and the whole frame into the run record
 (fork_food_reference.jpg: the reference's), for tuning from real runs.
 
-Measured on Snorlax's wrist frames, 2026-12-05 (20 mm cheese cubes; the same pose and grip as the reference):
-empty 0.000-0.001, a cube on the tines 0.17-0.21, a torn scrap left on one tine 0.023 (unsure). Against a frame from
-another pose the background alone scores 0.03-0.76: hence the joints check. Food moved about in the bowl behind the
-tines would score too (not seen in the frames so far: the box sees the table in front of the bowl).
+Measured on Snorlax's wrist frames, 2026-12-05 (20 mm cheese cubes; the same pose as the reference), mask / box:
+empty 0.000-0.021 / 0.000-0.001 (0.021: the fork slid in the fingers after two stabs; one shift for all scored it
+0.12), a cube on the tines 0.52-0.64 / 0.17-0.21, a scrap left on a tine 0.18 / 0.023 (not known), a loose cube
+20-35 px past the tips 0.000-0.021 / 0.025-0.106. Still the same pose only: the tines themselves stay as the
+reference's on an empty fork almost anywhere (85-100 % of their pixels, at the delivery look too), but food often
+sits past them without hiding them, and round them the background changes with the pose -- at the delivery look an
+empty fork scored 0.40 and forks with a cube 0.17-0.54.
 """
 
 from __future__ import annotations
@@ -125,6 +134,68 @@ def changed(rgb: np.ndarray, ref: np.ndarray, tip_px, box_px, pixel_delta: float
     return float(best), mask, (x1 + X1, y1 + Y1, x2 + X1, y2 + Y1)
 
 
+def tine_mask(ref: np.ndarray, tip_px, blackhat: float, min_px: int, ring_px: int
+              ) -> tuple[np.ndarray, np.ndarray, int] | None:
+    """The fork's tines in the reference frame (at food_detect_start: the bright table behind them) and the region
+    the score reads: (tines, region, block_row) as full-image masks, or None when the tines are not found (fewer than
+    two, or under min_px pixels: the box's score is used instead). A tine: darker by blackhat (8-bit CIELAB L) than
+    the brightest pixels along its row within 5 px each side, joined to the fingers' block (the first dark rows under
+    the tips), at least 15 px. The region: the tines grown by ring_px each way, above the block -- the tines
+    themselves (food over them hides them) and where food stabbed on them stands; the background farther out is
+    left out (food moving in the bowl behind the fork)."""
+    from scipy import ndimage as ndi
+    H, W = ref.shape[:2]
+    u, v = int(round(tip_px[0])), int(round(tip_px[1]))
+    x1, y1, x2, y2 = max(0, u - 80), max(0, v - 50), min(W, u + 80), min(H, v + 35)
+    L = _lab(ref[y1:y2, x1:x2])[..., 0]
+    dark = np.median(L, 1) < 60.0                             # the block: whole rows dark
+    below = np.where(dark & (np.arange(len(dark)) > v - y1 - 10))[0]
+    block = int(below[0]) if len(below) else L.shape[0]
+    m = (ndi.grey_closing(L, size=(1, 11)) - L) > blackhat
+    m[max(0, block - 1):] = False
+    m = ndi.binary_opening(m, structure=np.ones((3, 1)))
+    lab_, n = ndi.label(m)
+    tines = np.zeros_like(m)
+    count = 0
+    for i in range(1, n + 1):
+        c = lab_ == i
+        if c.sum() >= 15 and np.where(c)[0].max() >= block - 4:
+            tines |= c
+            count += 1
+    if count < 2 or tines.sum() < min_px:
+        return None
+    T = np.zeros((H, W), bool)
+    T[y1:y2, x1:x2] = tines
+    yy, xx = np.mgrid[-ring_px:ring_px + 1, -ring_px:ring_px + 1]
+    R = ndi.binary_dilation(T, structure=xx ** 2 + yy ** 2 <= ring_px ** 2)
+    R[y1 + block:] = False
+    return T, R, y1 + block
+
+
+def changed_in(rgb: np.ndarray, ref: np.ndarray, region: np.ndarray, pixel_delta: float, shift_px: int
+               ) -> tuple[float, np.ndarray, tuple[int, int, int, int]]:
+    """As changed, over the region's pixels only (tine_mask): (score, changed mask of the region's bounding box, the
+    box). A pixel changed: no reference pixel within shift_px of it (each way) within pixel_delta of its colour -- a
+    match per pixel, not one shift for all, so a fork that turned or slid a few px in the fingers over a meal's stabs
+    still matches (one shift for all: 0.12 on such an empty fork; per pixel: 0.02). The region's median lightness
+    change taken out first."""
+    ys, xs = np.where(region)
+    H, W = rgb.shape[:2]
+    x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    m = shift_px + 6
+    X1, Y1, X2, Y2 = max(0, x1 - m), max(0, y1 - m), min(W, x2 + m), min(H, y2 + m)
+    a, b, Rg = _lab(rgb[Y1:Y2, X1:X2]), _lab(ref[Y1:Y2, X1:X2]), region[Y1:Y2, X1:X2]
+    a[..., 0] -= np.median(a[Rg][:, 0] - b[Rg][:, 0])
+    best = np.full(Rg.shape, np.inf, np.float32)
+    for dy in range(-shift_px, shift_px + 1):
+        for dx in range(-shift_px, shift_px + 1):
+            d = a - np.roll(np.roll(b, dy, 0), dx, 1)
+            np.minimum(best, np.sqrt(0.5 * d[..., 0] ** 2 + d[..., 1] ** 2 + d[..., 2] ** 2), out=best)
+    hit = (best > pixel_delta) & Rg
+    bx = (x1 - X1, y1 - Y1, x2 - X1, y2 - Y1)
+    return float(hit[Rg].mean()), hit[bx[1]:bx[3], bx[0]:bx[2]], (x1, y1, x2, y2)
+
+
 def judge(score: float | None, food_min: float | None = None, empty_max: float | None = None) -> str:
     """The verdict for a score (the config's thresholds unless given)."""
     if score is None:
@@ -171,13 +242,34 @@ def take_reference(robot, arm, out: Path | None = None) -> bool:
                  type(e).__name__, e)
         return False
     _ref.update(rgb=np.array(rgb), q=q, t=time.time())
+    tm = None
+    if _mask_on():
+        M = _cfg().mask
+        try:
+            tm = tine_mask(rgb, _tip_px(), float(M.blackhat), int(M.min_px), int(M.ring_px))
+        except Exception as e:  # noqa: BLE001  (no mask: the box's score)
+            log.info("  fork food: the tines' mask failed (%s: %s)", type(e).__name__, e)
+        if tm is not None:
+            _ref.update(tines=tm[0], region=tm[1], block_row=tm[2])
+    d = out if out is not None else record.here()
     try:
-        record.save_image(out if out is not None else record.here(), "fork_food_reference.jpg", rgb)
-        record.event("fork_food_reference", q=q, box=[x1, y1, x2, y2])
+        record.save_image(d, "fork_food_reference.jpg", rgb)
+        if tm is not None:
+            record.save_image(d, "fork_food_mask.png", (tm[0] * 255).astype(np.uint8))
+        record.event("fork_food_reference", q=q, box=[x1, y1, x2, y2],
+                     tine_px=int(tm[0].sum()) if tm is not None else None,
+                     region_px=int(tm[1].sum()) if tm is not None else None)
     except Exception:  # noqa: BLE001          (the record is never in the way)
         pass
-    log.info("  fork food: the empty fork's reference taken (the tine box %d,%d-%d,%d)", x1, y1, x2, y2)
+    log.info("  fork food: the empty fork's reference taken (%s)", "the tines' mask %d px, the region round them %d px"
+             % (tm[0].sum(), tm[1].sum()) if tm is not None else "no tines' mask: the tine box %d,%d-%d,%d"
+             % (x1, y1, x2, y2))
     return True
+
+
+def _mask_on() -> bool:
+    from rammp_feeding.config import cfg
+    return bool(cfg.get("food_check.mask.use", False))
 
 
 def check(robot, arm, out: Path | None = None, after: str | None = None) -> ForkFood:
@@ -199,26 +291,33 @@ def check(robot, arm, out: Path | None = None, after: str | None = None) -> Fork
         rgb = _grab(robot)
     except Exception as e:
         return _done(ForkFood(UNSURE, None, "no frame (%s)" % e), None, None, out, t0, after)
+    ringed = "region" in _ref and _mask_on()
     try:
-        s, mask, box = changed(rgb, _ref["rgb"], _tip_px(), [int(v) for v in F.box_px], float(F.pixel_delta),
-                               int(F.shift_px))
+        if ringed:
+            M = F.mask
+            s, mask, box = changed_in(rgb, _ref["rgb"], _ref["region"], float(F.pixel_delta), int(M.shift_px))
+            v = judge(s, float(M.food_min), float(M.empty_max))
+        else:
+            s, mask, box = changed(rgb, _ref["rgb"], _tip_px(), [int(v) for v in F.box_px], float(F.pixel_delta),
+                                   int(F.shift_px))
+            v = judge(s)
     except Exception as e:  # noqa: BLE001
         return _done(ForkFood(UNSURE, None, "the comparison failed (%s: %s)" % (type(e).__name__, e)), None, None,
                      out, t0, after)
-    v = judge(s)
-    why = {FOOD: "the tines' box changed", EMPTY: "the tines' box as the empty fork's",
-           UNSURE: "between empty_max and food_min"}[v]
-    return _done(ForkFood(v, s, why), rgb, (mask, box), out, t0, after)
+    what = "the tines and round them" if ringed else "the tines' box"
+    why = {FOOD: what + " changed", EMPTY: what + " as the empty fork's", UNSURE: "between empty_max and food_min"}[v]
+    return _done(ForkFood(v, s, why + (" (mask)" if ringed else " (box)")), rgb, (mask, box), out, t0, after)
 
 
 def _done(r: ForkFood, rgb, shown, out: Path | None, t0: float, after: str | None = None) -> ForkFood:
     from rammp_feeding import record
     F = _cfg()
+    T = F.mask if r.why.endswith("(mask)") else F
     log.info("  fork food%s: %s (score %s; food >= %.3f, empty <= %.3f; %s) %.2f s", " after " + after if after else "",
-             r.verdict.upper(), "%.3f" % r.score if r.score is not None else "-", float(F.food_min),
-             float(F.empty_max), r.why, time.time() - t0)
-    record.event("fork_food", after=after, verdict=r.verdict, score=r.score, why=r.why, food_min=float(F.food_min),
-                 empty_max=float(F.empty_max))
+             r.verdict.upper(), "%.3f" % r.score if r.score is not None else "-", float(T.food_min),
+             float(T.empty_max), r.why, time.time() - t0)
+    record.event("fork_food", after=after, verdict=r.verdict, score=r.score, why=r.why, food_min=float(T.food_min),
+                 empty_max=float(T.empty_max), mask=T is not F)
     if rgb is not None and shown is not None:
         _n[0] += 1
         d = out if out is not None else record.here()
@@ -239,6 +338,12 @@ def _save(d: Path | None, name: str, rgb, mask, box) -> None:
     x1, y1, x2, y2 = box
     now = np.array(rgb[y1:y2, x1:x2, :3])
     hit = now.copy()
+    if "region" in _ref and mask.shape == now.shape[:2]:   # (the masked crop: outside the region greyed, tines outlined)
+        from scipy import ndimage as ndi
+        R = _ref["region"][y1:y2, x1:x2]
+        hit[~R] = (0.3 * hit[~R] + 0.7 * 128).astype(np.uint8)
+        T = _ref["tines"][y1:y2, x1:x2]
+        hit[T & ~ndi.binary_erosion(T)] = (47, 98, 232)
     hit[mask] = (0.4 * hit[mask] + 0.6 * np.array([255, 0, 255])).astype(np.uint8)
     ref = np.array(_ref["rgb"][y1:y2, x1:x2, :3])
     strip = np.concatenate([ref, now, hit], 1)
