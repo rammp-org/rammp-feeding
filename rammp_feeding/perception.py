@@ -7,9 +7,9 @@ food (boxes and masks); the bowl the mask round the bowl's centre as rammp detec
 the food filtered (slivers, the utensil's own pixels, outside or too big for the bowl, overlaps); the pieces ranked
 (rank: the one standing highest by the median of its depth, with room from the bowl's wall and the size of one piece;
 perception.rank.use false: the piece nearest the bowl's centre, as before 0.8.20), each logged with its score, and the
-best aimed at the centroid of its points; the tool's goal the level slide that puts the utensil tip right above it. When SAM3 finds no bowl at all, the bowl's rim from this meal's reading is its
-mask; refused when a bowl is seen but none covers that centre (it has moved). Exit 3: the bowl is empty; 5: food is
-left but no piece is pickable.
+best aimed at the centroid of its points; the tool's goal the level slide that puts the utensil tip right above it.
+When SAM3 finds no bowl at all, the bowl's rim from this meal's reading is its mask; refused when a bowl is seen but
+none covers that centre (it has moved). Exit 3: the bowl is empty; 5: food is left but no piece is pickable.
 """
 
 from __future__ import annotations
@@ -147,7 +147,8 @@ def log_ranked(ranked: list[dict], ws: dict, n: int = 8) -> None:
         log.info("    ... and %d more", len(ranked) - n)
     record.event("ranked", rule="nearest" if ranked and ranked[0]["wall_m"] is None else "rank",
                  pieces=[dict(xy=[round(v, 4) for v in r["g"]["xy"]], top_z=round(r["g"]["top_z"], 4),
-                              height_z=round(r["g"].get("height_z", r["g"]["top_z"]), 4), box=[round(float(v), 1) for v in r["d"].box],
+                              height_z=round(r["g"].get("height_z", r["g"]["top_z"]), 4),
+                              box=[round(float(v), 1) for v in r["d"].box],
                               score=round(r["score"], 1), sam3=round(float(r["d"].score), 3),
                               wall_m=None if r["wall_m"] is None else round(r["wall_m"], 4),
                               size_m=None if r["size_m"] is None else round(r["size_m"], 4), why=r["why"])
@@ -228,17 +229,17 @@ def perceive(robot, arm, out: Path | None) -> dict:
     log.info("  target: the piece at (%.3f, %.3f), its top z %.3f (median %.3f); the tool slides %+.1f, %+.1f mm",
              *g["xy"], g["top_z"], g["height_z"], 1000 * (goal[0] - T[0]), 1000 * (goal[1] - T[1]))
     record.event("perceived", target=tgt, pieces=len(geo))
-    tgt["_view"] = View(q=[float(v) for v in q], masks=[r["d"].mask for r in ranked], chosen=0)  # (the wrist view's
+    tgt["_view"] = View([float(v) for v in q], [r["d"].mask for r in ranked], 0, bowl)  # (the wrist view's
     return tgt                                                   # outlines: in memory only, never in target.json)
 
 
 class View:
     """The pieces as perceive saw them, for the wrist view (rammp_feeding/wrist_view.py): the arm's joints then, the
-    ranked pieces' masks, the chosen one's index. Written as "<wrist view>" wherever the target is logged (record's
-    JSON: str()), never its masks."""
+    ranked pieces' masks, the chosen one's index, the bowl's mask. Written as "<wrist view>" wherever the target is
+    logged (record's JSON: str()), never its masks."""
 
-    def __init__(self, q, masks, chosen):
-        self.q, self.masks, self.chosen = q, masks, chosen
+    def __init__(self, q, masks, chosen, bowl=None):
+        self.q, self.masks, self.chosen, self.bowl = q, masks, chosen, bowl
 
     def __str__(self):
         return "<wrist view>"

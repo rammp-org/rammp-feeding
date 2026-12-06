@@ -3,12 +3,13 @@ engine-overlay contract as capability_ui's RunUI exposes it at the Dockerfile's 
 publish_overlay_image(sensor_msgs/Image) -> /engine_overlay/image_raw with the run's token, show_overlay /
 hide_overlay -> SetEngineOverlayVisible (UE OpenCameraFeed / CloseCameraFeed). On a Snorlax 2026-12-06 frame
 (tests/data/rank, RAMMP_TEST_SITE=snorlax):
-  - a frame (rgb8, step = 3 x width, the data that long) is published before the feed is opened, opened once, and
-    sent again at node.wrist_view.rate_hz; closed once after close()
-  - aiming at food_detect_start: the chosen piece filled and outlined, the others outlined, the landing ring at the
-    chosen piece, "Going for this piece"; moved over the piece: "Over the piece"; gone down: "Picking it up", kept
-  - the view never touches the panel (no RunUI send / ask / moving / update_user_panel: the accept/execute race of
-    0.8.18 cannot be reached from here)
+  - a frame (800 x 500 rgb8 as place_container's, step = 3 x width, the data that long) is published before the feed
+    is opened, opened once, and sent again at node.wrist_view.rate_hz; closed once after close()
+  - drawn as place_container's picker: the pieces tinted its green (0.55 image + 0.45 [40, 220, 90]) while the camera
+    is where perceive saw them, its yellow ring ([255, 230, 60], 3 px) round where the fork lands, no words in the
+    picture; framed on the bowl (crop) with the ring inside it, the whole frame with crop false
+  - the panel: "Over the piece", then "Picking it up" (kept as it rises), each once, through RunUI.moving (the step
+    texts' own call), never after close(); never ask / send / update_user_panel
   - the engine's calls (look, aim, close) return at once with a bridge that takes 2 s a frame, and a publish that
     raises is logged once, the feed closed, the caller untouched
   - the engine: look() at "Finding the food", aim() before "Picking up the food", close() before the swing and when
@@ -75,10 +76,13 @@ class FakeRunUI:
         self.calls.append(("hide", time.time()))
         return True
 
-    def _panel(self, *a, **k):
-        raise AssertionError("the wrist view touched the panel")
+    def moving(self, message, pct=None, phase=""):
+        self.calls.append(("moving:" + message, time.time()))
 
-    send = ask = moving = update_user_panel = _panel
+    def _panel(self, *a, **k):
+        raise AssertionError("the wrist view asked on the panel")
+
+    send = ask = update_user_panel = _panel
 
     def kinds(self):
         return [k for k, _ in self.calls]
@@ -105,7 +109,7 @@ def scene_():
     r = U.ranked(arm, W, uv, zc, bowl, dets, ws)
     q = [float(v) for v in arm.robot.q]
     g = r[0]["g"]
-    target = dict(piece=dict(g, box=r[0]["d"].box), _view=perception.View(q, [x["d"].mask for x in r], 0))
+    target = dict(piece=dict(g, box=r[0]["d"].box), _view=perception.View(q, [x["d"].mask for x in r], 0, bowl))
     rgb = np.asarray(Image.open(U.DATA / NAME / "colour.jpg").convert("RGB"))
     return arm, rgb, q, target, r
 
@@ -140,8 +144,8 @@ class Contract(unittest.TestCase):
         self.assertEqual(k[0], "publish")                            # a frame first: the feed has one when it opens
         self.assertEqual(k.count("show"), 1)
         m = ui.images[0]
-        self.assertEqual((m.encoding, m.height, m.width, m.step), ("rgb8", 400, 640, 640 * 3))
-        self.assertEqual(len(m.data), 400 * 640 * 3)
+        self.assertEqual((m.encoding, m.height, m.width, m.step), ("rgb8", 500, 800, 800 * 3))
+        self.assertEqual(len(m.data), 500 * 800 * 3)
         self.assertEqual(v.caption, wrist_view.LOOKING)
         v.close()
         self.assertTrue(wait_for(lambda: "hide" in ui.kinds()))
@@ -151,25 +155,48 @@ class Contract(unittest.TestCase):
         self.assertEqual(ui.kinds().count("publish"), n)             # nothing after the close
         self.assertEqual(ui.kinds()[-1], "hide")
 
-    def test_aiming_draws_the_chosen_piece(self):
+    def _drawn(self, crop):
         v = wrist_view.WristView(FakeRunUI(), Bot(self.rgb, self.q), self.arm, start=False)
-        self.addCleanup(v.close)
+        v.crop = crop
         v.aim(self.target)
         with v._lock:
             s = dict(v._state)
-        out = v.draw(self.rgb, self.q, s)
-        self.assertEqual(v.caption, wrist_view.AIMING)
-        ch = self.ranked[0]["d"].mask
-        inner = ch & ~wrist_view.outlines([ch])
-        self.assertGreater(out[inner][:, 1].mean() - self.rgb[inner][:, 1].mean(), 10)    # filled green
-        others = wrist_view.outlines([x["d"].mask for x in self.ranked[1:]]) & ~ch
-        self.assertTrue((out[others] == wrist_view.PIECE).all(-1).mean() > 0.5)
-        o, Rc = perception.scene.camera_pose(self.arm, self.q)            # the landing ring round the chosen piece
-        u, vv = self.arm.cam.pixel(Rc.T @ (s["target"] - o))
-        cu, cv = np.nonzero(ch)[1].mean(), np.nonzero(ch)[0].mean()
-        self.assertLess(np.hypot(u - cu, vv - cv), 15)
-        self.assertTrue(ch[int(round(vv)), int(round(u))])
-        self.assertTrue((out[:30] == wrist_view.BAR).all(-1).mean() > 0.5)   # the caption's bar
+        o, Rc = perception.scene.camera_pose(self.arm, self.q)
+        box = v._frame_box(self.q, o, Rc, 640, 400, s["target"]) if crop else (0.0, 0.0, 640.0, 400.0)
+        return v, s, v.draw(self.rgb, self.q, s), box, o, Rc
+
+    def to_out(self, box, u, v):
+        x0, y0, x1, y1 = box
+        return (u - x0) * 800 / (x1 - x0), (v - y0) * 500 / (y1 - y0)
+
+    def test_drawn_as_place_containers_picker(self):
+        for crop in (False, True):
+            v, s, out, box, o, Rc = self._drawn(crop)
+            self.assertEqual(out.shape, (500, 800, 3))
+            self.assertEqual(v.caption, wrist_view.AIMING)
+            m = np.zeros((400, 640), bool)                         # the pieces, in the shown picture
+            for r in self.ranked:
+                m |= r["d"].mask
+            shown = np.asarray(Image.fromarray(m).resize((800, 500), Image.NEAREST, box=box))
+            plain = np.asarray(Image.fromarray(self.rgb).resize((800, 500), Image.BILINEAR, box=box)).astype(float)
+            want = 0.55 * plain + 0.45 * wrist_view.GREEN
+            inner = shown & ~np.any(out == wrist_view.RING, -1)
+            self.assertLess(np.abs(out[inner] - want[inner]).mean(), 6.0, crop)
+            self.assertLess(np.abs(out[~shown] - plain[~shown]).mean(), 6.0, crop)   # no words, no bars
+            u, vv = self.arm.cam.pixel(Rc.T @ (s["target"] - o))      # the ring round the landing point
+            cu, cv = self.to_out(box, u, vv)
+            ys, xs = np.nonzero(np.all(out == wrist_view.RING, -1))
+            self.assertGreater(len(xs), 30, crop)
+            d = np.hypot(xs - cu, ys - cv)
+            self.assertLess(d.max() - d.min(), 8 * (1 + crop), crop)  # one circle-ish ring, ~3 px wide
+            self.assertLess(np.hypot(xs.mean() - cu, ys.mean() - cv), 0.2 * d.mean(), crop)
+        x0, y0, x1, y1 = box                                       # framed on the bowl: smaller than the frame,
+        self.assertLess(x1 - x0, 400)                              # its shape the picture's, inside the frame
+        self.assertAlmostEqual((x1 - x0) / (y1 - y0), 1.6, places=3)
+        self.assertTrue(0 <= x0 and 0 <= y0 and x1 <= 640 and y1 <= 400)
+        bowl = U.load(NAME)[4]
+        bv, bu = np.nonzero(bowl)
+        self.assertGreater(((bu >= x0) & (bu <= x1) & (bv >= y0) & (bv <= y1)).mean(), 0.97)
 
     def test_over_then_down(self):
         v = wrist_view.WristView(FakeRunUI(), Bot(self.rgb, self.q), self.arm, start=False)
@@ -187,6 +214,20 @@ class Contract(unittest.TestCase):
                     s = dict(v._state)
                 v.draw(self.rgb, moved, s)
             self.assertEqual(v.caption, want, tip)
+
+    def test_panel_words_once_and_never_after_close(self):
+        ui = FakeRunUI()
+        v = wrist_view.WristView(ui, Bot(self.rgb, self.q), self.arm, start=False)
+        v.aim(self.target)
+        for cap in (wrist_view.AIMING, wrist_view.OVER, wrist_view.OVER, wrist_view.DOWN, wrist_view.DOWN):
+            v.caption = cap
+            v._say()
+        self.assertEqual(ui.kinds(), ["moving:" + wrist_view.OVER, "moving:" + wrist_view.DOWN])
+        v.look()
+        v.caption = wrist_view.OVER
+        v.close()
+        v._say()
+        self.assertEqual(len(ui.kinds()), 2)
 
     def test_the_engine_never_waits(self):
         ui = FakeRunUI(delay=2.0)
@@ -254,7 +295,7 @@ class Engine(unittest.TestCase):
         return order
 
     def test_order(self):
-        self.assertEqual(self.pick_up(), ["Finding the food", "look", "perceive", "aim", "Picking up the food",
+        self.assertEqual(self.pick_up(), ["Looking for the food", "look", "perceive", "aim", "Going for this piece",
                                           "acquire"])
         self.assertEqual(self.pick_up(True)[-2:], ["acquire", "raised"])
 

@@ -718,7 +718,8 @@ class Feeding(CapabilityEngine):
             self._recover(robot, arm)
             back_over(arm)                              # (out of the bowl: straight back across, no planner)
             arm.travel(scene.overlook_joints(arm), "to food_detect_start")
-        step("perceive", 0.1, "Finding the food")
+        from rammp_feeding import wrist_view                     # (with the view: its words, the picture's legend)
+        step("perceive", 0.1, "Finding the food" if view is None else wrist_view.LOOKING)
         if view is not None:
             view.look()
         try:
@@ -732,7 +733,7 @@ class Feeding(CapabilityEngine):
             raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
         if view is not None:
             view.aim(target)
-        step("acquire", 0.25, "Picking up the food")
+        step("acquire", 0.25, "Picking up the food" if view is None else wrist_view.AIMING)
         try:
             acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
                     fingers=self._gripper().position)                # pre-check's arm_links; each its switch)

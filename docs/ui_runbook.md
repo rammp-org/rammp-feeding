@@ -112,21 +112,27 @@ From 0.8.18 the engine also no longer loses its panel when the bridge refuses th
 
 ## What the fork is going for (the wrist view)
 
-From 0.8.21, while a bite is found and picked up ("Finding the food", "Picking up the food") the screen opens the
-wrist camera's view (the bridge's engine overlay feed, as place_container shows its picker). It shows:
-- **Looking for the food**: the live view.
-- **Going for this piece**: every piece SAM3 found outlined in grey. The chosen one is filled and outlined in green,
-  with a green ring and cross where the tines will land, and a line to the tines' tip (yellow circle).
-- **Over the piece**, then **Picking it up**: the ring stays on the landing point as the arm moves.
+From 0.8.21, while a bite is found and picked up, the screen opens the wrist camera's view. It uses the bridge's engine
+overlay feed, the same feed place_container shows its picker on. From 0.8.22 it is drawn the way that picker is drawn:
+- the pieces SAM3 found tinted its green (RGB 40, 220, 90 at 0.45);
+- where the fork goes ringed in its yellow (RGB 255, 230, 60, 3 px);
+- no words in the picture;
+- 800 x 500, framed on the bowl.
 
-The feed closes before the arm swings to the user. Switch it off with `node.wrist_view.use: false`.
+The words are on the panel, as the step text:
+- **Looking for the food**: the live view.
+- **Going for this piece**: the pieces tinted, the yellow ring on the chosen one.
+- **Over the piece**, then **Picking it up**: the ring stays on the landing point as the arm moves, framed round it.
+
+The feed closes before the arm swings to the user. Switches (`node.wrist_view`): `use: false` turns the view off and
+puts back "Finding the food" and "Picking up the food". `crop: false` shows the whole frame.
 
 To check it in one meal:
 - The feeding engine logs `wrist view: shown on the screen` and `set_overlay_visible(True) accepted by
   ui_bridge_node` at each bite's "Finding the food". It logs `wrist view: hidden (N frames sent)` before the swing.
 - The bridge logs `engine overlay show requested by 'feeding' -- calling UE Remote Control function
   'OpenCameraFeed'` and `engine overlay shown by 'feeding'`. Its `camera_stream_node` logs `overlay frame #1:
-  channel=2 stream_id='engine/overlay' ... 640x400 fmt='rgb8'`. It logs `engine overlay hide requested by 'feeding'`
+  channel=2 stream_id='engine/overlay' ... 800x500 fmt='rgb8'`. It logs `engine overlay hide requested by 'feeding'`
   at the swing.
 
 A failed frame is logged once (`wrist view: ... failed`). The view stops and the meal goes on.
