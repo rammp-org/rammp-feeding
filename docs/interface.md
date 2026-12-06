@@ -175,6 +175,11 @@ the reference's joints): as before, the user asked. Each check: one log line wit
 on the tines and within `food_check.mask.ring_px` of them only (`food_check.mask.*`: the tines found in the meal's
 reference, `fork_food_mask.png` in the run record), so food moving in the bowl behind the fork no longer counts; still
 at food_detect_start only.
+From 0.8.14 (`food_check.log_crops`, on) a 160×160 crop round the tine tips is saved about twice a second through
+every meal into the run record (`<meal>/fork_crops/<n>.jpg`, at most `food_check.log_crops_max`), each with a line in
+`fork_crops.jsonl`: its time, the arm's joints, the engine's step (and deliver's sub-step: swing, present, bite,
+retract; `delivered` with the result) and `holding` (the engine's belief: food on the fork from the stab to a felt
+bite). These label themselves for a check learned at any pose.
 
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
 from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is

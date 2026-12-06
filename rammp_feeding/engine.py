@@ -181,6 +181,8 @@ class Feeding(CapabilityEngine):
             ctx.progress(name, pct, message, pausable=False)
             ui.moving(message, pct, name)
             log.info("  [%s] %s", action_id, message)
+            from rammp_feeding import food_check
+            food_check.note_phase(name, message)              # (the tines' crops' lines: food_check.log_crops)
         roles = ("camera", "scene_camera") if action_id == "start_meal" and in_use() else ("camera",)
         robot = arm = None
 
@@ -219,6 +221,8 @@ class Feeding(CapabilityEngine):
             failed(error)
             raise error
         finally:
+            from rammp_feeding import food_check
+            food_check.crops.stop()                           # (the meal's tines' crops end with its action)
             if robot is not None:
                 if getattr(robot, "world_pushed", False):     # the shared planner's own world back, for its other users
                     try:
@@ -456,6 +460,7 @@ class Feeding(CapabilityEngine):
             food_check.take_reference(robot, arm)
         else:
             food_check.forget()
+        food_check.crops.start(robot, arm, lambda: getattr(self, "_holding", None), record.session("meal"))
         return st
 
     def _line_up(self, robot, arm, short, pct: float) -> None:
@@ -487,7 +492,7 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.cli import perceive_target
         from rammp_feeding.config import cfg
         from rammp_feeding.deliver import deliver
-        from rammp_feeding import fork, record, sensing
+        from rammp_feeding import food_check, fork, record, sensing
         N = cfg.node
         found_s = 0.0
         if not self._meal:                                  # the meal's first bite: its bowl found first (never the
@@ -520,10 +525,12 @@ class Feeding(CapabilityEngine):
         rc = deliver(robot, arm, sensing.now().face(arm), stage_dir, info=info,
                      open_timeout_s=max(float(N.open_mouth_timeout_s) - found_s, float(N.open_mouth_min_s)),
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),
-                     step=lambda name: step("deliver", *stages[name]),
+                     step=lambda name: (step("deliver", *stages[name]), food_check.note_phase("deliver." + name,
+                                                                                               stages[name][1])),
                      fingers=self._gripper().position if fork.held_check_on() else None,
                      say=lambda text: step("deliver", 0.9, text))
         after = "early_bite" if rc == 0 and info.get("early_bite") else {4: "no_bite", 8: "presentation_refused"}.get(rc)
+        food_check.note_phase("delivered", "rc %s%s" % (rc, " (%s)" % after if after else ""))   # (the crops' label)
         seen = self._food_on_fork(robot, arm, after) if after else None
         if after == "early_bite" and seen is True:          # (stopped near the mouth, the food still there: not a bite)
             self._holding = True

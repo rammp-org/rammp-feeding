@@ -348,3 +348,109 @@ def _save(d: Path | None, name: str, rgb, mask, box) -> None:
     ref = np.array(_ref["rgb"][y1:y2, x1:x2, :3])
     strip = np.concatenate([ref, now, hit], 1)
     record.save_image(d, name, Image.fromarray(strip).resize((3 * strip.shape[1], 3 * strip.shape[0])))
+
+
+# ---------------------------------------------------------------- the tines' crops through a meal (food_check.log_crops)
+# Real data for a learned check that works at any pose (the delivery look too): a crop round utensil.tip_px saved
+# about twice a second through every meal into the run record (<session>/fork_crops/<n>.jpg) with one line each in
+# fork_crops.jsonl -- the time, the arm's joints (deg), the engine's step and its message, and whether the engine
+# thinks a piece is on the fork (holding: True from the stab, False after a bite felt, None not known) -- so the crops
+# label themselves afterwards: empty from the fork pick to the stab, food from the stab to a felt bite, empty after it,
+# not known round stops. A background thread, one frame it reads off the camera's latest (no waiting on the bus beyond
+# a second), ~2 ms a crop; at most log_crops_max a meal; never in the way of the meal (every error swallowed, the
+# record off: nothing at all).
+import threading                                         # noqa: E402
+
+_phase = {"step": None, "message": None}
+
+
+def note_phase(step: str, message: str | None = None) -> None:
+    """The engine's step now (engine.Feeding's step(), and deliver's sub-steps), for the crops' lines."""
+    _phase.update(step=step, message=message)
+
+
+def _crops_on() -> bool:
+    from rammp_feeding.config import cfg
+    return bool(cfg.get("food_check.log_crops", False))
+
+
+class CropLog:
+    """The meal's crop thread: start(robot, arm, holding, d) once the meal's session exists, stop() at the action's
+    end. holding() -> the engine's belief (True / False / None)."""
+
+    def __init__(self):
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.n = 0
+        self.dir: Path | None = None
+
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, robot, arm, holding, d: Path | None) -> bool:
+        try:
+            return self._start(robot, arm, holding, d)
+        except Exception as e:  # noqa: BLE001          (never in the way of the meal)
+            log.info("  fork food: no tines' crops this meal (%s: %s)", type(e).__name__, e)
+            return False
+
+    def _start(self, robot, arm, holding, d: Path | None) -> bool:
+        self.stop()
+        if d is None or not _crops_on():
+            return False
+        from rammp_feeding.config import cfg
+        try:
+            self.dir = Path(d) / "fork_crops"
+            self.dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return False
+        self.n = len(list(self.dir.glob("*.jpg")))      # (a meal's second start in one session: on from there)
+        hz = max(0.1, float(cfg.get("food_check.log_crops_hz", 2.0)))
+        box = [int(v) for v in cfg.get("food_check.log_crops_box", [80, 110, 80, 50])]
+        cap = int(cfg.get("food_check.log_crops_max", 2400))
+        q = int(cfg.get("food_check.log_crops_quality", 85))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(robot, arm, holding, 1.0 / hz, box, cap, q,
+                                                                _tip_px()), name="fork_crops", daemon=True)
+        self._thread.start()
+        log.info("  fork food: the tines' crops logged at %.1f Hz (at most %d) to %s", hz, cap, self.dir)
+        return True
+
+    def stop(self) -> None:
+        t = self._thread
+        if t is not None:
+            self._stop.set()
+            t.join(timeout=2.0)
+        self._thread = None
+
+    def _run(self, robot, arm, holding, period, box, cap, quality, tip) -> None:
+        import json
+        from PIL import Image
+        last = 0.0
+        while not self._stop.is_set() and self.n < cap:
+            t0 = time.time()
+            try:
+                t, rgb = robot.cameras["camera"].frame(after=last, wait_s=1.0)
+                last = t
+                try:
+                    q = [round(float(v), 3) for v in arm.q()]
+                except Exception:  # noqa: BLE001
+                    q = None
+                x1, y1, x2, y2 = _box(rgb.shape, tip, box)
+                name = "%05d.jpg" % self.n
+                Image.fromarray(np.ascontiguousarray(rgb[y1:y2, x1:x2, :3])).save(self.dir / name, quality=quality)
+                try:
+                    h = holding()
+                except Exception:  # noqa: BLE001
+                    h = None
+                line = dict(file=name, t=round(t, 3), q=q, step=_phase["step"], message=_phase["message"],
+                            holding=h, box=[x1, y1, x2, y2])
+                with open(self.dir.parent / "fork_crops.jsonl", "a") as f:
+                    f.write(json.dumps(line) + "\n")
+                self.n += 1
+            except Exception:  # noqa: BLE001          (a camera gap, a cancel, a full disk: the next tick)
+                pass
+            self._stop.wait(max(0.0, period - (time.time() - t0)))
+
+
+crops = CropLog()
