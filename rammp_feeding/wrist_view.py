@@ -1,4 +1,4 @@
-"""The wrist camera on the touchscreen while a bite is found and picked up (node.wrist_view): what the fork is going for.
+"""The wrist camera on the touchscreen while a bite is found and picked up (node.wrist_view): what the fork goes for.
 
 Through the UI bridge's engine overlay, the path place_container uses on the same stack: frames as sensor_msgs/Image
 (rgb8) published with the run's session token (RunUI.publish_overlay_image -> /engine_overlay/image_raw, forwarded by
@@ -8,17 +8,19 @@ drawing primitives: the outlines and words are drawn into the frame here. Neithe
 RequestUserInput goal (the accept/execute race of 0.8.18's retry), and the orchestrator closes the feed itself when
 the action ends.
 
-What the frame shows:
-  looking   the live wrist view, "Looking for the food"
-  aiming    at food_detect_start (the camera where perceive saw it): every piece outlined, the chosen one filled and
-            ringed, "Going for this piece"
-  any pose  where the tines will land (the target's point, projected from the arm's pose now) ringed, the tines' tip
-            (utensil.tip_px) marked, a line between them; over the piece: "Over the piece", then going down:
-            "Picking it up"
-The engine only sets the state (WristView.look / aim / hide: no ROS call, no wait, nothing that can raise). One daemon
-thread does the rest at node.wrist_view.rate_hz: the newest colour frame (never waited for), the arm's joints, the
-drawing, the publish, the show and hide calls (the library's, fire and forget). Any failure there is logged once and
-the view stops; the meal goes on."""
+Drawn as place_container's picker draws on the same screen (capabilities/place_container/table_view.py, the only
+engine that burns graphics into an overlay frame): no words in the picture -- they go on the panel, as its own do --
+the pieces SAM3 found tinted its green (RGB 40, 220, 90 at 0.45 over the image: "where it can go"), and where the
+fork will go ringed in its yellow (RGB 255, 230, 60, 3 px: "where it will go"), a circle on the piece's top in the
+world, projected, as its container outline is; 800 x 500 rgb8, framed on the bowl (node.wrist_view.crop) as its picker
+is framed on the table. The panel says what is happening:
+  Looking for the food    the live view (the bite's step text)
+  Going for this piece    the pieces tinted while the camera is where perceive saw them, the ring on the chosen one
+  Over the piece          the tines within over_xy_m of the target, level (the ring re-projected from the arm's pose)
+  Picking it up           then gone down to its top (kept as it rises)
+The first two are the engine's own step texts; the last two are sent from this view's thread with RunUI.moving (the
+step texts' own call), never after close().
+"""
 
 from __future__ import annotations
 
@@ -27,35 +29,26 @@ import threading
 import time
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 from rammp_feeding import scene
 from rammp_feeding.config import cfg
 
 log = logging.getLogger("rammp")
 
-PIECE = (148, 163, 184)       # the other pieces' outlines
-CHOSEN = (34, 197, 94)        # the chosen piece, the landing ring
-TIP = (250, 204, 21)          # the tines' tip
-BAR = (17, 24, 39)
+GREEN = np.array([40.0, 220.0, 90.0])   # place_container table_view.GREEN, blended 0.55 image + 0.45 colour
+RING = (255, 230, 60)                     # place_container table_view.RING, its with_ring width 3
+RING_W = 3
+SIZE = (800, 500)                         # place_container table_view.fuse's size (w, h)
+# [joints, (centre px, half width px)]: the bowl framed at food_detect_start, from perceive's own bowl mask (kept for
+# the next bite's first look: food_detect_start is the same pose each bite)
+_STILL: list = []
 
 LOOKING, AIMING, OVER, DOWN = "Looking for the food", "Going for this piece", "Over the piece", "Picking it up"
 
 
 def on() -> bool:
     return bool(cfg.get("node.wrist_view.use", True))
-
-
-def _font(px: int):
-    for name in ("DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
-        try:
-            return ImageFont.truetype(name, px)
-        except OSError:
-            pass
-    try:
-        return ImageFont.load_default(size=px)
-    except TypeError:                                    # (Pillow < 10.1)
-        return ImageFont.load_default()
 
 
 def image_msg(rgb: np.ndarray):
@@ -66,24 +59,23 @@ def image_msg(rgb: np.ndarray):
                     data=np.ascontiguousarray(rgb, np.uint8).tobytes())
 
 
-def outlines(masks: list[np.ndarray]) -> np.ndarray:
-    """Each mask's edge pixels (2 px wide), as one bool image."""
-    out = None
-    for m in masks:
-        e = m & ~(np.roll(m, 1, 0) & np.roll(m, -1, 0) & np.roll(m, 1, 1) & np.roll(m, -1, 1))
-        e |= np.roll(e, 1, 0) | np.roll(e, 1, 1)
-        out = e if out is None else out | e
-    return out
-
-
 class WristView:
     def __init__(self, ui, robot, arm, rate_hz: float | None = None, start: bool = True):
         V = cfg.get("node.wrist_view", {}) or {}
         self.ui, self.robot, self.arm = ui, robot, arm
         self.period = 1.0 / max(0.2, float(rate_hz if rate_hz is not None else V.get("rate_hz", 4.0)))
         self.over_m = float(V.get("over_xy_m", 0.008))
+        self.crop = bool(V.get("crop", True))
+        self.margin = float(V.get("crop_margin", 0.35))
+        self.ring_m = float(V.get("ring_radius_m", 0.012))
+        try:
+            self.rim_m = float(scene.workspace()["bowl_radius"])
+        except Exception:  # noqa: BLE001  (no bowl read yet: the profile's)
+            self.rim_m = float(cfg.get("bowl.rim_radius_m", 0.05) or 0.05)
+        self._said = None                                      # (the last caption put on the panel from here)
+        self._panel = threading.Lock()                         # (close() waits for a panel text in flight)
         self._lock = threading.Lock()
-        self._state = dict(shown=False, caption=LOOKING, target=None, q0=None, pieces=None, chosen=None, down=False)
+        self._state = dict(caption=LOOKING, target=None, q0=None, pieces=None, down=False)
         self._want_shown, self._is_shown = False, False
         self._quit = threading.Event()
         self._wake = threading.Event()
@@ -98,7 +90,8 @@ class WristView:
     def look(self) -> None:
         """Finding the food: the live view, shown."""
         with self._lock:
-            self._state.update(caption=LOOKING, target=None, pieces=None, chosen=None, q0=None, down=False)
+            self._state.update(caption=LOOKING, target=None, pieces=None, q0=None, down=False)
+            self._said = LOOKING
             self._want_shown = True
         self._wake.set()
 
@@ -111,12 +104,15 @@ class WristView:
             g = target["piece"]
             pt = np.array([g["xy"][0], g["xy"][1], g.get("height_z", g["top_z"])], float)
             masks = list(getattr(v, "masks", None) or [])
-            ch = getattr(v, "chosen", None)
-            others = outlines([m for i, m in enumerate(masks) if i != ch]) if masks else None
-            chosen = masks[ch] if masks and ch is not None else None
+            pieces = np.logical_or.reduce(masks) if masks else None
+            bowl = getattr(v, "bowl", None)
+            if bowl is not None and bowl.any() and getattr(v, "q", None) is not None:
+                vv, uu = np.nonzero(bowl)                      # (the camera at food_detect_start: the same each bite)
+                c, half = np.array([uu.mean(), vv.mean()]), max(np.ptp(uu), np.ptp(vv)) / 2 * (1 + self.margin)
+                _STILL[:] = [list(v.q), (c, half)]
             with self._lock:
-                self._state.update(caption=AIMING, target=pt, q0=getattr(v, "q", None), pieces=others, chosen=chosen,
-                                   chosen_edge=outlines([chosen]) if chosen is not None else None, down=False)
+                self._state.update(caption=AIMING, target=pt, q0=getattr(v, "q", None), pieces=pieces, down=False)
+                self._said = AIMING
                 self._want_shown = True
         except Exception as e:  # noqa: BLE001  (a view that cannot be drawn: never the meal's problem)
             self._fail("aim", e)
@@ -129,14 +125,16 @@ class WristView:
         self._wake.set()
 
     def close(self) -> None:
+        """Before the swing: hidden, and no panel text from here after this returns (the delivery's own follow)."""
+        with self._panel:
+            self._quit.set()
         self.hide()
-        self._quit.set()
-        self._wake.set()
 
     # ---- the thread
     def _fail(self, what: str, e: Exception) -> None:
         if not self._failed:
-            log.warning("  wrist view: %s failed (%s: %s) -- the view stops, the meal goes on", what, type(e).__name__, e)
+            log.warning("  wrist view: %s failed (%s: %s) -- the view stops, the meal goes on", what,
+                        type(e).__name__, e)
         self._failed = True
 
     def _run(self) -> None:
@@ -147,6 +145,7 @@ class WristView:
             try:
                 if want:
                     rgb = self._frame()
+                    self._say()
                     if rgb is not None and self.ui.publish_overlay_image(image_msg(rgb)):
                         self.frames += 1
                         if not self._is_shown:                  # (a frame first: the feed has one when it opens)
@@ -170,6 +169,18 @@ class WristView:
             self._wake.wait(max(0.0, self.period - (time.time() - t0)))
             self._wake.clear()
 
+    def _say(self) -> None:
+        """Over the piece / Picking it up on the panel, as the step texts are put there (RunUI.moving), once each."""
+        cap = self.caption
+        if cap not in (OVER, DOWN) or cap == self._said:
+            return
+        with self._panel:
+            if self._quit.is_set():
+                return
+            self._said = cap
+            self.ui.moving(cap, 0.25, "acquire")
+        log.info("  wrist view: %s", cap)
+
     def _frame(self) -> np.ndarray | None:
         cam = self.robot.cameras["camera"]
         c = getattr(cam, "colour", None)
@@ -186,20 +197,19 @@ class WristView:
         return self.draw(rgb, q, s)
 
     def draw(self, rgb: np.ndarray, q, s: dict) -> np.ndarray:
+        """The frame as the screen gets it (SIZE): the pieces tinted while the camera is where perceive saw them, the
+        ring where the fork goes, framed on the bowl; self.caption what the panel should say."""
         im = np.array(rgb, np.uint8, copy=True)
         H, W = im.shape[:2]
         caption = s["caption"]
         tgt = s["target"]
+        o, Rc = scene.camera_pose(self.arm, q)
         if tgt is not None:
             still = s["q0"] is not None and np.max(np.abs(np.subtract(q, s["q0"]))) < 0.5
-            if still:                                          # the camera where perceive saw the pieces
-                for m, col in ((s.get("pieces"), PIECE), (s.get("chosen_edge"), CHOSEN)):
-                    if m is not None and m.shape == im.shape[:2]:
-                        im[m] = col
-                ch = s.get("chosen")
-                if ch is not None and ch.shape == im.shape[:2]:
-                    im[ch] = (0.65 * im[ch] + 0.35 * np.array(CHOSEN)).astype(np.uint8)
-            else:
+            m = s.get("pieces")
+            if still and m is not None and m.shape == im.shape[:2]:  # (the camera where perceive saw the pieces)
+                im[m] = (0.55 * im[m] + 0.45 * GREEN).astype(np.uint8)
+            if not still:
                 tip = self.arm.tip(q)
                 near = np.hypot(*(tip[:2] - tgt[:2])) < self.over_m
                 if near and tip[2] < tgt[2] + 0.015:
@@ -208,21 +218,45 @@ class WristView:
                         self._state["down"] = True
                 caption = DOWN if s["down"] else OVER if near else AIMING
         self.caption = caption
-        pil = Image.fromarray(im)
-        dr = ImageDraw.Draw(pil)
-        tu, tv = (float(v) for v in cfg.utensil.tip_px)
-        if tgt is not None:
-            o, Rc = scene.camera_pose(self.arm, q)
-            p = Rc.T @ (tgt - o)
-            if p[2] > 0.02:
-                u, v = (float(x) for x in self.arm.cam.pixel(p))
-                r = max(8.0, 0.012 * float(self.arm.cam.colour.fx) / float(p[2]))   # a 12 mm ring at the piece
-                dr.line([(tu, tv), (u, v)], fill=CHOSEN, width=2)
-                dr.ellipse([u - r, v - r, u + r, v + r], outline=CHOSEN, width=4)
-                dr.line([(u - r - 6, v), (u + r + 6, v)], fill=CHOSEN, width=2)
-                dr.line([(u, v - r - 6), (u, v + r + 6)], fill=CHOSEN, width=2)
-        dr.ellipse([tu - 6, tv - 6, tu + 6, tv + 6], outline=TIP, width=3)
-        bar = max(30, H // 10)
-        dr.rectangle([0, 0, W, bar], fill=BAR)
-        dr.text((12, bar // 2), caption, fill=(255, 255, 255), font=_font(int(bar * 0.6)), anchor="lm")
-        return np.asarray(pil)
+        box = self._frame_box(q, o, Rc, W, H, tgt) if self.crop else (0.0, 0.0, float(W), float(H))
+        x0, y0, x1, y1 = box
+        out = Image.fromarray(im).resize(SIZE, Image.BILINEAR, box=box)
+        if tgt is not None:                                    # the ring: a circle on the piece's top, projected
+            a = np.linspace(0.0, 2 * np.pi, 72)
+            P = np.stack([tgt[0] + self.ring_m * np.cos(a), tgt[1] + self.ring_m * np.sin(a), np.full_like(a, tgt[2])])
+            pc = Rc.T @ (P - o[:, None])
+            if (pc[2] > 0.02).all():
+                u, v = self.arm.cam.pixel(pc)
+                sx, sy = SIZE[0] / (x1 - x0), SIZE[1] / (y1 - y0)
+                pts = [(float((uu - x0) * sx), float((vv - y0) * sy)) for uu, vv in zip(u, v)]
+                ImageDraw.Draw(out).line(pts, fill=RING, width=RING_W, joint="curve")
+        return np.asarray(out)
+
+    def _frame_box(self, q, o, Rc, W, H, tgt) -> tuple[float, float, float, float]:
+        """The part of the frame shown (SIZE's shape, inside the frame), place_container's picker framed on its table:
+        at food_detect_start the bowl as perceive's SAM3 mask had it (this bite's or the last), grown by crop_margin;
+        moved off it, a circle of the bowl's rim radius (grown the same) round where the fork goes, projected from the
+        pose now (the meal's reading of the bowl's place is too rough to frame on: 1-4 cm on 2026-12-06); else, and
+        where that would fill the frame anyway, the whole frame."""
+        full = (0.0, 0.0, float(W), float(H))
+        ar = SIZE[0] / SIZE[1]
+        if _STILL and np.max(np.abs(np.subtract(q, _STILL[0]))) < 0.5:
+            (cx, cy), half = _STILL[1]
+            bw, bh = 2 * half, 2 * half
+        elif tgt is not None:
+            a = np.linspace(0.0, 2 * np.pi, 36, endpoint=False)
+            R = self.rim_m * (1.0 + self.margin)
+            P = np.stack([tgt[0] + R * np.cos(a), tgt[1] + R * np.sin(a), np.full_like(a, tgt[2])])
+            pc = Rc.T @ (P - o[:, None])
+            if not (pc[2] > 0.02).all():
+                return full
+            u, v = self.arm.cam.pixel(pc)
+            cx, cy, bw, bh = float(u.mean()), float(v.mean()), float(np.ptp(u)), float(np.ptp(v))
+        else:
+            return full
+        bw, bh = max(bw, bh * ar), max(bh, bw / ar)
+        if bw >= W or bh >= H:
+            return full
+        cx = min(max(float(cx), bw / 2), W - bw / 2)
+        cy = min(max(float(cy), bh / 2), H - bh / 2)
+        return (cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2)
