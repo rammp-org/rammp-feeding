@@ -18,6 +18,11 @@ retract, "delivered" with deliver's result "rc N (after)") and holding (the engi
 those deliveries end rc 4 or with the user's answer, so they are not confirmed). Use confirmed food for training if in
 doubt. "face": in a delivery where the engine saw a face (approach_goal or open_wait events), True; a delivery
 without, False; outside deliveries, null. "pose": bowl (at or round food_detect_start), delivery (present, approach, bite), transit (swing, retract).
+Human labels (0.8.16+, delivery.label.use: data meals): events.jsonl's bite_label events are a person's answer after
+each delivery (what: real_bite / false_bite / took_it / touched_not_taken / nothing_touched / did_not_bite / bit_missed
+/ touched / got_it / unlabelled; fork: food_on / fork_empty / unlabelled, with t_asked). Where one exists it should
+win over the step guesses above for that delivery: fork food_on -> food, fork_empty -> empty for the delivery's
+retract crops and the bowl crops up to the next step change, and confirmed true (not yet read here).
 "split": whole meals go to test or train (--test-meals: the last N meals by time to test), never a meal on both sides.
 """
 from __future__ import annotations

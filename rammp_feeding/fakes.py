@@ -134,8 +134,14 @@ class Face:
 
 def bite(robot, arm, timeout_s: float, settle_s: float | None = None) -> int:
     """As deliver.bite: felt fakes.bite_after_s after it starts waiting (4 past timeout_s)."""
+    from rammp_feeding.deliver import pressed
     wait = float(cfg.fakes.bite_after_s)
-    time.sleep(min(wait, timeout_s))
+    t_end = time.time() + min(wait, timeout_s)
+    while time.time() < t_end:                      # (a press at the mouth ends it, as deliver.bite)
+        said = pressed(arm)
+        if said is not None:
+            return said
+        time.sleep(0.02)
     if wait > timeout_s:
         log.info("    no bite in %.0f s (fake)", timeout_s)
         return 4

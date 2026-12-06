@@ -308,56 +308,222 @@ class MealLoop(unittest.TestCase):
         return got, asked, progress, sleep
 
     def test_bites_until_done_eating(self):
-        got, asked, progress, _ = self.run_loop(["feed", "feed", "finish"], [{"bite_taken": True}] * 2)
+        got, asked, progress, _ = self.run_loop(["feed", "new", "finish"], [{"bite_taken": True}] * 2)
         self.assertEqual(got, {"bites": 2})
         self.assertEqual(len(asked), 3)
         self.assertEqual(len(progress), 3)                              # (a heartbeat before every question)
 
     def test_the_bowl_empty_ends_the_meal(self):
-        got, _, _, _ = self.run_loop(["feed", "feed"], [{"bite_taken": True}, {"bite_taken": False,
+        got, _, _, _ = self.run_loop(["feed", "new"], [{"bite_taken": True}, {"bite_taken": False,
                                                                                "bowl_empty": True}])
         self.assertEqual(got, {"bites": 1, "bowl_empty": True})
 
     def test_a_missed_bite_is_said_and_the_meal_goes_on(self):
         got, asked, _, _ = self.run_loop(
-            ["feed", "feed", "feed", "finish"],
+            ["feed", "same", "same", "finish"],
             [_Error("no_bite", "no bite was felt; the food is still on the fork"), {"bite_taken": False,
              "declined": True, "food_on_fork": True}, {"bite_taken": True}])
         self.assertEqual(got, {"bites": 1})
         self.assertTrue(asked[1].startswith("No bite was felt."), asked[1])
         self.assertIn("No open mouth", asked[2])
-        self.assertTrue(asked[3].startswith("Ready for the next bite?"), asked[3])
+        self.assertTrue(asked[3].startswith("Bite taken."), asked[3])
 
-    def test_after_a_refused_presentation_three_choices_and_new_bite_acquires(self):
-        """presentation_refused: what is on the fork is not known (_holding None). The question has Try again, New
-        bite and Done eating; New bite sets the fork empty (the next _feed acquires), Try again sets it held (presents
-        it as it is)."""
+    def choose(self, rc, tap, early=False, seen=None):
+        """The real bite loop (_feed_loop) and the real end of a delivery (_after_delivery, the food check answering
+        seen): the meal's first Feed a bite ends rc, then `tap` on the question after it. (the buttons and default
+        offered, the fork's state the next _feed starts from, the bite_choice events)."""
+        from rammp_feeding import food_check, record as rec
+        from unit_motion import setting
         e = engine.Feeding.__new__(engine.Feeding)
-        e._holding = True
-        buttons, holding = [], []
-        taps = ["feed", "new", "feed", "again", "finish"]
+        e._holding = False
+        offered, starts, events = [], [], []
+        taps = ["feed", tap, "finish"]
 
         def feed(robot, arm, step):
-            holding.append(e._holding)
-            if len(holding) in (1, 3):
-                e._holding = None
-                raise _Error("presentation_refused", "the arm could not present the food at the mouth")
+            starts.append(e._holding)
+            if len(starts) == 1:
+                e._holding = True                               # (a piece picked up)
+                return e._after_delivery(None, None, rc, {"early_bite": early})
             e._holding = False
-            return {"bite_taken": True}
+            return e._after_delivery(None, None, 0, {})
 
-        def ask(message, b, timeout_s):
-            buttons.append([x["button_id"] for x in b])
+        def ask(message, buttons, timeout_s):
+            offered.append(([b["button_id"] for b in buttons], [b["button_id"] for b in buttons if b.get("default")],
+                            message))
             return taps.pop(0)
         ui = types.SimpleNamespace(ask=ask, connected=True)
         ctx = types.SimpleNamespace(checkpoint=lambda: None, progress=lambda *a, **k: None)
-        with mock.patch.object(engine.Feeding, "_feed", side_effect=feed):
-            got = e._feed_loop(None, None, ctx, lambda *a: None, ui)
-        self.assertEqual(got, {"bites": 2})
-        self.assertEqual(buttons[0], ["feed", "finish"])
-        self.assertEqual(buttons[1], ["again", "new", "finish"])
-        self.assertEqual(buttons[3], ["again", "new", "finish"])
-        self.assertEqual(holding[1], False)                              # New bite: a new piece picked up
-        self.assertEqual(holding[3], True)                               # Try again: the fork as it is
+        real = rec.event
+        with setting({"food_check.use": seen is not None}), \
+                mock.patch.object(food_check, "food_on_fork", lambda robot, arm, after: seen), \
+                mock.patch.object(food_check, "note_phase", lambda *a, **k: None), \
+                mock.patch.object(engine.Feeding, "_feed", side_effect=feed), \
+                mock.patch.object(rec, "event", lambda name, *a, **k: (events.append((name, k)), real(name, *a, **k))):
+            try:
+                e._feed_loop(None, None, ctx, lambda *a: None, ui)
+            except _Error as err:
+                self.fail("the loop ended on %s" % err.error_code)
+        return offered, starts, [k for n, k in events if n == "bite_choice"]
+
+    def test_every_choice_from_every_belief(self):
+        """Between bites always New bite, Same bite again, Done eating (the meal's first question: Feed a bite, Done
+        eating); the engine's belief picks the sentence and the default only. New bite: the next _feed picks a piece
+        (holding False); Same bite again: brings the fork as it is (holding True). Every press recorded with the
+        belief."""
+        beliefs = {                                       # (rc, early, food check) -> the default after it
+            "bite felt": ((0, False, None), "new", "Bite taken."),
+            "early bite": ((0, True, None), "new", "Bite taken."),
+            "early, food seen": ((0, True, True), "same", "The arm stopped near your mouth."),
+            "no bite": ((4, False, None), "same", "No bite was felt."),
+            "no bite, food seen": ((4, False, True), "same", "No bite was felt. The food looks"),
+            "no bite, fork empty": ((4, False, False), "new", "Bite taken."),
+            "not now": ((5, False, None), "same", "OK, not now."),
+            "declined": ((7, False, None), "same", "No open mouth"),
+            "refused": ((8, False, None), "same", "The arm couldn't bring"),
+            "refused, fork empty": ((8, False, False), "new", "The arm couldn't bring"),
+        }
+        for name, ((rc, early, seen), default, says) in beliefs.items():
+            for tap, holding in (("new", False), ("same", True)):
+                offered, starts, presses = self.choose(rc, tap, early, seen)
+                self.assertEqual(offered[0][:2], (["feed", "finish"], ["feed"]), name)
+                self.assertEqual(offered[1][:2], (["new", "same", "finish"], [default]), name)
+                self.assertTrue(offered[1][2].startswith(says), (name, offered[1][2]))
+                self.assertEqual(starts[1], holding, (name, tap))
+                self.assertEqual(offered[2][0], ["new", "same", "finish"], name)
+                self.assertEqual([p["button"] for p in presses], ["feed", tap, "finish"], name)
+                self.assertEqual(presses[1]["default"], default, name)
+            offered, starts, presses = self.choose(rc, "finish", early, seen)
+            self.assertEqual(len(starts), 1, name)                 # (Done eating: no more bites)
+            self.assertEqual(presses[-1]["button"], "finish", name)
+
+    def test_the_panel_at_the_mouth(self):
+        """While the bite is waited for: Got it and Not now beside Stop (the Stop watcher quieted, the events polled
+        here); Got it ends the wait as a bite (0), Not now as 5 (back with the food: not_now, Same bite again the
+        default); no press: the felt bite as before; Stop cancels."""
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import deliver as dv, scene
+        from rammp_feeding.arm import Arm
+        sent, quiet = [], []
+        for press, want in (("got", 0), ("not_now", 5)):
+            events = [None, {"type": "button", "button_id": "feed"}, {"type": "button", "button_id": press}]
+            ui = types.SimpleNamespace(quiet=lambda: quiet.append(1), send=lambda m, b: sent.append((m, b)))
+            ctx = types.SimpleNamespace(cancelled=lambda: False, poll_ui_event=lambda: events.pop(0) if events else None)
+            arm = Arm(FakeRobot(Scene(), scene.captured("deliver")))
+            arm.bite_press = engine._BitePress(ui, ctx, {"ended": "waiting_for_bite"})
+            got = dv.bite(arm.robot, arm, 5.0)
+            self.assertEqual(got, want)
+            self.assertEqual([b["button_id"] for b in sent[-1][1]], ["got", "not_now", "stop"])
+        self.assertTrue(quiet)
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._holding = True
+        self.assertEqual(e._after_delivery(None, None, 5, {}), {"bite_taken": False, "not_now": True,
+                                                                "food_on_fork": True})
+        self.assertEqual((e._holding, e._belief["ended"]), (True, "not_now"))
+        stop = types.SimpleNamespace(cancelled=lambda: False,
+                                     poll_ui_event=lambda: {"type": "button", "button_id": "stop"})
+        stopped = []
+        ui = types.SimpleNamespace(quiet=lambda: None, send=lambda m, b: None, _stop=lambda: stopped.append(1))
+        p = engine._BitePress(ui, stop, {})
+        with self.assertRaises(engine.Cancelled):
+            p()
+        self.assertEqual(stopped, [1])
+
+    def label_meal(self, deliveries, taps, label=True):
+        """A meal in the labelling mode through the real loop: each Feed's delivery ends as `deliveries` says ((rc,
+        early, food check, Got it pressed)), `taps` answer every panel in turn (None: the panel timed out). (the
+        panels asked [(text, button ids)], the bite_label events)."""
+        from rammp_feeding import food_check, record as rec
+        from unit_motion import setting
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._holding = False
+        asked, events, ends = [], [], list(deliveries)
+        taps = list(taps)
+
+        def feed(robot, arm, step):
+            rc, early, seen, got = ends.pop(0)
+            e._holding = True
+            e._press = types.SimpleNamespace(pressed="got" if got else None)
+            return e._after_delivery(None, None, rc, {"early_bite": early})
+
+        def ask(message, buttons, timeout_s):
+            asked.append((message, [b["button_id"] for b in buttons], timeout_s))
+            return taps.pop(0) if taps else "finish"
+        ui = types.SimpleNamespace(ask=ask, connected=True)
+        ctx = types.SimpleNamespace(checkpoint=lambda: None, progress=lambda *a, **k: None)
+        real = rec.event
+        with setting({"delivery.label.use": label, "food_check.use": True}), \
+                mock.patch.object(food_check, "food_on_fork", lambda robot, arm, after: ends_seen.pop(0)), \
+                mock.patch.object(food_check, "note_phase", lambda *a, **k: None), \
+                mock.patch.object(engine.Feeding, "_feed", side_effect=feed), \
+                mock.patch.object(rec, "event", lambda name, *a, **k: (events.append((name, k)), real(name, *a, **k))):
+            ends_seen = [d[2] for d in deliveries if d[0] in (4, 8) or d[1]]
+            try:
+                e._feed_loop(None, None, ctx, lambda *a: None, ui)
+            except _Error as err:
+                if err.error_code not in ("no_bite", "presentation_refused"):
+                    raise
+        return asked, [k for n, k in events if n == "bite_label"]
+
+    def test_a_meal_in_label_mode(self):
+        """delivery.label.use: after each delivery one panel by what the engine believed, then the fork's state where
+        the answer does not settle it; a panel with no press (timed out) records "unlabelled" and the meal goes on;
+        Got it is the person's own label (nothing asked). Off: no label panel at all."""
+        deliveries = [(0, False, None, False),      # a felt bite: real
+                      (0, False, None, False),      # a felt bite: false, food still on
+                      (4, False, None, False),      # no bite: the label panel times out
+                      (0, True, None, False),       # an early bite: touched, not taken; fork empty
+                      (8, False, None, False),      # a refused presentation: nothing touched; food on
+                      (0, False, None, True)]       # Got it pressed: no panel
+        taps = ["feed", "real_bite", "new",
+                "false_bite", "food_on", "same",
+                None, "same",
+                "touched_not_taken", "fork_empty", "new",
+                "nothing_touched", "food_on", "same"]          # (then Done eating)
+        asked, labels = self.label_meal(deliveries, taps)
+        got = [(l["bite"], l["ended"], l["how"], l["what"], l["fork"]) for l in labels]
+        self.assertEqual(got, [(1, "bite", "felt", "real_bite", "fork_empty"),
+                               (2, "bite", "felt", "false_bite", "food_on"),
+                               (3, "no_bite", None, "unlabelled", None),
+                               (4, "bite", "early", "touched_not_taken", "fork_empty"),
+                               (5, "presentation_refused", None, "nothing_touched", "food_on"),
+                               (6, "bite", "got_it", "got_it", "fork_empty")])
+        texts = [a[0] for a in asked]
+        self.assertIn("Was that a real bite?", texts)
+        self.assertIn("The arm stopped near you. What happened?", texts)
+        self.assertIn("No bite was counted. What happened?", texts)
+        self.assertIn("The arm stopped on the way in. What happened?", texts)
+        self.assertEqual([a[1] for a in asked if a[0] == "Is there food on the fork?"][0], ["food_on", "fork_empty"])
+        self.assertTrue(all(a[2] == 10.0 for a in asked if "?" in a[0] and "Tap" not in a[0]))
+        for l in labels:
+            for key in ("t_asked", "t_answered", "delivery", "food_check_last", "food_check"):
+                self.assertIn(key, l)
+        asked, labels = self.label_meal(deliveries[:1], ["feed"], label=False)
+        self.assertEqual(labels, [])
+        self.assertEqual(len(asked), 2)                                  # (the two questions, no label panel)
+
+    def test_label_mode_keeps_the_force_through_the_bite(self):
+        """In the labelling mode the bite's wait keeps /ee_state as it reads it (bite_ee: [t, wrench]), where a force
+        switch already reads it; with the mode off, not."""
+        from fake_robot import FakeRobot, Scene
+        from rammp_feeding import deliver as dv, record as rec, scene
+        from rammp_feeding.arm import Arm
+        from unit_motion import setting
+        for on in (True, False):
+            saved = {}
+            arm = Arm(FakeRobot(Scene(), scene.captured("deliver")))
+            calls = [0]
+
+            def press():
+                calls[0] += 1
+                return "got" if calls[0] > 20 else None
+            arm.bite_press = press
+            with setting({"delivery.label.use": on, "delivery.guard_approach": True}), \
+                    mock.patch.object(rec, "save_arrays", lambda name, **k: saved.update({name: k})):
+                self.assertEqual(dv.bite(arm.robot, arm, 5.0), 0)
+            self.assertEqual("bite_ee" in saved, on)
+            if on:
+                self.assertEqual(saved["bite_ee"]["wrench"].shape[1], 7)
+                self.assertEqual(dv.LAST["bite_end"], "got_it")
 
     def feed_after(self, rc, early=False, seen=None, use=True):
         """_feed with the food on the fork (presented again), deliver ending rc (early: a bite taken early), and the
@@ -383,7 +549,7 @@ class MealLoop(unittest.TestCase):
                 mock.patch.object(engine.Feeding, "_gripper", lambda self_: types.SimpleNamespace(position=None)), \
                 mock.patch.object(sensing, "now", lambda: types.SimpleNamespace(face=lambda arm: None)):
             try:
-                got = e._feed(None, None, lambda *a: None)
+                got = e._feed(None, types.SimpleNamespace(), lambda *a: None)
             except _Error as err:
                 got = err.error_code
         return got, e._holding, asked

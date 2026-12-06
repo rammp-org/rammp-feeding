@@ -105,6 +105,9 @@ def _approach_stop(arm: Arm, guard, mouth, T0, Tg, yaw: float, e: MoveError) -> 
              "(%.2f, %.2f, %.2f) N, %.1f N (%s): %s", 100 * frac, 1000 * dist, yaw * frac, yaw, *f,
              float(hit.get("magnitude_n", np.nan)), hit.get("kind"),
              "a bite taken early (the food off the fork)" if early else "too far out to tell: refused")
+    LAST["approach_stop"] = dict(fraction=round(frac, 3), mouth_m=round(dist, 4), force_n=f, trip=hit.get("kind"),
+                                 back_n=hit.get("along_n"), across_n=hit.get("across_n"),
+                                 magnitude_n=hit.get("magnitude_n"), t=hit.get("t_trip"))
     record.event("approach_stop", fraction=round(frac, 3), mouth_m=round(dist, 4), turn_deg=round(yaw * frac, 2),
                  turn_planned_deg=round(yaw, 2), force_n=f, trip=hit.get("kind"), early_bite=early, why=str(e)[:300])
     return early
@@ -159,6 +162,7 @@ def approach(arm: Arm, mouth: np.ndarray) -> None:
         finally:
             if guard is not None:
                 guard.save()
+    LAST["t_presented"] = time.time()
     log.info("    presented: the tip %.0f mm from the mouth", 1000 * np.linalg.norm(mouth - arm.tip()))
 
 
@@ -323,8 +327,38 @@ def present(robot, arm: Arm, face, out: Path | None, wait_open: bool = True, ope
     return 0
 
 
+GOT_IT, NOT_NOW = 0, 5                              # bite()'s ends by a press at the mouth (pressed())
+# What this delivery measured, for the label mode's event (engine: bite_label): times (t_start, t_presented, t_bite,
+# t_back_off), the bite's peak and threshold, the approach's stop. Cleared as each delivery starts.
+LAST: dict = {}
+
+
+def label_on() -> bool:
+    """delivery.label.use: the labelling mode (data meals): what really happened asked after each delivery, and the
+    force on the tool kept through the bite."""
+    return bool(cfg.get("delivery.label.use", False))
+
+
+def pressed(arm: Arm) -> int | None:
+    """A press at the mouth while the bite is waited for (arm.bite_press: the engine's panel, "got" / "not_now" /
+    None; none outside the engine): GOT_IT (the bite confirmed: counted, as a felt one), NOT_NOW (no bite: back off
+    with the food), or None."""
+    press = getattr(arm, "bite_press", None)
+    got = press() if press is not None else None
+    if got == "got":
+        log.info("    BITE (confirmed on the panel: Got it)")
+        record.event("bite_pressed", button="got")
+        return GOT_IT
+    if got == "not_now":
+        log.info("    not now (on the panel): back off with the food")
+        record.event("bite_pressed", button="not_now")
+        return NOT_NOW
+    return None
+
+
 def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> int:
-    """Wait (read-only) for the bite: the tip force above bite_n for bite_hold_s. 4 = no bite."""
+    """Wait (read-only) for the bite: the tip force above bite_n for bite_hold_s. 4 = no bite. A press at the mouth
+    (pressed: Got it 0, Not now 5) ends it as said."""
     def sample(after):
         while True:
             s = robot.joint_sample()
@@ -353,11 +387,34 @@ def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> in
             return float(np.linalg.norm(arm.tool_force(tau - base, q)))
     log.info("    waiting up to %.0f s for the bite (> %.1f N for %.2f s)", timeout_s, limit, float(DL.bite_hold_s))
     above, peak, trace = None, 0.0, []
+    LAST.update(bite_limit_n=limit, bite_source=str(cfg.get("delivery.bite_source", "joint_torques")))
+    ee = [] if label_on() and force.in_use() else None   # (label mode: /ee_state as read, through the bite)
+
+    def keep_ee():
+        if ee is not None:
+            from rammp_feeding.ros import RobotError
+            try:
+                ts, w = robot.ee_wrench(float(cfg.force.max_age_s), wait_s=0.0)
+                if not ee or ts != ee[-1][0]:
+                    ee.append([ts, *[float(v) for v in w]])
+            except RobotError:
+                pass
+
+    def done(rc, why):
+        LAST.update(bite_peak_n=round(float(peak), 3), bite_end=why, t_bite_end=time.time())
+        record.save_arrays("bite", trace=np.array(trace))
+        if ee:
+            record.save_arrays("bite_ee", wrench=np.array(ee, float))   # [t, fx fy fz tx ty tz]
+        return rc
     while time.time() - t < timeout_s:
         last, raw, tau = sample(last)
+        keep_ee()
         why = watch and watch(np.degrees(raw))
         if why:
             raise MoveError("the bite STOPPED: %s" % why)
+        said = pressed(arm)
+        if said is not None:
+            return done(said, "got_it" if said == GOT_IT else "not_now")
         f = felt(tau)
         peak = max(peak, f)
         trace.append((last - t, f))
@@ -367,6 +424,7 @@ def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> in
             above = last
         elif last - above >= float(DL.bite_hold_s):
             log.info("    BITE (%.1f N)", peak)
+            LAST["t_bite"] = time.time()
             t_bite, n = time.time(), int(DL.bite_baseline_samples)
             while time.time() - t_bite < float(DL.bite_settle_s if settle_s is None else settle_s):   # the user lets go
                 last, raw, tau = sample(last)
@@ -374,14 +432,13 @@ def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> in
                 if why:
                     raise MoveError("the bite STOPPED: %s" % why)
                 trace.append((last - t, felt(tau)))
+                keep_ee()
                 if len(trace) > n and max(f for _, f in trace[-n:]) < limit:
                     break
             log.info("    settled after %.1f s", time.time() - t_bite)
-            record.save_arrays("bite", trace=np.array(trace))
-            return 0
-    record.save_arrays("bite", trace=np.array(trace))
+            return done(0, "felt")
     log.info("    no bite in %.0f s (peak %.1f N)", timeout_s, peak)
-    return 4
+    return done(4, "timeout")
 
 
 def take_bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> int:
@@ -429,6 +486,7 @@ def retract(robot, arm: Arm, say=None) -> None:
     say: the panel's words while its zero waits), then one planned path. Once there the user's boxes leave the
     planner's world (scene.measured_mouth(None)): they are for the trip to and from the user, never for the put-back,
     home or the next action (the next delivery measures the mouth again)."""
+    LAST.setdefault("t_back_off", time.time())
     R_ = DL.retract
     T0, R0 = arm.tool()
     Te, Re = arm.tool(scene.deliver_joints())
@@ -447,7 +505,8 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
             wait_open: bool = True, open_timeout_s: float | None = None, bite_timeout_s: float | None = None,
             settle_s: float | None = None, step=None, fingers=None, say=None, info: dict | None = None) -> int:
     """swing -> look -> approach (alias: present) -> bite -> retract.
-    4: no bite (retracted); 7: declined (retracted); 8: the presentation refused (retracted).
+    4: no bite (retracted); 5: Not now pressed at the mouth (retracted, the food on the fork); 7: declined
+    (retracted); 8: the presentation refused (retracted). A bite confirmed by Got it: 0, as a felt one.
     fingers: the gripper's position reader (None: the robot's gripper_position, where it has one), for
     utensil.pick.held_check (fork.check_held) before the swing, before the approach and after the bite -- the fork not
     in the fingers: fork.ForkLost raised, before the swing with nothing moved, before the approach and after the bite
@@ -456,6 +515,8 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
     from rammp_feeding import fork
     if fingers is None:
         fingers = getattr(robot, "gripper_position", None)
+    LAST.clear()
+    LAST["t_start"] = time.time()
     stages = ["swing", "look", "approach", "bite", "retract"]
     norm_start = "look" if start_at == "present" else start_at
     norm_stop = "approach" if stop_after == "present" else stop_after

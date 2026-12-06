@@ -60,6 +60,19 @@ During `start_meal` the panel shows the step ("Picking up the fork", "Finding th
 - **Done eating**: the fork goes back in its holder and the arm goes home. The final message says how many bites were
   taken, for example "The meal is finished (3 bites). The fork is back in its holder." Tap **Done**. It closes by itself
   after 60 s.
+
+From the second question on (0.8.16), the same three buttons are always there, in the same places: **New bite** (pick
+up a new piece, then bring it), **Same bite again** (bring the fork back as it is, no stab), **Done eating**. What the
+engine believes only changes the sentence above them ("Bite taken. Ready for the next one?", "No bite was felt. The
+food may still be on the fork.", ...) and which one is marked the default (`"default": true` on the button).
+
+At the mouth, while the arm waits for the bite: "Take the bite when you're ready. Tap Got it if you took it, or Not
+now." with **Got it** (the bite counted, back over the bowl: for a bite the force did not feel), **Not now** (back over
+the bowl with the food, no bite) and **Stop**. A felt bite still needs no press.
+
+**Labelling mode** (`delivery.label.use`, off by default; for data meals): after each delivery, one or two quick
+panels ask what really happened and whether food is on the fork (10 s each, `delivery.label.timeout_s`; no press:
+"unlabelled", the meal goes on). Each answer is the event `bite_label` in the run record.
 - An empty bowl ends the meal the same way: "The bowl is empty. The meal is finished (...)".
 
 The question stays up for as long as nobody answers. Feeding sends the orchestrator a progress update every 60 s

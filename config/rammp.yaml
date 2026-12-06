@@ -568,6 +568,11 @@ delivery:
                                 # "Waiting for the fork to be let go before the arm moves back" and progress sent each
                                 # try -- not refused at the user's face (Snorlax 12-05: "varies 1.4 N ... not moving");
                                 # past it: refused as before
+  label:                        # the labelling mode, for data meals (off for the demo): after each delivery one or two
+    use: false                  # single-tap panels ask what really happened (a real or false bite, a touch, a miss,
+    timeout_s: 10.0             # and the fork's state), no press in timeout_s: "unlabelled", the meal goes on; event
+                                # bite_label with the engine's belief and the delivery's numbers, and /ee_state as read
+                                # through the bite (bite_ee.npz, where a force switch already reads it)
   sensitive_contact: false      # the driver's contact thresholds at its SENSITIVE profile ([8 8 6 6 2 2 2] N.m) for the
                                 # approach, the bite and the hold, back to its DEFAULT ([16 16 12 12 4 4 4]) after --
                                 # on an error or a cancel too. Only stops the arm where the driver enforces its contact
