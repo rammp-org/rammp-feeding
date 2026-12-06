@@ -33,6 +33,7 @@ importing anything that reads it.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
 
@@ -101,6 +102,16 @@ class _BitePress:
             log.info("  [start_meal] pressed at the mouth: %s", button)
         return self.pressed
 
+
+
+# an UpdateUserInputPanel refused "no active RequestUserInput goal" against the goal just accepted is sent again after
+# each of these (s) before the library's own reopen (Feeding._ui_on_update_response)
+UI_UPDATE_RETRY_S = (0.1, 0.2, 0.4, 0.8)
+
+
+def ui_rejected(ctx) -> int:
+    """How many of this run's panel goals the UI bridge has rejected (Feeding._ui_on_goal_response); 0 unknown."""
+    return int(getattr(getattr(ctx, "_run", None), "feeding_ui_rejected", 0) or 0)
 
 
 def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
@@ -594,10 +605,67 @@ class Feeding(CapabilityEngine):
         def progress(message):
             ctx.progress("line_up", pct, message, pausable=False)
         try:
-            reach.line_up(short, look, ui, progress)
+            reach.line_up(short, look, ui, progress, rejected=lambda: ui_rejected(ctx))
+        except reach.NoWayOver:                              # (the panel rejected: bowl_out_of_reach, error_code)
+            raise
         except reach.OutOfReach as e:
             raise EngineError("not_lined_up", "%s -- %s%s" % (e, ui_text.TOLD, e.told), recoverable=True) from e
         ui.moving("Moving over the bowl", pct, "detect")       # (the panel with Stop again, as the arm moves)
+
+    # -- the action's UI goal: capability_engine's own _ui_* (ENGINES_SHA), two of its callbacks extended ------------
+    # The bridge answers a RequestUserInput goal's accept before its execute callback has made the goal its active one
+    # (rammp-ui-bridge ui_bridge_node.py: _on_request_user_input_goal accepts, _on_request_user_input_execute sets
+    # _active_input_goal). The library flushes the panel to the goal the moment it is accepted (_ui_on_goal_response);
+    # an UpdateUserInputPanel that lands in between is refused "no active RequestUserInput goal", and the library then
+    # drops the goal it holds and opens another, which the bridge rejects ("another engine's goal is already active":
+    # its own first one). From then on the engine holds no goal, every panel opens one more and is rejected, and the
+    # screen keeps the first panel for the rest of the action (2026-12-06 19:55, sheppy: "Move closer, about 5 cm"
+    # never shown). Here a refusal of that kind against the goal still held is sent again (UI_UPDATE_RETRY_S) before
+    # the library's own reopen; and every rejected goal is counted on the run (ui_rejected) for the line-up.
+
+    def _ui_on_update_response(self, run, token, goal_handle, future) -> None:
+        try:
+            response = future.result()
+        except Exception:  # noqa: BLE001  (the library logs it)
+            response = None
+        tries = getattr(run, "feeding_ui_retry", (None, 0))
+        tries = tries[1] if tries[0] is goal_handle else 0
+        if response is not None and not response.accepted and "no active" in str(getattr(response, "message", "")) \
+                and tries < len(UI_UPDATE_RETRY_S):
+            with run.ui_lock:
+                ours = not run.ui_closed and run.ui_goal_handle is goal_handle
+            if ours:
+                run.feeding_ui_retry = (goal_handle, tries + 1)
+                log.info("  UI: the panel's update refused (%s) just after its goal was accepted: sent again in "
+                         "%.1f s, the goal kept", response.message, UI_UPDATE_RETRY_S[tries])
+                timer = threading.Timer(UI_UPDATE_RETRY_S[tries], self._ui_update_again, (run, goal_handle))
+                timer.daemon = True
+                timer.start()
+                return
+        super()._ui_on_update_response(run, token, goal_handle, future)
+
+    def _ui_update_again(self, run, goal_handle) -> None:
+        """The run's whole panel sent again by the library's own update (_ui_update_panel): to the goal it holds, its
+        answer back to _ui_on_update_response; or, where that goal has ended meanwhile (a button), in a fresh goal, as
+        the library's reopen would have."""
+        import json
+        import types
+        with run.ui_lock:
+            if run.ui_closed or run.ui_goal_handle not in (goal_handle, None):
+                return                                       # (the run over, or a newer goal already holds the panel)
+            state = dict(run.ui_desired_state)
+        panel = json.loads(state["panel_json"]) if "panel_json" in state else None
+        self._ui_update_panel(types.SimpleNamespace(_run=run), panel_json=panel, objects=state.get("objects"),
+                              selected_instance_id=state.get("selected_instance_id"))
+
+    def _ui_on_goal_response(self, run, send_future) -> None:
+        super()._ui_on_goal_response(run, send_future)
+        try:
+            handle = send_future.result()
+        except Exception:  # noqa: BLE001  (a send that failed: not a rejection)
+            return
+        if handle is None or not handle.accepted:
+            run.feeding_ui_rejected = getattr(run, "feeding_ui_rejected", 0) + 1
 
     def _feed(self, robot, arm, step) -> dict:
         from rammp_feeding import scene

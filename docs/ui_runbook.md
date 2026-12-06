@@ -105,6 +105,11 @@ The camera looks again about every second while the user moves (`reach.look_s`).
 chair is." and the last instruction, error code `not_lined_up`. The fork is still in the gripper: tap Put the fork back,
 move, and start the meal again. To check from a terminal: `rammp reach` (the bowl as last read; never moves).
 
+If the UI bridge rejects the line-up's panel twice (the screen cannot show it), the meal ends at once with the
+failure `bowl_out_of_reach` (recoverable) and its instruction instead of waiting with nothing on the screen (0.8.18).
+From 0.8.18 the engine also no longer loses its panel when the bridge refuses the first update of a just-accepted goal
+(the 2026-12-06 meal, where "Move closer, about 5 cm" never showed): that update is sent again to the same goal.
+
 ## When a bite does not go as planned
 
 These keep the meal going. The next question says what happened, and **Feed a bite** tries again (with the same food,

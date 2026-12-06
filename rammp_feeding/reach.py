@@ -55,6 +55,9 @@ ASK = "Ready. Start eating?"                         # box opening's "Ready. Ope
 START = {"button_id": "start", "label": "Start"}     # ... and its Open: the arm goes on only at this tap
 UNSEEN = "The arm cannot see the bowl. Move the chair in front of it"
 NO_ZONE = "The arm cannot reach the bowl from here"  # box opening's "The arm cannot open it from here"
+# the line-up's panel goals the UI bridge may reject before the wait ends (bowl_out_of_reach): no one can see a panel
+# that was never shown, so looking on would only stand the arm still with no reason given
+PANEL_REJECTED_MAX = 2
 
 
 def planner_margin_deg() -> float:
@@ -245,7 +248,7 @@ def no_way_over(arm, e: Exception) -> NoWayOver:
     return NoWayOver("the move over the bowl refused (%s)%s" % (e, "" if short is None else ": " + short.line()), told)
 
 
-def line_up(short: Short, look, ui, progress=lambda message: None, clock=time.monotonic) -> None:
+def line_up(short: Short, look, ui, progress=lambda message: None, clock=time.monotonic, rejected=lambda: 0) -> None:
     """Box opening's line-up (line_up.LineUp with guide.Guide) for the bowl `short` says is out of reach: the user told
     which way to move (the larger miss first; the axis kept unless the other is AXIS_SWITCH_M larger), the bowl looked
     at again every reach.look_s while they do, "Hold still, checking" once it is in reach, and "Ready. Start eating?"
@@ -254,13 +257,17 @@ def line_up(short: Short, look, ui, progress=lambda message: None, clock=time.mo
     (ui.connected False: said once, nothing waited on) or reach.line_up_s runs out.
 
     look() -> (the bowl's xy, judge's Short or None) from a fresh look (RuntimeError: no bowl in view, "The arm cannot
-    see the bowl"); ui: a RunUI (ask, connected); progress(message): the orchestrator's progress, every look."""
+    see the bowl"); ui: a RunUI (ask, connected); progress(message): the orchestrator's progress, every look;
+    rejected(): how many of the run's panel goals the UI bridge has rejected so far -- PANEL_REJECTED_MAX of them
+    since the line-up began and it ends NoWayOver (bowl_out_of_reach, recoverable: the failure panel), not a wait the
+    user cannot see (2026-12-06: the panel never reached the screen and the arm stood still for a minute)."""
     R = cfg.reach
     budget, every, steady = float(R.line_up_s), float(R.look_s), float(R.steady_m)
     end = clock() + budget
     told = say = short.message
     axis, ok_at = short.axis, None
     log.info("  reach: lining up -- %s", say)
+    rejected_before = rejected()
     while True:
         ready = say == ASK
         tapped = ui.ask(say, [START] if ready else [], timeout_s=every)
@@ -269,6 +276,9 @@ def line_up(short: Short, look, ui, progress=lambda message: None, clock=time.mo
             return
         if ui.connected is False:
             raise OutOfReach("REFUSED, nothing moved toward the bowl: %s" % short.line(), told)
+        if rejected() - rejected_before >= PANEL_REJECTED_MAX:
+            raise NoWayOver("the line-up's panel was rejected by the UI bridge %d times (the user cannot see it): %s"
+                            % (rejected() - rejected_before, short.line()), told)
         if clock() > end:
             raise OutOfReach("not in reach within %.0f s (last told: %s)" % (budget, told), told)
         was = say
