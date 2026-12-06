@@ -618,6 +618,13 @@ food_check:                     # "is there food on the fork?" after an approach
     food_min: 0.30              # the region's changed fraction at least this: food. Snorlax 2026-12-05, same pose:
     empty_max: 0.04             # empty 0.000-0.021 (one after the fork slid), a cube 0.52-0.64, a scrap 0.18 (not
                                 # known); a loose cube 20-35 px past the tips 0.000-0.021 (the box: 0.025-0.106)
+  log_crops: true               # a crop round the tines saved ~2 Hz through every meal into the run record
+                                # (<meal>/fork_crops/<n>.jpg, one line each in fork_crops.jsonl: time, joints, the
+                                # engine's step, holding), for a check learned at any pose; the record off: nothing
+  log_crops_hz: 2.0
+  log_crops_box: [80, 110, 80, 50]   # the crop round utensil.tip_px: left, up (past the tips: the food), right, down (px)
+  log_crops_max: 2400           # at most this many a meal (20 min at 2 Hz, ~6 kB each: ~15 MB)
+  log_crops_quality: 85         # JPEG quality
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them

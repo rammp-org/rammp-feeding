@@ -205,5 +205,68 @@ class FoodOnFork(unittest.TestCase):
             self.assertIsNone(fc.food_on_fork(Robot(frame("meal_food")), Arm(Q), "early_bite"))
 
 
+class FrameCam:
+    """A stand-in camera with a fresh frame every 20 ms (a count of frames served)."""
+    def __init__(self, img, fail_every=0):
+        self.img, self.served, self.fail_every = img, 0, fail_every
+
+    def frame(self, after=0.0, wait_s=3.0):
+        time.sleep(0.02)
+        self.served += 1
+        if self.fail_every and self.served % self.fail_every == 0:
+            raise RuntimeError("a camera gap")
+        return time.time(), self.img
+
+
+class CropLog(unittest.TestCase):
+    """food_check.log_crops: the tines' crops through a meal, their lines with the step and holding, the cap, off."""
+
+    def run_log(self, seconds, img, settings=None, holding=lambda: False, fail_every=0, d=None):
+        import tempfile
+        d = d or Path(tempfile.mkdtemp())
+        robot = Robot(img)
+        robot.cameras["camera"] = FrameCam(img, fail_every)
+        log = fc.CropLog()
+        with setting(dict({"food_check.log_crops": True, "food_check.log_crops_hz": 10.0}, **(settings or {}))), \
+                mock.patch.object(fc, "_tip_px", lambda: [320.0, 200.0]):
+            started = log.start(robot, Arm(Q), holding, d)
+            fc.note_phase("deliver.bite", "Waiting for the bite")
+            time.sleep(seconds)
+            log.stop()
+        return started, log, d
+
+    def test_crops_and_their_lines(self):
+        import json
+        img = np.random.default_rng(0).integers(0, 255, (400, 640, 3), dtype=np.uint8)
+        t0 = time.time()
+        started, log, d = self.run_log(0.65, img, holding=lambda: True)
+        self.assertTrue(started)
+        self.assertFalse(log.running())
+        self.assertLess(time.time() - t0, 1.5)                       # (stop() is prompt)
+        crops = sorted((d / "fork_crops").glob("*.jpg"))
+        self.assertTrue(4 <= len(crops) <= 9, len(crops))            # (10 Hz for 0.65 s)
+        self.assertEqual(Image.open(crops[0]).size, (160, 160))      # (log_crops_box: 80 + 80 by 110 + 50)
+        lines = [json.loads(x) for x in (d / "fork_crops.jsonl").read_text().splitlines()]
+        self.assertEqual([x["file"] for x in lines], [p.name for p in crops])
+        last = lines[-1]
+        self.assertEqual(last["box"], [240, 90, 400, 250])
+        self.assertEqual(last["q"], list(Q))
+        self.assertEqual((last["step"], last["holding"]), ("deliver.bite", True))
+        self.assertGreater(last["t"], t0)
+
+    def test_the_cap_a_camera_gap_and_the_switch(self):
+        img = np.zeros((400, 640, 3), np.uint8)
+        _, log, d = self.run_log(0.6, img, {"food_check.log_crops_max": 3})
+        self.assertEqual(len(list((d / "fork_crops").glob("*.jpg"))), 3)    # (at most log_crops_max a meal)
+        _, log, d = self.run_log(0.6, img, fail_every=2, holding=lambda: 1 / 0)
+        self.assertGreater(len(list((d / "fork_crops").glob("*.jpg"))), 1)  # (gaps and a failing holding: on)
+        started, log, d = self.run_log(0.2, img, {"food_check.log_crops": False})
+        self.assertFalse(started)
+        self.assertFalse((d / "fork_crops").exists())
+        started, _, _ = self.run_log(0.0, img)
+        self.assertTrue(started)
+        self.assertFalse(fc.CropLog().start(Robot(img), Arm(Q), lambda: None, None))   # (the record off)
+
+
 if __name__ == "__main__":
     unittest.main()
