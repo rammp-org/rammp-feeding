@@ -8,8 +8,8 @@ the food filtered (slivers, the utensil's own pixels, outside or too big for the
 (rank: the one standing highest by the median of its depth, with room from the bowl's wall and the size of one piece;
 perception.rank.use false: the piece nearest the bowl's centre, as before 0.8.20), each logged with its score, and the
 best aimed at the centroid of its points; the tool's goal the level slide that puts the utensil tip right above it.
-When SAM3 finds no bowl at all, the bowl's rim from this meal's reading is its mask; refused when a bowl is seen but none covers that centre (it has moved). Exit 3: the bowl is empty; 5: food is
-left but no piece is pickable.
+When SAM3 finds no bowl at all, the bowl's rim from this meal's reading is its mask; refused when a bowl is seen but
+none covers that centre (it has moved). Exit 3: the bowl is empty; 5: food is left but no piece is pickable.
 """
 
 from __future__ import annotations
