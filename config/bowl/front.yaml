@@ -8,3 +8,21 @@ floor_above_table_m: 0.005      # the bowl's inner floor above the table: 5 mm, 
                                 # beneath), and the planner's world builds the bowl's floor box up to it
 rim_radius_m: null              # SITE with no scene camera (perception.scene.use false): the rim's radius and its height
 height_m: null                  # over the table, by ruler -- the first look's bowl, before the wrist camera measures it
+rim_finder: engine              # what reads the bowl at the wrist camera's look over it (rammp detect's refine, from
+                                # food_detect_start): engine -- SAM3's bowl mask and the engine's rim fit (as before) --
+                                # or brim_model -- grab_container's brim model (rammp_feeding/brim.py, models/README.md)
+                                # on the food container's blue flange: its centre and the table round it, the rim radius
+                                # left the profile's (rim_radius_m: needed); where it refuses (no brim over conf, a fit
+                                # off a circle or off radius_m), the engine's, said in the log (scene_state.json rim_finder)
+brim_model:                     # (rim_finder brim_model) its settings; grab_container's node's where it has one
+  model: models/food_container_brim_seg.onnx   # relative: to the package (rammp_feeding/)
+  input_hw_px: [416, 640]       # the ONNX file's fixed input (its export's imgsz: the node's letterbox of a 640 x 400 frame)
+  conf: 0.5                     # the brim ("grabber") at this confidence or more (the node's CONF)
+  iou: 0.7                      # NMS (ultralytics' predict default)
+  radius_m: 0.0843              # the brim's outer radius (the node's RING_RADIUS_M, measured 8.40-8.46 cm) ...
+  radius_tol_m: 0.003           # ... a fit off it by more is a partial or wrong mask (RADIUS_TOL_M) ...
+  rms_max_m: 0.004              # ... and its outline's rms off its circle at most this (FIT_RMS_M)
+  min_depth_px: 30              # brim pixels with depth (MIN_PTS), within depth_range_m of the camera
+  depth_range_m: [0.2, 2.0]
+  table_annulus_m: [0.010, 0.060]   # the table's height from the depth this far out from the brim's radius, under it
+  min_table_px: 50              # (scene_camera.table_height's fit), at least this many points
