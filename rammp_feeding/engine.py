@@ -684,10 +684,33 @@ class Feeding(CapabilityEngine):
                 log.info("  world state: the gripper holds nothing (the fork was on its stand already)")
             return {"put_down": True, "already_on_stand": True}
         self._away_from_user(robot, arm, step, 0.3)
+        self._out_of_bowl(arm)                              # (a meal stopped in the bowl: out of it first)
         step("put_down_fork", 0.5, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)
         return put
+
+    @staticmethod
+    def _out_of_bowl(arm) -> None:
+        """Before a put-back: the utensil's tip over the bowl and under our free-space floor there (a meal stopped in
+        the poke, the rise, the wiggle or the scoop): straight up to food_detect_start's height first, so the put-back's
+        plan starts clear of the bowl (the 2026-12-07 Stop campaign: from mid-poke, every way back over the holder and
+        to fork_look took the tip under our floor, the fork left held). Anywhere else (at the holder: fork.recover's),
+        nothing."""
+        import math
+        from rammp_feeding import scene
+        from rammp_feeding.acquire import rise
+        from rammp_feeding.config import cfg
+        try:
+            ws, tip = scene.workspace(), arm.tip()
+            over = math.hypot(tip[0] - ws["bowl_xy"][0], tip[1] - ws["bowl_xy"][1]) < ws["bowl_radius"] + float(
+                cfg.motion.free_space.bowl_margin_m)
+            low = over and tip[2] < scene.tip_floor(float(tip[0]), float(tip[1]))
+        except (OSError, KeyError, ValueError):              # (no bowl read this meal: nothing of ours to clear)
+            return
+        if low:
+            log.info("  the fork's tip in the bowl: straight up out of it before the put-back")
+            rise(arm, "out of the bowl")
 
     def _sync_fork(self, ctx) -> None:
         """The world state's gripper.holding as the fork's own state says (fork.holding(): utensil_state.json, saved

@@ -322,7 +322,16 @@ answer for the bowl as last read (never moves); `rammp detect` refuses at the fi
 with the arm at or near the user (`deliver.at_user`: the utensil level, pointing the delivery look's way, in front of
 it or within `delivery.retract.near_look_m` of it) it first goes back the way it came (the bite loop's retract:
 straight back to the delivery look, then the planned way to food_detect_start), then puts the fork back; `start_meal`'s
-own put-back does the same.
+own put-back does the same. From 0.8.46, with the fork's tip over the bowl and under our free-space floor there (a meal
+stopped in the poke, the rise, the wiggle or the scoop), it first rises straight up out of the bowl
+(`Feeding._out_of_bowl`). From inside the bowl, every way back over the holder, and the way up to fork_look, took the
+tip under our floor.
+
+The campaign harness (`tests/campaign/harness.py`, `harness_drink.py`) takes a `stop` in a layout (`{"label": regex,
+"nth": n, "frac": f}`): the n-th move whose label matches is stopped that fraction along it, or with `frac` 1.0 just
+after it ends (at the mouth, after the approach), as the screen's Stop does. The flow's last action (`finish_feeding`,
+`put_down_drink`) then runs from where the arm stopped. `layouts.py --stop` samples such layouts (`--drink` for
+pick_up_drink and give_sip).
 
 **The user's boxes** (`user_head`, `user_torso`, round the measured mouth) are in the planner's world from the mouth's
 measurement until the retract reaches food_detect_start (from 0.8.6): dropped there, and at the start of any action

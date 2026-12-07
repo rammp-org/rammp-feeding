@@ -183,3 +183,71 @@ class Planner:
     def state_valid(self, q_deg):
         import numpy as np
         return self.p.check_state_valid(list(np.radians(np.asarray(q_deg, float))))
+
+
+# --- Stop pressed mid-action (LAYOUT stop: {"label": regex, "nth": n, "frac": f}): the n-th move whose label matches,
+# that fraction along it (1.0: just after it ends, e.g. waiting at the mouth, before the next move starts) -- the
+# action cancelled there as the screen's Stop does: the engine's check() raises Cancelled, the move in flight halts
+RUNS: list = []
+
+
+class StopCtx(Ctx):
+    def __init__(self, robot, stop, held):
+        self.robot, self.stop, self.held, self.armed, self.fired = robot, stop, held, False, None
+
+    def ended(self) -> bool:
+        """A Stop at frac 1.0 of the last move, which has ended: fired now (the next move not started)."""
+        if not self.armed or self.fired is not None or not self.stop or float(self.stop.get("frac", 0.5)) < 1.0:
+            return False
+        tr = self.robot.traj
+        if not RUNS or tr is None or getattr(tr, "run_n", None) != len(RUNS) or not tr.done():
+            return False
+        return self.cancelled()
+
+    def cancelled(self):
+        import re
+        if not self.armed or not self.stop:
+            return False
+        if self.fired is not None:
+            return True
+        lab = self.stop["label"]
+        if not RUNS or not re.search(lab, RUNS[-1]) or sum(1 for x in RUNS if re.search(lab, x)) != int(
+                self.stop.get("nth", 1)):
+            return False
+        tr = self.robot.traj
+        if tr is None or getattr(tr, "run_n", None) != len(RUNS):
+            return False                                  # (this move's trajectory not sent yet)
+        frac = 1.0 if tr.done() else tr.k / tr.n
+        if frac + 1e-9 < float(self.stop.get("frac", 0.5)):
+            return False
+        self.fired = dict(label=RUNS[-1], frac=round(frac, 3), joints=[round(v, 3) for v in self.robot.joints()],
+                          held=bool(self.held()))
+        return True
+
+
+def install_stop(robot, stop, held=lambda: False) -> StopCtx:
+    """The Stop's context (ctx.armed: in the actions it may fire in), Arm.run tracked by label, the fake arm's reads
+    polling the action's check() as ros.Robot's do, each trajectory tagged with the move that sent it."""
+    from rammp_feeding import arm as arm_mod
+    ctx = StopCtx(robot, stop, held)
+    run = arm_mod.Arm.run
+
+    def tracked_run(self, path, label, *a, **k):
+        if ctx.ended():                                  # (Stop just after the last move ended: before the next)
+            raise Cancelled()
+        RUNS.append(str(label))
+        return run(self, path, label, *a, **k)
+    arm_mod.Arm.run = tracked_run
+    sample, execute = robot.joint_sample, robot.execute
+
+    def joint_sample(wait_s: float = 2.0):
+        if getattr(robot, "check", None) is not None:
+            robot.check()
+        return sample(wait_s)
+
+    def tagged(*a, **k):
+        tr = execute(*a, **k)
+        tr.run_n = len(RUNS)
+        return tr
+    robot.joint_sample, robot.execute = joint_sample, tagged
+    return ctx

@@ -115,6 +115,30 @@ def sample_both(rng) -> dict:
     return lay
 
 
+STOP_LABELS = [   # (a meal's moves, as Snorlax logged them 2026-12-07: the fork's pick, the bite, the delivery)
+    "^to fork_look$", "^over the fork$", "^into the opening$", "^lift the fork$", "^to feeding_start$",
+    "^to look at the bowl$", "^to food_detect_start$", "^the wiggle, the empty fork$", "^OVER$", "^poke$", "^rise$",
+    "^the wiggle, food on the fork", "^scoop$", "^level above the bowl$", "^lift$", "^swing to the user$", "^approach$",
+    "^back to the delivery look$", "^back to food_detect_start$"]
+
+
+DRINK_STOP_LABELS = [   # (pick_up_drink's and give_sip's moves, as the drink campaign logged them)
+    "^to drink_gaze$", "^above in front of the handle$", "^down in front of the handle$", "^toward the handle$",
+    "^into the handle$", "^lift the cup$", "^to drink_hold$", "^to drink_deliver$", "^approach$", "^back to drink_deliver$",
+    "^back to drink_hold$", "^over where the cup stood$", "^set the cup down$", "^back out of the handle$",
+    "^up from the cup$"]
+
+
+def stop_spec(rng, drink: bool = False) -> dict:
+    """Stop pressed at a random moment of a meal: a move from STOP_LABELS (its first or second time), a fraction along it
+    (1.0: just after it ends -- at the mouth after the approach, half the time)."""
+    label = str(rng.choice(DRINK_STOP_LABELS if drink else STOP_LABELS))
+    frac = 1.0 if label == "^approach$" and rng.random() < 0.5 else round(float(rng.uniform(0.05, 1.0)), 3)
+    nth = 1 if drink or "fork" in label or "feeding_start" in label or "look at the bowl" in label else int(
+        rng.integers(1, 3))
+    return dict(label=label, nth=nth, frac=frac)
+
+
 def main() -> int:
     out, n = Path(sys.argv[1]), int(sys.argv[2])
     arg = lambda k, d: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d  # noqa: E731
@@ -132,8 +156,14 @@ def main() -> int:
     if both:
         fixed = []
         base.update(chain=arg("--chain", ""), start_jitter_deg=0.0)
+    stop = "--stop" in sys.argv                         # (Stop at a random moment, then finish_feeding / put_down_drink)
+    if stop:
+        fixed = []
+        base.update(flow=arg("--flow", "pick+sip+putdown_from_hold" if drink else "meal+finish"))
     for k, lay in enumerate(fixed + [(sample_both if both else sample_drink if drink else sample)(rng)
                                      for _ in range(n)]):
+        if stop:
+            lay["stop"] = stop_spec(rng, drink)
         lay = dict(base, **lay, seed=k)
         lay.setdefault("name", ("c%04d" if both else "d%04d" if drink else "r%04d") % k)
         (out / ("%s.json" % lay["name"])).write_text(json.dumps(lay))
