@@ -57,6 +57,8 @@ WORDS = {
     # the bowl found, then the move over it refused (cli.detect): the chair's move as the line-up words it
     "bowl_out_of_reach": ("The bowl was found, but the arm can't get over it from where the chair is.", None,
                           "Then start the meal again."),
+    # the drink's cup in the gripper (rammp_drinking's drink_state.json): the meal refused before anything moved
+    "cup_held": ("The arm is holding the cup.", "Nothing moved.", "Put the cup down first, then start the meal."),
     # the fork's holder found, too far to pick the fork from (fork.holder_reach): the chair's move, nothing moved
     "fork_out_of_reach": ("The fork's holder is too far for the arm from where the chair is.", "Nothing was picked up.",
                           "Then start the meal again."),

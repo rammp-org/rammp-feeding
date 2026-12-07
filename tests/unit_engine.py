@@ -1458,5 +1458,22 @@ class ReachBeforePick(unittest.TestCase):
         self.assertFalse(self.run_with(None, tracked={"none": "no fresh track"}).called)
 
 
+class CupHeld(unittest.TestCase):
+    """One gripper for both engines: start_meal is refused, nothing moved, while drinking's session holds the cup."""
+
+    def test_the_drinks_session_is_read(self):
+        from rammp_feeding.config import state_dir
+        f = state_dir() / "drink_state.json"
+        self.addCleanup(f.unlink, missing_ok=True)
+        f.unlink(missing_ok=True)
+        self.assertFalse(engine.cup_held())
+        f.write_text('{"holding": true}')
+        self.assertTrue(engine.cup_held())
+        f.write_text('{"holding": false}')
+        self.assertFalse(engine.cup_held())
+        f.write_text("not json")
+        self.assertFalse(engine.cup_held())
+
+
 if __name__ == "__main__":
     unittest.main()

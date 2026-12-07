@@ -200,6 +200,17 @@ def ui_rejected(ctx) -> int:
     return int(getattr(getattr(ctx, "_run", None), "feeding_ui_rejected", 0) or 0)
 
 
+def cup_held() -> bool:
+    """rammp_drinking's cup in the gripper: its session (drink_state.json in the shared state folder) says held. The
+    two engines share one gripper; drinking refuses a pick while the fork is held (fork_held), this the reverse."""
+    import json
+    from rammp_feeding.config import state_dir
+    try:
+        return bool(json.loads((state_dir() / "drink_state.json").read_text()).get("holding"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
     """(error code, recoverable) for an action's failure: by the stage it failed in, a missing calibration, the robot
     unavailable -- and the fork's lift let go by the engine itself (fork.LiftRecovered: on its stand, retry)."""
@@ -329,6 +340,9 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.scene_camera import in_use
         if config.UNREADABLE:                                # a state file that cannot be read: as if it were missing
             raise EngineError("not_set_up", "unreadable: %s" % "; ".join(config.UNREADABLE), recoverable=False)
+        if action_id == "start_meal" and cup_held():         # (one gripper: the fork's pick would open it on the cup)
+            raise EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json) "
+                              "-- put it down first", recoverable=True)
 
         def check():                                         # polled by every wait and every move in flight
             if ctx.cancelled():
