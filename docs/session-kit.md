@@ -119,6 +119,31 @@ insert check uses `opening_m[2]` when set, else `SOCKET_DEPTH`, so `site-t18` pa
 `force.stand.across_n: 12` (default 3 false-trips in free air) is interim, until the moving-baseline guard (`rammp kit apply force-moving`: along 1.5 N, across 3 N on the
 sliding reference; the kit layer sits over `local.yaml`, so its `across_n` replaces the 12).
 
+## Snorlax's session values (2026-12-07)
+
+The kit layer (`/srv/rammp_feeding/config/kit.yaml`) at the end of the 2026-12-06/07 session, as it ran with image
+0.8.35. These values changed during that session. Most have had one robot session, so the code defaults stay as they
+are: these are the site's choices, not defaults.
+
+| setting | value on Snorlax | code default | note |
+|---|---|---|---|
+| `acquisition.sequence` | `poke` | `classic` | the poke (0.8.28), with the stab's 3 deg break in the rise; one session |
+| `food_check.wiggle.use` | true | false | food on the fork judged right after the pick-up, by the wrist wiggle; one session |
+| `food_check.nn.use` | true | false | the learned food check (`models/forkfood.onnx`); one session |
+| `food_check.use` | true | true | |
+| `utensil.pick.gripper_closed` | 0.9 | 0.9 (since 0.8.35) | at 1.0 the foam pads load the fingers, and a finger broke in testing |
+| `utensil.pick.gripper_speed`, `hold_force` | 0.5, 0.3 | 0.2, 0.5 | |
+| `acquisition.precheck.holder_padding_m` | 0.0 | 0.0 | the kit's 0.01 removed |
+| `perception.food_inside_bowl_min`, `food_max_frac_of_bowl` | (removed: 0.8, 0.15) | 0.8, 0.15 | the kit's -1.0 / 100.0 overrides from earlier tests taken out |
+| `workspace.overlook_from_capture`, `overlook_tilt_deg` | false, 0 | false, 0.0 | the tilted and captured looks tried and turned off again |
+
+Layout, from the same session: with the fork's stand at about (0.59, 0.01) and the bowl at about (0.48, -0.18) in
+`arm_mount`, the fork pick is quick and the bowl is in reach. Placed elsewhere, the fork pick took about 20 s and the bowl
+was out of reach. At the end of the session, `utensil_state.json` had the stand at (0.584, 0.016), and
+`scene_state.json` had the bowl at (0.546, -0.161) after the wrist camera's refinement.
+
+Drinking's values and findings from the same night are in rammp-drinking's `docs/snorlax-site.md`.
+
 ## Judging a test: evaluators
 
 ```
