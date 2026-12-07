@@ -713,10 +713,10 @@ class WiggleAfterTheLift(unittest.TestCase):
         def acquire(robot, arm, tgt, *a, **k):
             stabs.append(tgt["piece"]["xy"])
 
-        def check(robot, arm):
-            checks.append(1)
+        def check(robot, arm, where="lift"):
+            checks.append(where)
             v = verdicts.pop(0)
-            return v, {"empty": 0, "small": 30, "food": 400, "unsure": None}[v], "stood in"
+            return v, {"empty": 0, "small": 100, "food": 600, "unsure": None}[v], "stood in"
 
         def ask(message, buttons, timeout_s):
             asked.append((message, [b["button_id"] for b in buttons], [b["button_id"] for b in buttons

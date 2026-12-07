@@ -1,0 +1,18 @@
+{
+ "K": [
+  398.44305419921875,
+  0.0,
+  337.9923095703125,
+  0.0,
+  398.3498229980469,
+  203.1536102294922,
+  0.0,
+  0.0,
+  1.0
+ ],
+ "tip_px": [
+  330.0,
+  340.0
+ ],
+ "source": "2026-12-05 bags stab2/stab3, still wrist frames (grey) with the fork pointing down: the bowl at food_detect_start's height (f200/f300), lower over it (f560), the table at home (f20), a cube on the tines over the bowl (f690); fork_mask: the tines and the block (from the empty approach's map), cube_mask: that and the cube (from the transit's)"
+}

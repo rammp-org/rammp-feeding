@@ -8,44 +8,50 @@ turn, an edge past the tips that does not move is on the fork: food, or the tine
 are known from this meal's empty fork, wiggled the same way right after the fork pick (take_reference: the arm at
 food_detect_start, the fork empty by definition); edges that stay put beyond those are food.
 
-    the turn   about an axis through the camera's optical centre (not the tines: the bowl's pieces just behind the
-               tips would barely move; not the camera's own axis: the background near the tips would barely move),
-               perpendicular to the camera's axis: the world's vertical where the camera looks within 45 deg of level
-               (after the scoop's turn the fork is level and stays level), else the level axis across the camera's
-               view (the fork pointing down: it tips by the amplitude). amplitude_deg out and back as a raised cosine,
-               at frequency_hz as asked -- the arm's own speed and acceleration caps (motion.joint_speed_cap_dps,
-               motion.joint_accel_dps2: 45 deg/s^2) stretch it, and they do: 4 deg out and back takes ~1.3 s on
-               Snorlax, not 0.5 s (2 Hz at 4 deg would need ~630 deg/s^2). Checked before it moves: continuous IK,
-               every limited joint at least joint_margin_deg from its limit, the arm's own world checks; refused (the
-               verdict unsure, nothing moved) otherwise. Guarded by the torque step at guards.torque_step_nm.free_space
-               (every planned move's: the recorded transits of 2026-12-05 stepped at most 3.5 N.m)
+    the turn   about a level axis through the camera's optical centre (fork_wiggle.axis_for: the level axis nearest
+               the image's columns, so the image moves sideways; with the camera level, the level axis across its
+               view), whatever the fork's orientation -- pointing down over the bowl or level. Not about the tines (the
+               bowl's pieces just behind the tips would barely move), not about the camera's own axis (the background
+               near the tips would barely move): a pure rotation moves every background point about f x angle,
+               whatever its depth -- the pieces under the tips as much as the wall. amplitude_deg out and back as a
+               raised cosine, at frequency_hz as asked: the arm's caps (motion.joint_accel_dps2 45, max_dps) stretch
+               it (3 deg: ~1.4 s on Snorlax). Planned (continuous IK, every limited joint joint_margin_deg from its
+               limit, the arm's world checks with the bowl exempt) before it moves; refused: nothing moved, unsure.
+               Guarded by the torque step at guards.torque_step_nm.free_space (recorded transits: at most 3.5 N.m)
     capture    a thread reading the camera's newest frame after the last one it got (Camera.frame(after=...)), from
-               just before the turn to just after it: every frame the camera delivers (15 fps); a late or dropped
-               frame shows as a gap in the arrival times (counted, logged) and only makes that pair's motion bigger
-    motion     per consecutive pair, how far the background moved (px): phase correlation over the frame with the tines'
-               region and the fingers' block masked out; where the background has too little texture to read, the
-               turn's own angle between the frames' arrival times times the focal length. Pairs that moved at least
-               gate_px are the ones scored; fewer than min_pairs of them: unsure
-    score      per pixel and moving pair, |frame difference| / gradient: about how many px the edge there moved; an edge
-               (median gradient over gmin) that moved under rigid_px_per_frame (median over the moving pairs) is
-               rigid. Excess: rigid pixels in the box past the tips (box_px round utensil.tip_px) that are not within
-               ref_dilate_px of the empty reference's rigid pixels (the grip moves the tines a few px between picks)
+               lead_s before the turn to lead_s after it: every frame the camera delivers (15 fps); a late or
+               dropped frame shows as a gap in the arrival times (counted, logged)
+    motion     per pair of frames pair_stride apart, the background's shift (dy, dx), sub-pixel, by phase correlation
+               over the frame with the tines' region and the fingers' block masked out. Pairs it moved at least
+               gate_px are scored (a pair the image cannot read -- too little texture -- is not); fewer than
+               min_pairs: unsure
+    score      per pixel and scored pair: |frame j - frame i shifted by the background's d| minus |frame j - frame i|
+               -- positive where the pixel stayed put rather than moving with the background; over evidence_grey
+               (median over the pairs) on an edge (median gradient over gmin): on the fork. An edge lying along the
+               turn's motion looks the same either way and is not counted (a single-axis turn's blind spot: the
+               bowl's such edges read as still otherwise); a piece swaying a pixel on the tines still differs from
+               the background's several. Excess: such pixels in the box past the tips (box_px round utensil.tip_px)
+               not within ref_dilate_px of the empty reference's (the grip moves the tines a few px between picks)
     verdict    excess <= empty_max_px: empty; under small_max_px: small (a scrap, or a piece low on the tines);
-               else food. No reference, too little motion, the turn refused or the camera failing: unsure (the
-               caller carries on as before). The engine (Feeding._pick_checked): empty -> another piece stabbed,
-               small -> one more stabbed onto it
+               else food. No reference, too little motion, the turn refused or the camera failing: unsure. What a
+               bite does with it: Tries (empty -> another piece, small -> one more onto it)
+    reference  the same turn with the fork known empty, at the kind of pose the checks run at (the engine:
+               food_detect_start right after the fork pick, the fork pointing down over the bowl). Taken elsewhere
+               (another background) it reads the bowl's edges as food: simulated, 27-146 px on an empty fork
+
+The calls (a pick-up sequence uses these and nothing else): food_check.wiggle_reference(robot, arm) -> bool;
+food_check.wiggle_check(robot, arm, where) -> (verdict, excess px, why); Tries() -> .stabbed(), .decide(verdict, xy,
+why, said) -> GO / ANOTHER / TOP_UP / GIVE_UP (.say: the step's text, .message: the question's).
 
 Every call saves into the run record (wiggle_<n>_<kind>/): the frames (frame_<k>.jpg), the rigid map, the excess map,
 a contact strip (the mean | rigid | the reference's | excess), and wiggle.json (verdict, score, the per-pair motion,
 the frames' arrival gaps, the turn's timing); one log line; the events fork_wiggle, and the engine's food_check (after
 "lift").
 
-Measured offline on 2026-12-05/06 frames (tests/unit_fork_wiggle.py; the analysis with the robot evidence): with the
-background moving >= 2 px/frame over >= 7 pairs, an empty fork 0 excess px (both bags' approaches, three empty
-stabs of a seated meal), a cube 389-1139 (bags' transits), a piece sitting low on the tines 9-154 (2 Hz crops of a
-meal's lift, the weakest case; firm pieces there 86-154). Hence empty_max_px 3 (that piece never reads empty)
-and small_max_px 60 (it reads small, the firm pieces food). No full-rate frames exist yet at the lift's end with the
-level fork: tune both from the run record's wiggle_<n>_check/wiggle.json.
+Measured offline (tests/unit_fork_wiggle.py): on the 2026-12-05 bags (10 fps, a cube stabbed by hand) empty forks 0
+excess px, cubes in transit 595-1561; simulated from those frames (the turn's homography on a still frame, the fork's
+own pixels kept) with the fork pointing down over the bowl, 3 deg about the level axis, the reference the same turn
+over the bowl another time: empty forks over two bowls and the table 0-7, a cube 596. No small piece at full rate yet.
 """
 
 from __future__ import annotations
@@ -109,7 +115,13 @@ def roi_box(shape, tip_px, box_px) -> tuple[int, int, int, int]:
 
 
 def shift(a: np.ndarray, b: np.ndarray, mask: np.ndarray) -> tuple[float, float]:
-    """(px moved from a to b, confidence) by phase correlation over mask's pixels (the rest set to their mean),
+    """(px moved, confidence): see shift_v."""
+    dy, dx, c = shift_v(a, b, mask)
+    return math.hypot(dy, dx), c
+
+
+def shift_v(a: np.ndarray, b: np.ndarray, mask: np.ndarray) -> tuple[float, float, float]:
+    """(dy, dx, confidence): b(x) ~ a(x - d), px, by phase correlation over mask's pixels (the rest set to their mean),
     a Hann window, half resolution. Confidence: the peak over the correlation surface's spread (~>8: textured)."""
     a, b, m = a[::2, ::2], b[::2, ::2], mask[::2, ::2]
     win = np.outer(np.hanning(a.shape[0]), np.hanning(a.shape[1])).astype(np.float32) * m
@@ -117,12 +129,18 @@ def shift(a: np.ndarray, b: np.ndarray, mask: np.ndarray) -> tuple[float, float]
     fb = np.fft.rfft2((b - b[m].mean()) * win)
     x = fa.conj() * fb
     r = np.fft.irfft2(x / (np.abs(x) + 1e-6), s=a.shape)
-    k = int(np.argmax(r))
-    dy, dx = np.unravel_index(k, r.shape)
-    dy = dy - r.shape[0] if dy > r.shape[0] // 2 else dy
-    dx = dx - r.shape[1] if dx > r.shape[1] // 2 else dx
+    H, W = r.shape
+    ky, kx = np.unravel_index(int(np.argmax(r)), r.shape)
+
+    def vertex(lo, c, hi):                                # (the peak's sub-pixel offset: a parabola through 3)
+        d = lo - 2.0 * c + hi
+        return 0.0 if abs(d) < 1e-12 else 0.5 * (lo - hi) / d
+    dy = ky + vertex(r[(ky - 1) % H, kx], r[ky, kx], r[(ky + 1) % H, kx])
+    dx = kx + vertex(r[ky, (kx - 1) % W], r[ky, kx], r[ky, (kx + 1) % W])
+    dy = dy - H if dy > H / 2 else dy
+    dx = dx - W if dx > W / 2 else dx
     conf = float((r.max() - r.mean()) / (r.std() + 1e-9))
-    return 2.0 * math.hypot(float(dx), float(dy)), conf
+    return 2.0 * float(dy), 2.0 * float(dx), conf
 
 
 def bg_mask(shape, roi) -> np.ndarray:
@@ -136,15 +154,17 @@ def bg_mask(shape, roi) -> np.ndarray:
     return m
 
 
-def motion(grays: list, roi, conf_min: float) -> tuple[list, list]:
-    """Per consecutive pair: (px the background moved, or None where it could not be read; the confidences)."""
+def motion(grays: list, roi, conf_min: float, stride: int = 1) -> tuple[list, list, list]:
+    """Per pair (i, i + stride): (px the background moved, or None where it could not be read; its (dy, dx); the
+    confidences)."""
     m = bg_mask(grays[0].shape, roi)
-    px, cf = [], []
-    for a, b in zip(grays, grays[1:]):
-        d, c = shift(a, b, m)
-        px.append(d if c >= conf_min else None)
+    px, dv, cf = [], [], []
+    for a, b in zip(grays, grays[stride:]):
+        dy, dx, c = shift_v(a, b, m)
+        px.append(math.hypot(dy, dx) if c >= conf_min else None)
+        dv.append((dy, dx) if c >= conf_min else None)
         cf.append(c)
-    return px, cf
+    return px, dv, cf
 
 
 def _grad(g: np.ndarray) -> np.ndarray:
@@ -152,21 +172,24 @@ def _grad(g: np.ndarray) -> np.ndarray:
     return np.hypot(ndi.sobel(g, 1), ndi.sobel(g, 0))      # (8 x the per-pixel slope)
 
 
-def rigid_map(grays: list, pairs: list, roi, gmin: float, vmax: float) -> np.ndarray:
-    """Rigid edges in and round the box (full-image bool): blurred 1.5 px; per moving pair (i, i+1), |difference| /
-    (gradient / 8 + 0.5) ~ px moved; median over the pairs < vmax, and the median gradient > gmin."""
+def rigid_map(grays: list, pairs: list, shifts: list, roi, gmin: float, evidence: float) -> np.ndarray:
+    """Edges in and round the box that do not move with the background (full-image bool). Per scored pair (i, j) and
+    its background shift d: |g_j - g_i| (the pixel stayed put) against |g_j - g_i shifted by d| (it moved with the
+    background), blurred 1.5 px; the second minus the first, median over the pairs, over `evidence` grey levels, and
+    the median gradient over gmin. An edge lying along the turn's motion looks the same either way (no evidence: not
+    counted), and a piece that sways a pixel on the tines still disagrees with the background's several."""
     from scipy import ndimage as ndi
     H, W = grays[0].shape
     x1, y1, x2, y2 = roi
-    pad = 12
+    pad = 24
     X1, Y1, X2, Y2 = max(0, x1 - pad), max(0, y1 - pad), min(W, x2 + pad), min(H, y2 + pad)
     use = sorted({i for p in pairs for i in p})
     g = {i: ndi.gaussian_filter(grays[i][Y1:Y2, X1:X2], 1.5) for i in use}
-    G = {i: _grad(g[i]) for i in use}
-    v = np.median(np.stack([np.abs(g[j] - g[i]) / (0.5 * (G[i] + G[j]) / 8.0 + 0.5) for i, j in pairs]), 0)
-    Gm = np.median(np.stack([G[i] for i in use]), 0)
+    E = np.median(np.stack([np.abs(g[j] - ndi.shift(g[i], d, order=1, mode="nearest")) - np.abs(g[j] - g[i])
+                            for (i, j), d in zip(pairs, shifts)]), 0)
+    Gm = np.median(np.stack([_grad(g[i]) for i in use]), 0)
     out = np.zeros((H, W), bool)
-    out[Y1:Y2, X1:X2] = (v < vmax) & (Gm > gmin)
+    out[Y1:Y2, X1:X2] = (E > evidence) & (Gm > gmin)
     return out
 
 
@@ -199,26 +222,22 @@ def judge(n_excess: int | None, n_moving: int, has_ref: bool, W=None) -> tuple[s
 
 
 def analyse(frames: list, times: list, predicted_px=None, W=None, tip_px=None, ref_rigid=None) -> dict:
-    """The frames of one wiggle -> {rigid, pairs (scored), px (per pair, measured or predicted), excess, ...}. Pure:
-    the same on the robot and on recorded frames. predicted_px(t0, t1): the turn's own px between two times (or
-    None)."""
+    """The frames of one wiggle -> {rigid, pairs (scored), px (per pair, None: not read), excess, ...}. Pure: the
+    same on the robot and on recorded frames. predicted_px: kept for callers, not used (the test needs the shift's
+    direction, which only the image gives)."""
     W = W or _W()
     tip = tip_px if tip_px is not None else _tip_px()
     grays = [gray(f) for f in frames]
     roi = roi_box(grays[0].shape, tip, [int(v) for v in W.box_px])
-    px, cf = motion(grays, roi, float(W.conf_min)) if len(grays) > 1 else ([], [])
-    src = []
-    for k, d in enumerate(px):
-        if d is None and predicted_px is not None:
-            px[k] = predicted_px(times[k], times[k + 1])
-            src.append("turn")
-        else:
-            src.append("image" if d is not None else "none")
-    pairs = [(k, k + 1) for k, d in enumerate(px) if d is not None and d >= float(W.gate_px)]
+    st = int(W.get("pair_stride", 1))
+    px, dv, cf = motion(grays, roi, float(W.conf_min), st) if len(grays) > st else ([], [], [])
+    src = ["image" if d is not None else "none" for d in px]     # (the test needs the shift's direction: a pair
+    pairs = [(k, k + st) for k, d in enumerate(px) if d is not None and d >= float(W.gate_px)]   # the image could
+    shifts = [dv[k] for k, _ in pairs]                           # not read is not scored)
     out = dict(roi=roi, px=px, conf=cf, src=src, pairs=pairs, n_moving=len(pairs), rigid=None, excess=None,
                excess_map=None)
     if pairs:
-        out["rigid"] = rigid_map(grays, pairs, roi, float(W.gmin), float(W.rigid_px_per_frame))
+        out["rigid"] = rigid_map(grays, pairs, shifts, roi, float(W.gmin), float(W.evidence_grey))
         if ref_rigid is not None:
             out["excess"], out["excess_map"] = excess(out["rigid"], ref_rigid, roi, int(W.ref_dilate_px))
     return out
@@ -239,10 +258,10 @@ def axis_for(Rc: np.ndarray, mode: str) -> np.ndarray:
         return up
     if mode not in ("auto", "horizontal"):
         raise ValueError("food_check.wiggle.axis is auto, vertical or horizontal, not %r" % mode)
-    a = np.cross(up, z)
-    if np.linalg.norm(a) < 1e-6:                          # (straight down: the image's own x, made level)
-        a = Rc[:, 0] - (Rc[:, 0] @ up) * up
-    return a / np.linalg.norm(a)
+    a = Rc[:, 1] - (Rc[:, 1] @ up) * up                 # (the level axis nearest the image's columns: the image moves
+    if np.linalg.norm(a) < 0.3:                           # sideways; the camera level: its y is near vertical, and the
+        a = np.cross(up, z)                               # level axis across its view is taken, the image moving up and
+    return a / np.linalg.norm(a)                          # down)
 
 
 def _rot(axis, deg: float) -> np.ndarray:
@@ -278,14 +297,22 @@ def plan(arm, q0=None, W=None) -> dict:
     cycles = max(1, int(math.ceil(float(W.duration_s) * f - 1e-9)))
     period = 1.0 / f
     dt = float(M.trajectory_sample_s)
-    n = max(8, int(math.ceil(period * cycles / dt)))
+    half = max(4, int(math.ceil(0.5 * period / dt)))     # (the way out planned; the way back is it reversed: the
+    n = 2 * half * cycles                                 # raised cosine is symmetric, and the turn ends on the very
+    #                                                       joints it started from -- the 7-joint arm's IK would drift
+    #                                                       up to a degree or two in its null space)
 
     def at(s):
-        Rw = _rot(ax, angle_at(s * period * cycles, amp, period, cycles))
+        Rw = _rot(ax, angle_at(s * 0.5 * period, amp, period, 1))
         return o + Rw @ (T0 - o), Rw @ R0
-    path, why = arm.homotopy(q0, at, n)
-    if path is None:
+    out, why = arm.homotopy(q0, at, half)
+    if out is None:
         raise Refused("the wiggle: %s -- nothing moved" % why)
+    cycle = [[float(v) for v in q] for q in out] + [[float(v) for v in q] for q in out[-2::-1]]
+    cycle[-1] = list(q0)
+    path = list(cycle)
+    for _ in range(cycles - 1):
+        path += cycle[1:]
     lo = min(arm.margin(q) for q in path)
     if lo < float(W.joint_margin_deg):
         raise Refused("the wiggle: a limited joint %.1f deg from its limit (at least %.1f) -- nothing moved"
@@ -417,7 +444,7 @@ def take_reference(robot, arm) -> bool:
     return ok
 
 
-def check(robot, arm) -> tuple[str, int | None, str]:
+def check(robot, arm, where: str = "lift") -> tuple[str, int | None, str]:
     """(verdict FOOD / SMALL / EMPTY / UNSURE, excess px or None, why): the wiggle now, against this meal's reference.
     Unsure, nothing raised, where the turn is refused before it moves or the frames cannot be read; a stop of the
     turn itself (a guard, the e-stop: MoveError) and a cancel go through."""
@@ -427,7 +454,7 @@ def check(robot, arm) -> tuple[str, int | None, str]:
         v, why, got, a = UNSURE, "no wiggled reference of the empty fork this meal", None, None
     else:
         try:
-            got = run(robot, arm, "the wiggle, food on the fork?")
+            got = run(robot, arm, "the wiggle, food on the fork? (%s)" % where)
             a = analyse(got["frames"], got["times"], _predict(got["plan"], got["t0"]), ref_rigid=_ref["rigid"])
             v, why = judge(a["excess"] if a["excess"] is not None else 0, a["n_moving"], True, W)
         except Exception as e:  # noqa: BLE001
@@ -439,15 +466,72 @@ def check(robot, arm) -> tuple[str, int | None, str]:
     moving = a["n_moving"] if a is not None else 0
     med = float(np.median([d for d in a["px"] if d is not None])) if a is not None and any(
         d is not None for d in a["px"]) else None
-    log.info("  fork food after the lift (wiggle): %s (excess %s px; empty <= %d, small < %d; background %s px/frame "
-             "median, %d pairs >= %.1f; %d frames, %d late; %s) %.1f s", v.upper(), "-" if n is None else n,
+    log.info("  fork food at %s (wiggle): %s (excess %s px; empty <= %d, small < %d; background %s px/frame "
+             "median, %d pairs >= %.1f; %d frames, %d late; %s) %.1f s", where, v.upper(), "-" if n is None else n,
              int(W.empty_max_px), int(W.small_max_px), "-" if med is None else "%.1f" % med, moving, float(W.gate_px),
              len(got["frames"]) if got else 0, _gaps(got["times"], float(W.fps)) if got else 0, why, time.time() - t)
-    _save("check", got, a, dict(verdict=v, why=why, excess_px=n, seconds=round(time.time() - t, 2)))
+    _save("check", got, a, dict(verdict=v, why=why, excess_px=n, where=where, seconds=round(time.time() - t, 2)))
     from rammp_feeding import food_check                # (the label mode's event reads the last check)
     food_check.LAST.clear()
-    food_check.LAST.update(after="lift", verdict=v, score=n, why=why + " (wiggle)", t=time.time())
+    food_check.LAST.update(after=where, verdict=v, score=n, why=why + " (wiggle)", t=time.time())
     return v, n, why
+
+
+# ------------------------------------------------------------------ what a bite does with the verdicts
+GO, ANOTHER, TOP_UP, GIVE_UP = "go", "another", "top_up", "give_up"
+
+
+class Tries:
+    """One bite's stabs and what to do after each check (food_check.wiggle.retry / top_up / max_tries), the failed
+    spots kept clear in perception.rank. A pick-up sequence calls stabbed() after each stab and decide(verdict, xy)
+    after each check (or after the person says the fork is empty: decide(EMPTY, xy, said="no_food")):
+
+      GO        food, unsure, or small after its top-up (or with top_up off): on to the user
+      ANOTHER   empty, tries left (retry on): back over the bowl, look again, stab (the spot avoided); say: the step's
+                text
+      TOP_UP    small, once a bite, a stab left: back over the bowl, stab one more onto it; say: the step's text
+      GIVE_UP   empty with no tries left (or retry off): the question; message: its sentence (code pickup_empty)
+
+    Every ANOTHER writes bite_failed (code pickup_retry, stage wiggle); TOP_UP the event top_up."""
+
+    def __init__(self):
+        W = _W()
+        self.max = int(W.max_tries)
+        self.retry, self.top_up = bool(W.get("retry", True)), bool(W.get("top_up", True))
+        self.n, self.topped, self.say, self.message = 0, False, None, None
+
+    def stabbed(self) -> None:
+        from rammp_feeding import perception
+        self.n += 1
+        perception.picked_bite()                         # (the failed spots age by the meal's stabs)
+
+    def decide(self, verdict: str, xy=None, why: str = "", said: str | None = None) -> str:
+        from rammp_feeding import perception, record
+        self.say = self.message = None
+        if verdict in (FOOD, SMALL) and xy is not None:
+            perception.picked_near(xy)                   # (a piece came up from there: the spot is clear again)
+        if verdict == EMPTY:
+            if xy is not None:
+                perception.avoid(xy)
+            if self.retry and self.n < self.max:
+                log.warning("  the fork came up empty (stab %d of %d%s: %s) -- another piece", self.n, self.max,
+                            ", said %s" % said if said else "", why)
+                try:
+                    record.event("bite_failed", code="pickup_retry", stage="wiggle", tries=self.n, said=said,
+                                 message="the fork came up empty: " + why)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.say = "That one didn't come up. Trying another piece."
+                return ANOTHER
+            self.message = ("Couldn't pick a piece up after %d tries." % self.n if self.n > 1 else
+                            "Couldn't pick that piece up.")
+            return GIVE_UP
+        if verdict == SMALL and self.top_up and not self.topped and self.n < self.max:
+            log.info("  a small piece on the fork (%s) -- one more stabbed onto it", why)
+            record.event("top_up", tries=self.n, why=why)
+            self.topped, self.say = True, "A small piece. Adding another to it."
+            return TOP_UP
+        return GO
 
 
 # ------------------------------------------------------------------ the run record
