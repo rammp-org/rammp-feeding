@@ -325,7 +325,8 @@ Error codes: `bowl_not_found`, `perception_failed`, `no_pickable_piece`, `pickup
 `no_bite`, `presentation_refused`, `move_failed`, `robot_unavailable`, `not_set_up`, `fork_not_found`,
 `fork_pickup_failed`, `fork_putdown_failed`, `not_lined_up` (from 0.8.4, recoverable: box opening's code for a
 line-up that ended without the user in place), `bowl_out_of_reach` (from 0.8.6, recoverable: the bowl found, the move
-over it refused). A cancel stops the move in flight and waits for the arm to settle.
+over it refused), `no_session_token` (from 0.8.30, recoverable: run orchestrated and the goal carried an all-zero
+token, so no panel could be shown; refused before anything moves). A cancel stops the move in flight and waits for the arm to settle.
 
 The fork's pick and put-back (both actions; `rammp pick-fork` and `rammp put-fork` by hand). The pick: the
 fingers go closed into the opening on the fork's block, open there, lift it, and take it out through the holder's open
