@@ -201,7 +201,8 @@ def stale(arm: Arm, p: dict, now_thumb: np.ndarray | None) -> str | None:
 def _guard(robot, label: str, R) -> force.ForceGuard:
     """The force along the fork (its axis), armed before the move: the zero refused (stale or unsettled: MoveError,
     nothing moved) as every guarded move's is."""
-    return force.ForceGuard(robot, label, axis=axis(R), along_n=float(K("above_food_n", 3.0))).start()
+    return force.ForceGuard(robot, label, axis=axis(R), along_n=float(K("above_food_n", 3.0)),
+                            settle=False).start()                  # (table-side: the food in its bowl)
 
 
 def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:

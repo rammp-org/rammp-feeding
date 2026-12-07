@@ -517,7 +517,7 @@ def main(argv=None) -> int:
     ap.add_argument("--json", help="the rows and the summary here")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="a setting over the config's (YAML value; e.g. utensil.pick.torque_bottomed_within_m=null "
-                         "for the rule before 0.8.38)")
+                         "for the rule before 0.8.39)")
     o = ap.parse_args(argv)
     conf = yaml.safe_load(Path(o.config_from, "config.yaml").read_text()) if o.config_from else None
     if o.set:

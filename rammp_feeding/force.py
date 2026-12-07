@@ -63,6 +63,9 @@ def _err():
 
 
 SETTLE_ZERO = False          # force.moving.settle_zero's default (an older config file without it)
+# force.moving.no_settle_labels' default: the guards built in other packages (rammp-drinking) whose zero need not wait,
+# by label -- table-side moves only, never one toward or at a person. Feeding's own table-side guards pass settle=False.
+NO_SETTLE_LABELS = ("into the handle", "re-seat in the handle", "set the cup down")
 
 
 class Unsettled(MoveError):
@@ -152,7 +155,7 @@ class ForceGuard:
                  baseline_s: Sequence[float] | None = None, now_samples: int | None = None,
                  blank_s: float | None = None, axis_of=None, settle: bool | None = None):
         self.robot, self.label = robot, label
-        self.settle = settle                          # (start(): see there; None: force.moving.settle_zero's rule)
+        self.settle = settle                          # (start()/settles(): False only for a table-side move)
         self.axis_of = axis_of                        # (q, deg) -> the way the move goes there, where it turns on the way
         MV = cfg.force.get("moving", None) or {}
         if baseline_s is None and bool(MV.get("use", False)):           # (every guard on the moving baseline)
@@ -176,22 +179,31 @@ class ForceGuard:
         self._recent: list[np.ndarray] = []           # force.smooth_samples' window (1, the default: each reading alone)
 
     def start(self, wait_s: float | None = None) -> "ForceGuard":
-        """The zero (zero(): waits up to wait_s, None: force.zero_wait_s, for readings that spread too much). A guard
-        on a moving baseline judges each reading against its own recent past, never against the zero (it cancels), so
-        its zero is taken at once whatever the readings' spread (fresh ones still needed) unless settle is true or
-        force.moving.settle_zero is (the moves at a person pass settle=True: the approach, the back-off -- there the
-        wait is the user letting go). Snorlax 12-05..07: 49 zero waits, median 0.2-0.3 s, none refused."""
-        settle = self.settle
-        if settle is None:
-            settle = self.baseline_s is None or bool((cfg.force.get("moving", None) or {}).get(
-                "settle_zero", SETTLE_ZERO))
-        if not settle:
+        """The zero (zero(): waits up to wait_s, None: force.zero_wait_s, for readings that spread too much: someone
+        touching the tool, or the arm still settling). A guard on a moving baseline judges each reading against its
+        own recent past, never against the zero (it cancels), so a table-side one may take its zero at once whatever
+        the readings' spread (fresh ones still needed): only when its caller says settle=False, or (settle None) its
+        label is one of force.moving.no_settle_labels (other packages' table-side guards). Every other guard waits:
+        the approach, the hold at the mouth, the back-off and any guard not known to be table-side.
+        force.moving.settle_zero true: every guard waits. Snorlax
+        12-05..07: 49 zero waits, median 0.2-0.3 s, none refused."""
+        if not self.settles():
             self.base = _zero(self.robot, self.label, spread_check=False)
             self.t0 = time.time()
             return self
         self.base = zero(self.robot, self.label, wait_s)
         self.t0 = time.time()
         return self
+
+    def settles(self) -> bool:
+        """Whether start() waits for the readings to settle (see there)."""
+        MV = cfg.force.get("moving", None) or {}
+        if self.baseline_s is None or bool(MV.get("settle_zero", SETTLE_ZERO)):
+            return True
+        if self.settle is not None:
+            return bool(self.settle)
+        labels = MV.get("no_settle_labels", None)
+        return self.label not in (NO_SETTLE_LABELS if labels is None else tuple(labels))
 
     def force(self) -> tuple[float, np.ndarray]:
         """(arrival, the force from the zero, N); RobotError when stale or NaN."""
@@ -405,7 +417,8 @@ def touch(arm, direction, max_travel_m: float, label: str, *, mps: float | None 
     across_n = TC.get("across_n", None) if across_n is None else across_n
     g = ForceGuard(arm.robot, label, axis=d, along_n=along_n, across_n=across_n,
                    baseline_s=TC.get("baseline_s", None) if baseline_s is None else baseline_s,
-                   now_samples=TC.get("now_samples", None), blank_s=TC.get("blank_s", None)).start()
+                   now_samples=TC.get("now_samples", None), blank_s=TC.get("blank_s", None),
+                   settle=False).start()                           # (table-side: the table, the holder's floor)
     try:
         arm.straight(end, R0, mps, label, inside=inside, carrying=carrying, impedance=impedance, check=g,
                      torque_limit=float(TC.torque_limit_nm if torque_limit is None else torque_limit))

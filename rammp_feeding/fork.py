@@ -1135,7 +1135,8 @@ def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) ->
     g = None
     if force.on("force.stand.use"):
         g = force.ForceGuard(arm.robot, label, axis=np.asarray(T, float) - arm.tool()[0],
-                             along_n=float(cfg.force.stand.along_n), across_n=float(cfg.force.stand.across_n)).start()
+                             along_n=float(cfg.force.stand.along_n), across_n=float(cfg.force.stand.across_n),
+                             settle=False).start()                 # (table-side: the holder, the stand)
     try:
         _straight(arm, T, R, float(p.insert_mps), label, check, impedance=p.get("impedance", None), guard=g)
     except MoveError as e:

@@ -323,13 +323,16 @@ measurement until the retract reaches food_detect_start (from 0.8.6): dropped th
 unless the arm is still at the user. The put-back, home and the next action never plan with them.
 
 **Guards' zeros** (from 0.8.6): readings that spread more than `force.zero_spread_n` are waited on for up to
-`force.zero_wait_s` (3 s) before the move is refused. From 0.8.38 a guard on a moving baseline (`force.moving.use`)
-takes its zero at once, whatever the spread (fresh readings still needed), unless `force.moving.settle_zero` (`false`)
-is on; the approach and the back-off always wait, and so do guards on a fixed zero (the sip's hold) and the plunge
-(its zero is the payload). The records of 12-04..07 held 49 waits (median 0.2-0.33 s, longest 1.8 s, none refused);
-replayed, the moving baseline judges the same with or without them. The poke checks fresh readings only.
+`force.zero_wait_s` (3 s) before the move is refused. From 0.8.39 a table-side guard on a moving baseline (`force.moving.use`)
+takes its zero at once, whatever the spread (fresh readings still needed): feeding's own pass `settle=False` (the
+opening, the seat, the stand, the poke, `force.touch`), and guards built elsewhere opt out by label in
+`force.moving.no_settle_labels` (rammp-drinking's "into the handle", "re-seat in the handle", "set the cup down").
+Every other guard waits, whoever builds it: the approach, the sip's hold at the mouth, both back-offs, the plunge, and
+any guard not known to be table-side. `force.moving.settle_zero` true makes every zero wait. The records of 12-04..07
+held 49 waits (median 0.2-0.33 s, longest 1.8 s, none refused); replayed, the moving baseline judges the same with or
+without them. The poke checks fresh readings only.
 
-**The fork's floor by torque** (from 0.8.38): the insert into the holder's opening stopped by the joint-torque guard
+**The fork's floor by torque** (from 0.8.39): the insert into the holder's opening stopped by the joint-torque guard
 within `utensil.pick.torque_bottomed_within_m` (0.008 m; `null`: a failed pick, as before) above `insert_m` is the
 fingers bottomed out and the pick goes on. 12-05..07: the torque stops at the opening sat 38.8-39.7 mm under the rim
 for an `insert_m` of 40 mm and a socket floor at 38 mm. `python3 -m rammp_feeding.guard_replay RUNS --truth

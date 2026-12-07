@@ -1,6 +1,6 @@
 """The guards replayed on records from Snorlax (rammp_feeding.guard_replay; tests/data/guard_records: the numeric traces
 of nine guarded moves of 2026-12-06/07, copied from the robot's run folders with their config.yaml and move events,
-no images), and the two guard changes of 0.8.38: a torque stop at the opening's floor is the fingers bottomed out
+no images), and the two guard changes of 0.8.39: a torque stop at the opening's floor is the fingers bottomed out
 (utensil.pick.torque_bottomed_within_m), and a guard on a moving baseline takes its zero at once
 (force.moving.settle_zero) -- the approach and the back-off still wait. (python3 tests/unit_guard_replay.py)"""
 
@@ -71,7 +71,7 @@ class Replay(unittest.TestCase):
 
     def test_a_torque_stop_at_the_openings_floor_is_bottomed(self):
         """15:30 on 12-07: both picks stopped by joint 4's torque step 1.3-1.5 mm above insert_m (the floor):
-        intended with utensil.pick.torque_bottomed_within_m, a failed pick without it (as before 0.8.38). The lift
+        intended with utensil.pick.torque_bottomed_within_m, a failed pick without it (as before 0.8.39). The lift
         held by the block in the stand (05:54) stays a stop."""
         new = one(rows(), "20261207_153013_pick_fork", "into_the_opening")
         tq = [r for r in new if r["family"] == "torque_fork" and r["stop"]]
@@ -130,6 +130,48 @@ class SettleZero(unittest.TestCase):
                              settle=True).start()
         with self.assertRaises(force.Unsettled):
             force.ForceGuard(_Readings(4.0), "the sip", axis=[1, 0, 0], along_n=2.0).start()
+
+    def test_a_guard_not_known_to_be_table_side_waits(self):
+        """Any guard built with settle None (this package's or rammp-drinking's) waits unless its label is a known
+        table-side one: the sip's approach, the hold at the mouth, both back-offs, a guard nobody listed."""
+        for label in ("approach", "the sip", "back to drink_deliver", "back to the delivery look", "lift the fork",
+                      "a guard added later"):
+            g = force.ForceGuard(_Readings(4.0), label, axis=[1, 0, 0], along_n=2.0, baseline_s=(0.2, 0.5))
+            self.assertTrue(g.settles(), label)
+            with self.assertRaises(force.Unsettled, msg=label):
+                g.start()
+        self.assertFalse(force.ForceGuard(_Readings(4.0), "approach", axis=[1, 0, 0], along_n=2.0,
+                                          baseline_s=(0.2, 0.5), settle=False).settles())   # (said outright only)
+
+    def test_the_table_side_lists_name_no_move_at_a_person(self):
+        """force.moving.no_settle_labels (the config's and the code's): table-side moves only."""
+        conf = yaml.safe_load((Path(force.__file__).resolve().parents[1] / "config" / "rammp.yaml").read_text())
+        for labels in (force.NO_SETTLE_LABELS, conf["force"]["moving"]["no_settle_labels"]):
+            self.assertTrue(labels)
+            for label in labels:
+                self.assertFalse(any(w in label for w in ("approach", "sip", "back", "mouth", "user", "face", "deliver",
+                                                          "bite", "hold")), label)
+
+    def test_only_table_side_moves_opt_out_in_the_source(self):
+        """settle=False appears only in the table-side guards' functions; the approach and the back-off say
+        settle=True."""
+        import ast
+        allowed = {("fork.py", "_into"), ("poke.py", "_guard"), ("force.py", "touch")}
+        found = set()
+        for src in Path(force.__file__).resolve().parent.glob("*.py"):
+            tree = ast.parse(src.read_text())
+            for fn in ast.walk(tree):
+                if not isinstance(fn, ast.FunctionDef):
+                    continue
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.keyword) and node.arg == "settle" and \
+                            isinstance(node.value, ast.Constant) and node.value.value is False:
+                        found.add((src.name, fn.name))
+        self.assertEqual(found, allowed)
+        from rammp_feeding import deliver
+        import inspect
+        for f in (deliver.approach_guard, deliver._back_off_zero):
+            self.assertIn("settle=True", inspect.getsource(f), f.__name__)
 
     def test_stale_readings_still_refuse(self):
         class Stale:
