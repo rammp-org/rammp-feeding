@@ -860,3 +860,19 @@ node:                           # the node's feed action (rammp_feeding/engine.p
     crop: true                  # framed on the bowl (its rim as this meal read it, from the pose now); false: whole frame
     crop_margin: 0.35           # round the rim, this fraction of its radius
     ring_radius_m: 0.012        # the ring on the piece's top (about a 20-25 mm cube's)
+
+held_state:                     # what the gripper holds (rammp_feeding/held_state.py), for both engines: the
+  use: true                     # orchestrator's gripper.holding checked against the fingers -- at activate, at every
+                                # registration and before start_meal, finish_feeding (and drinking's actions). Never an
+                                # engine's own file: 2026-12-07 utensil_state.json said the fork held after a person
+                                # took it out by hand. false: the activate's snapshot only, the fingers not read
+  service: /rammp_orchestrator/get_world_state   # GetWorldState (empty request, snapshot_json) ...
+  timeout_s: 0.5                # ... waited this long, else the activate's snapshot; neither: not known, never guessed
+  closed_min: 0.85              # the fingers at or past this (0 open .. 1 closed; gripper_closed 0.9 less lock_margin):
+  open_max: 0.05                # closed on nothing -- or at or under this (opened fully): nothing in them
+  fork_tol: 0.05                # the fork: within this of where its hold put them (utensil_state.json held_meal_at,
+  fork_at: 0.60                 # else held_at; else fork_at -- Snorlax 0.5965 over 8 picks)
+  cup_stop: [0.44, 0.56]        # the cup: drinking.grasp.seat's seated band (0.49-0.545), 0.05 wider open (a carried
+                                # cup creeps them open: drinking.grasp.held_check.tol) and 0.015 closed. In both this
+                                # and the fork's: which one is not told from the fingers alone
+  fingers_max_age_s: 1.0        # outside an action (activate, registration): /gripper_state older than this, not read

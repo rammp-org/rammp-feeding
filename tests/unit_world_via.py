@@ -66,6 +66,7 @@ class WorldVia(unittest.TestCase):
 
     def meal(self):
         """The meal's world at the mouth: the table, the bowl, the person (turned 20 deg), the stand, the pedestal."""
+        fork.set_held(True)
         fork.save_state(dict(holding=True, stand=self.stand))
         scene.measured_mouth(np.array([0.30, 0.55, 0.62]), np.array([math.sin(math.radians(20)), -1.0, 0.0]))
         return scene.world()

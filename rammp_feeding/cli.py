@@ -412,6 +412,11 @@ def main(argv=None) -> int:
     try:
         # (the arm's model; the tip model -- the measurements and the wrist camera's camera_info -- wherever a command
         # uses it: not where the arm is, the direct move home, a capture, or the measurement of the camera's mount)
+        if cfg.get("utensil.pick.use", False) and (a.command in ("pick-fork", "put-fork", *JOG_ARGS) or
+                                                   a.command == "home" and not a.direct):
+            from rammp_feeding import fork          # (the fork in the gripper: the fingers say, no orchestrator here --
+            fork.held_from_fingers(robot.gripper_position,   # never utensil_state.json's breadcrumb)
+                                   strict=a.command in ("pick-fork", "put-fork") and not a.start_at)
         if a.command == "find-fork":                 # (the wrist camera, without the fork's measurements)
             from rammp_feeding.fork import AtStand
             arm = Arm(robot, held=AtStand())

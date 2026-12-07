@@ -1225,6 +1225,7 @@ class ForkPick(unittest.TestCase):
         site(self.sc)
         self.robot = FakeRobot(self.sc, scene.captured("home"))
         self.arm = Arm(self.robot)
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         self.P = cfg.utensil.pick
         self.in_hole = np.asarray(self.sc.hole_at) - [0.0, 0.0, float(self.P.insert_m)]
@@ -1232,6 +1233,7 @@ class ForkPick(unittest.TestCase):
 
     def tearDown(self):
         from rammp_feeding import fork
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
 
     def _at_look(self):
@@ -1432,6 +1434,7 @@ class ForkPick(unittest.TestCase):
         for held, dz in ((False, float(self.P.above_m)), (True, float(self.P.lift_m) - float(self.P.insert_m))):
             q = self.arm.ik(fork.tool_at(h, R, -float(self.P.insert_m)), R, scene.captured("fork_look"))
             self.robot.raw = np.radians(q)
+            fork.set_held(held)
             fork.save_state(dict(holding=held, in_holder=True, hole=h.to_json(), R=R.tolist()))
             fork.recover(self.robot, self.arm)
             self.assertLess(np.linalg.norm(self.arm.tool()[0] - fork.tool_at(h, R, dz)), 0.002)
@@ -1623,6 +1626,7 @@ class ForkPick(unittest.TestCase):
         with self.assertRaisesRegex(fork.ForkLost, "at most 0.05 off"):             # (crept 0.08 from the hold)
             fork.put_down(self.robot, self.arm, fork.Gripper(self.robot.gripper,
                                                              lambda: fork.state()["held_meal_at"] + 0.08))
+        fork.set_held(True)
         fork.save_state(dict(holding=True))                                 # (rammp gripper open, the fork by hand)
         with self.assertRaisesRegex(fork.ForkLost, "open: nothing holds them"):
             fork.put_down(self.robot, self.arm, self.g)
@@ -2007,6 +2011,7 @@ class ForkPick(unittest.TestCase):
                                    max(float(cfg.workspace.table_extent_m.x[0]) + float(cfg.scene_camera.error_m),
                                        float(cfg.motion.free_space.table_clear_of_base_m)))
             a = math.radians(self.sc.hole_yaw_deg)
+            fork.set_held(False)
             fork.save_state(dict(holding=False, stand=fork.Hole(at, np.array([math.cos(a), math.sin(a), 0.0]),
                                                                 (0.024, 0.058)).to_json()))
             st = next(o for o in scene.world()["obstacles"] if o["name"] == "fork_stand")
@@ -2217,13 +2222,16 @@ class Jog(unittest.TestCase):
         from rammp_feeding import fork, jog
         try:
             with mock.patch.dict(cfg["utensil"]["pick"], {"use": True}):
+                fork.set_held(True)
                 fork.save_state(dict(holding=True))
                 self.assertIsNone(jog.held())
+                fork.set_held(False)
                 fork.save_state(dict(holding=False))
                 self.assertIsInstance(jog.held(), fork.AtStand)
             with mock.patch.dict(cfg["utensil"]["pick"], {"use": False}):
                 self.assertIsNone(jog.held())
         finally:
+            fork.set_held(False)
             fork.save_state(dict(holding=False))
 
 
@@ -3145,10 +3153,12 @@ class CliHomeHeld(unittest.TestCase):
         from rammp_feeding import cli, fork
         from rammp_feeding.config import _set
         robot = FakeRobot(Scene(), scene.captured("home"))
+        robot.fingers = 0.60 if holding else 0.90          # (the CLI asks the fingers: held_state.fingers)
         seen = []
         old = cfg.get("utensil.pick.use", False)
         _set(cfg, "utensil.pick.use", True)
         self.addCleanup(_set, cfg, "utensil.pick.use", old)
+        fork.set_held(holding)
         fork.save_state(dict(holding=holding, stand=dict(centre=[0.4, 0.2, 0.2], long_axis=[1.0, 0.0, 0.0], size_m=[0.03, 0.01])))
         with mock.patch.object(cli, "_robot", lambda: robot), \
                 mock.patch.object(Arm, "travel", autospec=True, side_effect=lambda arm_, *a, **k: seen.append(arm_.held)):

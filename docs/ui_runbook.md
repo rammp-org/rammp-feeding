@@ -183,6 +183,14 @@ The orchestrator then shows the fork's own buttons when nothing is selected. Fee
 `fork` object it creates) as the fingers take the fork, and clears it as they let go. `start_meal` and box opening's
 `open_box` stay hidden until `finish_feeding` has put the fork back.
 
+The fork taken out of the gripper by hand: the next action reads the fingers closed on nothing, clears
+`gripper.holding`, and says:
+
+> The fork is not in the gripper. Put it back in its holder: the next meal looks for it there.
+
+(`finish_feeding`), or "The fork was not in the gripper: looking for it in its holder." and goes on (`start_meal`). No
+terminal step. The node's log: `held state before <action>: the fingers at 1.00: closed on nothing ...`.
+
 ## How to stop
 
 | How | Effect |
