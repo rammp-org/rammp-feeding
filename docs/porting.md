@@ -79,7 +79,7 @@ Edit rammp-deployments' `december_2026/sheppy-manifest.yaml`:
   `world.yaml` and the floor layer it lists, so ours lists that layer again (`planner.base_layers`, from 0.8.2; the
   seat and the person are `planner.yaml` layers, in every world). On a robot with no
   `curobo/layer_mebot_floor.yaml`, set `planner.base_layers=[]`.
-  With `planner.world_via=update_scene` (from 0.8.32; a planner at RAMMP-CuRobo 2.1.0 or later) the same boxes go over
+  With `planner.world_via=update_scene` (from 0.8.33; a planner at RAMMP-CuRobo 2.1.0 or later) the same boxes go over
   `/rammp_curobo/update_scene` instead: no `task_worlds` mount, no `RAMMP_SET` world paths, no `base_layers` (the
   planner's own `world.yaml` and its floor stay loaded beside our boxes, so it must hold nothing our world does not
   allow: Snorlax's is the floor layer alone). The default stays `file` until a robot run has compared both
