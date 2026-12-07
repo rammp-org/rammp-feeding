@@ -357,7 +357,7 @@ def perceive(robot, arm, out: Path | None) -> dict:
                  too_small=sum(side(d) < float(P.min_box_side_px) for d in fd), rejected=counts,
                  kept_side_px=[round(side(d), 1) for d in pieces])
     W, uv, zc = world_points(arm.cam, arm, D, q)
-    tilted = scene.tilt_deg() > 0.0                            # (a tilted look: the pieces' top faces, the wall in 3D)
+    tilted = scene.tilted_look()                           # (a tilted look: the pieces' top faces, the wall in 3D)
     band = float(cfg.get("perception.top_face_band_m", 0.006)) if tilted else None
     geo = [(d, piece_geometry(W, uv, d.mask, zc, band)) for d in pieces]
     geo = [(d, g) for d, g in geo if g is not None]

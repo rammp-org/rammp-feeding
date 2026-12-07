@@ -144,6 +144,13 @@ workspace:                      # arm base frame, m (where the bowl and the tabl
   overlook_keep_shape: true     # a tilted look in the captured overlook's arm family (joints 4 and 6 the same sign) where
                                 # one runs the chain: the stab's lift and the swing to the user in the shape they always
                                 # had (another family turns the wrist over on the swing); false: the most joint margin
+  overlook_from_capture: false  # true: food_detect_start is the captured overlook's own view (overlook.json, posed by hand,
+                                # with bowl_xy and table_z: where the bowl and the table were then) moved with this meal's
+                                # bowl (x, y) and table (z) -- the bowl where it sat in that view -- by continuous IK from
+                                # the captured joints, no search (overlook_tilt_deg unused); where that does not go, the
+                                # view turned about the bowl 15 deg at a time, either way, to 90: the nearest that goes,
+                                # logged (event overlook_fallback). OVER turns the fork straight down the least from the
+                                # look (its roll kept), at overlook_camera_height_m's height as the straight-down look's
 
 reach:                          # the chair lined up with the bowl (rammp_feeding/reach.py; box opening's line-up): once the
                                 # wrist camera has read the bowl, the engine's chain from there (food_detect_start from
