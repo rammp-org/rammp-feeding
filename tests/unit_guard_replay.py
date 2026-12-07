@@ -205,11 +205,12 @@ class BottomedByTorque(unittest.TestCase):
         r = R()
         r.R = np.eye(3)
         old = (fork._into, fork.tool_at, cfg.get("utensil.pick.torque_bottomed_within_m", None),
-               cfg.get("force.stand.datum", False))
+               cfg.get("force.stand.datum", False), fork._straight)
 
         def into(*a, **k):
             raise MoveError(why)
         fork._into, fork.tool_at = into, lambda h, R, dz: T
+        fork._straight = lambda *a, **k: None          # (the rise off the floor: tests/unit_fork_floor.py)
         config._set(cfg, "force.stand.datum", False)
         if within is KeyError:
             G._unset(cfg, "utensil.pick.torque_bottomed_within_m")
@@ -218,7 +219,7 @@ class BottomedByTorque(unittest.TestCase):
         try:
             fork.in_step(r)
         finally:
-            fork._into, fork.tool_at = old[0], old[1]
+            fork._into, fork.tool_at, fork._straight = old[0], old[1], old[4]
             config._set(cfg, "utensil.pick.torque_bottomed_within_m", old[2])
             config._set(cfg, "force.stand.datum", old[3])
 

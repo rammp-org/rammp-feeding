@@ -78,6 +78,7 @@ log = logging.getLogger("rammp")
 Step = Callable[[str, float, str], None]
 DOWN = np.array([0.0, 0.0, -1.0])
 TORQUE_BOTTOMED_WITHIN_M = 0.008   # utensil.pick.torque_bottomed_within_m's default (an older config file without it)
+BOTTOMED_RISE_M = 0.0035           # utensil.pick.bottomed_rise_m's default (an older config file without it)
 
 
 def P():
@@ -1136,10 +1137,10 @@ def hover_step(r: Run) -> None:
     save_state(dict(holding=False, in_holder=False, hole=r.h.to_json(), R=r.R.round(6).tolist(), stand=r.h.to_json()))
 
 
-def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) -> None:
+def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) -> bool:
     """Straight down to T at insert_mps (the moves into the opening and onto the seat), with force.stand: the force
-    back up the way in, within_m of T, is `done` (bottomed out, seated: it ends there); higher, or across the way in
-    (against a wall), a miss -- stopped there and reported, never pushed."""
+    back up the way in, within_m of T, is `done` (bottomed out, seated: it ends there, True); higher, or across the
+    way in (against a wall), a miss -- stopped there and reported, never pushed. False: it ran to T."""
     p = P()
     g = None
     if force.on("force.stand.use"):
@@ -1148,6 +1149,7 @@ def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) ->
                              settle=False).start()                 # (table-side: the holder, the stand)
     try:
         _straight(arm, T, R, float(p.insert_mps), label, check, impedance=p.get("impedance", None), guard=g)
+        return False
     except MoveError as e:
         if g is None or g.hit is None:
             raise
@@ -1156,7 +1158,7 @@ def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) ->
             log.info("    %s %.0f mm above its depth (%.1f N back up the way in)", done, 1000 * short, g.hit["along_n"])
             record.event("stop_meant", label=label, done=done, short_m=short,
                          along_n=float(g.hit["along_n"]))     # (the move's end by contact: kit eval's move row passes)
-            return
+            return True
         raise MoveError("%s STOPPED: %.1f N %s the way in, %.0f mm above its depth -- %s; stopped, nothing pushed" % (
             label, g.hit["along_n"] if g.hit["kind"] == "along" else g.hit["across_n"],
             "back up" if g.hit["kind"] == "along" else "across", 1000 * short, check)) from e
@@ -1175,8 +1177,8 @@ def in_step(r: Run) -> None:
         return
     T = tool_at(r.h, r.R, -float(P().insert_m))
     try:
-        _into(r.arm, T, r.R, "into the opening", miss, float(cfg.force.stand.bottomed_within_m),
-              "the fingers bottomed out")
+        bottomed = _into(r.arm, T, r.R, "into the opening", miss, float(cfg.force.stand.bottomed_within_m),
+                         "the fingers bottomed out")
     except MoveError as e:
         # utensil.pick.torque_bottomed_within_m: the joint-torque guard's stop this close to the depth is the fingers
         # on the opening's floor, as force.stand's along stop within bottomed_within_m is (and the put-back's seated
@@ -1189,6 +1191,29 @@ def in_step(r: Run) -> None:
         log.info("    the fingers bottomed out %.1f mm above its depth (the joint torques: %s)", 1000 * short,
                  str(e).split("STOPPED: ", 1)[-1].split(" -- ")[0])
         record.event("stop_meant", label="into the opening", done="bottomed (torque)", short_m=short)
+        bottomed = True
+    if bottomed:
+        _off_the_floor(r, miss)
+
+
+def _off_the_floor(r: Run, miss: str) -> None:
+    """utensil.pick.bottomed_rise_m: after the fingers bottomed out (a stop on the opening's floor, by force or by the
+    joint torques), straight up this far before they open, the torque guard off (away: backing off a contact). The
+    stop leaves the arm pressed on the floor -- joint 2 unloaded ~3.5 N.m, the arm 1.6-2.0 mm past where the floor
+    was first felt at 25 mm/s -- and the lift's first millimetres let that go as a 4-5 N.m step the lift's torque
+    guard (guards.torque_step_nm.fork, 3.0) reads as contact: Snorlax 2026-12-04 06:43 (force-bottomed) and 12-07
+    20:38/20:39 (torque-bottomed), each lift stopped 4-5 mm up, and the recovery's way back down stopped on the floor
+    too. Lifts that started free (12-04 06:20-06:34 at insert_m 0.032, 12-07 20:40) never stepped 3 N.m. The default
+    is that run-past plus the CAD's 2 mm floor gap (force.stand.floor_gap_m: the tips' ridge in the socket's groove).
+    0: none (as before 0.8.43)."""
+    rise = float(P().get("bottomed_rise_m", BOTTOMED_RISE_M) or 0.0)
+    if rise <= 0:
+        return
+    T0 = np.asarray(r.arm.tool()[0], float)
+    _straight(r.arm, T0 + rise * np.array([0.0, 0.0, 1.0]), r.R, float(P().insert_mps), "off the opening's floor",
+              miss, away=True)
+    log.info("    up %.1f mm off the opening's floor before the fingers open (the stop's press let go)", 1000 * rise)
+    record.event("off_the_floor", rise_m=rise)
 
 
 def _onto_floor(r: Run, miss: str) -> None:
@@ -1334,8 +1359,16 @@ def _lift_back(r: Run, T_hold, why: MoveError) -> None:
              1000 * risen)
     try:
         r.arm.hold(_fork(r.arm, r.h.centre))
-        _into(r.arm, np.asarray(T_hold, float), r.R, "back onto the seat", "the block met the stand on the way back "
-              "down", float(P().seat_tol_m), "seated")
+        try:
+            _into(r.arm, np.asarray(T_hold, float), r.R, "back onto the seat", "the block met the stand on the way "
+                  "back down", float(P().seat_tol_m), "seated")
+        except MoveError as e3:                        # (the put-back's rule, lower_step: the holder took the weight)
+            short = float(r.arm.tool()[0][2] - T_hold[2])
+            if "torque" not in str(e3) or short > float(P().seat_tol_m):
+                raise
+            log.info("    seated %.1f mm above the hold (the joint torques: the holder took the fork's weight)",
+                     1000 * short)
+            record.event("stop_meant", label="back onto the seat", done="seated (torque)", short_m=short)
         release_step(r)
         up_step(r)
     except MoveError as e2:

@@ -344,6 +344,13 @@ fingers bottomed out and the pick goes on. 12-05..07: the torque stops at the op
 for an `insert_m` of 40 mm and a socket floor at 38 mm. `python3 -m rammp_feeding.guard_replay RUNS --truth
 tests/data/guard_truth.json` replays every guard over run folders and counts false trips, misses and margins.
 
+**Off the floor before the fingers open** (from 0.8.43): after the insert bottomed out (by force or by the joint
+torques), the arm rises `utensil.pick.bottomed_rise_m` (0.0035 m; 0: none) with the torque guard off before the
+fingers open. The stop leaves the arm pressed on the floor, and without the rise the lift's first millimetres let that
+go as a 4-5 N.m step on joint 2 that the lift's torque guard read as contact (12-04 06:43, 12-07 20:38 and 20:39: each
+lift stopped 4-5 mm up). The lift's recovery counts a torque stop within `seat_tol_m` of the hold as seated, as the
+put-back does, and lets go.
+
 **The bowl found but out of reach** (from 0.8.6): the reach check holds food_detect_start's joints to the planner's own
 `planner.joint_limit_margin_rad` (0.1 rad), and a refused move over a found bowl fails `bowl_out_of_reach`
 (recoverable) with which way to move the chair, not `bowl_not_found`.
