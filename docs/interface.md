@@ -466,6 +466,15 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   post-validation refuses for speed or acceleration on every nudged ask (`validation_replans`) from here: from home
   + 1 deg on every joint, the move to fork_look was refused three times (J2 25.8 > 25 rad/s^2), and from home it
   plans. Rammp-drinking plans through the same `Arm`, so it gets this too.
+- `motion.free_space.limit_escape` (`use` true, `extra_deg` 0.5, `max_deg` 5): a start the planner refuses as
+  `START_IN_LIMIT_MARGIN` ("arm_joint_6 is 0.098 rad from its position limit [-2.090, 2.090], inside
+  joint_limit_margin_rad 0.100") is stepped off the limit first. Every limited joint nearer its limit than the
+  planner's margin + `extra_deg` moves straight away from it to there, with nothing else moved. The margin and the
+  named joint's limit come from the planner's own message. Then the plan is made from there. The step and the plan
+  run as one path, the step sampled every `check_step_deg`, checked (tip floor, the held object against our boxes,
+  the tilt) and guarded as every path is (event `limit_escape`). A step past `max_deg` is refused as before. On
+  Snorlax (2026-12-07 20:45) a Stop at the poke's rise end left J6 0.098 rad from its limit, and `finish_feeding`
+  was refused four times with the fork in the hand. Rammp-drinking gets this too. (0.8.47)
 - `utensil.pick.back_via_look` (true): when every plan of the fork's way back over its holder is refused by our tip
   floor, the arm goes up to `fork_look` first (the pick's own look, as the seat's put-back goes) and then plans that
   move once more (event `fork_way_back`, route `via fork_look`). The planner keeps the arm off its boxes but does not
