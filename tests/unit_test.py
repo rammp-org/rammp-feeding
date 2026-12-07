@@ -2407,6 +2407,32 @@ class OurPathsChecked(unittest.TestCase):
         self.assertEqual(esc[0]["onto"], "home")
         self.assertEqual(esc[0]["hits"], [("seat/armrest", 3.0)])
 
+    def test_every_nudged_ask_refused_by_post_validation_plans_from_home(self):
+        """2026-12-07 campaign, home + 1 deg on every joint: the move to fork_look refused by post-validation (J2 25.8 >
+        25 rad/s^2) on all three asks -- the same start, the same answer. From home, 1 deg away, it plans: a straight
+        step onto home first (start_escape.on_validation)."""
+        from unittest import mock
+        from rammp_feeding import arm as arm_module, record
+        from rammp_feeding.ros import RobotError
+        FS = arm_module.M["free_space"]
+        home = np.array(scene.captured("home"))
+        self.robot.raw = np.radians(home + 1.0 * np.array([1, -1, 1, -1, 1, -1, 1]))
+        self.arm._settled = None
+        goal = list(home + [20.0, -10.0, 0, 15.0, 0, 10.0, 0])
+        real, starts, events = self.robot.plan_joints, [], []
+
+        def plan(q, g_, *a, **k):
+            starts.append(np.array(q, float))
+            if g.max_step(q, home) > 0.1:
+                raise RobotError(self.ACCEL)
+            return real(q, g_, *a, **k)
+        with mock.patch.dict(FS, {"validation_replans": 2}), mock.patch.object(self.robot, "plan_joints", plan), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            self.arm.travel(goal, "fork_look")
+        self.assertEqual(len(starts), 4)                                     # (3 asks from here, 1 from home)
+        self.assertLess(g.max_step(self.arm.q(), goal), 0.1)
+        self.assertEqual([d["why"] for k, d in events if k == "start_escape"], ["post_validation"])
+
     def test_a_deep_start_another_layer_or_no_clear_pose_near_is_still_refused(self):
         """Refused as before (PlanError, nothing moved): 12 mm into the seat (past start_escape.max_mm), a start in a
         box of the scene (the bowl's, not a chair layer), or home 3 deg away (past max_deg)."""

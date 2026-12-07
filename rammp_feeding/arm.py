@@ -841,10 +841,11 @@ class Arm:
             P = self._escape_to(q, str(e))
             if P is None:
                 raise
-            log.info("    %-28s the planner refused the start (%s): planned from %s, %.2f deg away, a straight step "
-                     "onto it first", label, start_collision(str(e)), P[0], max_step(q, P[1]))
+            log.info("    %-28s the planner refused from here (%s): planned from %s, %.2f deg away, a straight step "
+                     "onto it first", label, start_collision(str(e)) or "post-validation", P[0], max_step(q, P[1]))
             record.event("start_escape", label=label, onto=P[0], step_deg=round(float(max_step(q, P[1])), 3),
-                         hits=start_collision(str(e)))
+                         hits=start_collision(str(e)),
+                         why="start_collision" if start_collision(str(e)) else "post_validation")
             if not (level or pose) and max_step(P[1], goal) < 1e-6:
                 return np.array([list(q), list(goal)], float), None
             pos, times = self._ask(np.asarray(P[1], float), goal, label, level, pose)
@@ -856,7 +857,10 @@ class Arm:
 
     def _escape_to(self, q, message: str):
         """(name, joints) of the clear pose a refused start may step onto (_plan), or None: the start refused only for
-        boxes of start_escape.layers, none deeper than start_escape.max_mm, and a captured pose of start_escape.poses
+        boxes of start_escape.layers, none deeper than start_escape.max_mm -- or (start_escape.on_validation) the plan
+        refused by the planner's post-validation for speed or acceleration alone on every nudged ask (2026-12-07
+        campaign, home + 1 deg on every joint: J2 25.8 > 25 rad/s^2 three times, 5 of 89 first moves; from home itself
+        it plans) -- and a captured pose of start_escape.poses
         or this arm's last settled goal (planned to and reached: clear as the planner saw it) within
         start_escape.max_deg of q, the nearest."""
         E = M.free_space.get("start_escape", None) or {}
@@ -864,8 +868,12 @@ class Arm:
             return None
         hits = start_collision(message)
         layers = tuple(E.get("layers", ("seat", "person")) or ())
-        if not hits or any(k.split("/")[0] not in layers or mm > float(E.get("max_mm", 10.0)) for k, mm in hits):
-            return None
+        if hits:
+            if any(k.split("/")[0] not in layers or mm > float(E.get("max_mm", 10.0)) for k, mm in hits):
+                return None
+        elif not (post_validation_limits(message) and E.get("on_validation", True)):
+            return None                              # (on_validation: every nudged ask refused for a speed or
+                                                     # acceleration past its limit, from this start: from the pose)
         poses = []
         for name in E.get("poses", ("home",)) or ():
             try:

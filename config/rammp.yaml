@@ -237,6 +237,8 @@ motion:
       max_mm: 10.0              # nearest clear pose instead -- a captured pose in poses, or the last planned move's end
       max_deg: 2.0              # -- at most max_deg away, a straight joint step onto it first (one path, checked and
       poses: [home]             # guarded as every path). Only these layers, none deeper than max_mm (event start_escape)
+      on_validation: true       # also a plan the planner's post-validation refuses for speed/acceleration on every
+                                # nudged ask (validation_replans) from here: planned from the pose the same way
     short_way_slack_deg: 30     # travel(short_way): the tool's bearing from the base turning within this of the short way
     retrace_onto_deg: 30        # Arm.retrace: from this far off a path's end (joints), a joint line onto it first
     check_step_deg: 0.5         # a planned path is checked as it will run: sampled this finely on the furthest joint
