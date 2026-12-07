@@ -22,6 +22,7 @@ fail=0
 echo "== unit tests"; $PY -W ignore tests/unit_test.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_test.py; fail=1; }
 echo "== the force switches (rammp_feeding/force.py)"; $PY -W ignore tests/unit_force.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_force.py; fail=1; }
 echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -W ignore tests/unit_motion.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_motion.py; fail=1; }
+echo "== off the opening's floor before the fingers open, the lift's recovery seated by torque (utensil.pick.bottomed_rise_m, recorded lifts)"; $PY -W ignore tests/unit_fork_floor.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_floor.py; fail=1; }
 echo "== the guards replayed on Snorlax's records, the floor stop by torque, the zero at once on a moving baseline (rammp_feeding/guard_replay.py)"; $PY -W ignore tests/unit_guard_replay.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_guard_replay.py; fail=1; }
 echo "== the session kit (presets, evaluators, calculators, the dev overlay, certify)"; $PY -W ignore tests/unit_kit.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_kit.py; fail=1; }
 echo "== the check before the plunge (acquisition.precheck)"; $PY -W ignore tests/unit_precheck.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_precheck.py; fail=1; }
