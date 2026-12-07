@@ -170,6 +170,7 @@ and what to do. The raw error is not shown on the panel. It is in the node's log
 | The fork couldn't pick up a piece of food | `pickup_failed` | Check where the arm is. |
 | The arm couldn't bring the food to you | `delivery_failed` | Check where the arm is. |
 | The fork's holder wasn't found | `fork_not_found` | Fork in its holder, in view. Try again. |
+| The fork's holder is too far for the arm from where the chair is | `fork_out_of_reach` | Nothing moved. Move the chair as the message says (or the holder nearer the arm), and start the meal again. |
 | The fork stuck in its holder, so the arm let go of it | `fork_pickup_failed` | The fork is back in its holder. Try again. |
 | The fork couldn't be picked up / put back in its holder | `fork_pickup_failed` / `fork_putdown_failed` | Check where the arm and the fork are. Put the fork back by hand if needed. |
 | The emergency stop is pressed, The planner couldn't find a safe path, ... | `move_failed` | The arm driver's and the planner's own failures, in the words every capability uses (`capability_ui.wording`). |

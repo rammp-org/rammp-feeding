@@ -57,6 +57,9 @@ WORDS = {
     # the bowl found, then the move over it refused (cli.detect): the chair's move as the line-up words it
     "bowl_out_of_reach": ("The bowl was found, but the arm can't get over it from where the chair is.", None,
                           "Then start the meal again."),
+    # the fork's holder found, too far to pick the fork from (fork.holder_reach): the chair's move, nothing moved
+    "fork_out_of_reach": ("The fork's holder is too far for the arm from where the chair is.", "Nothing was picked up.",
+                          "Then start the meal again."),
 }
 TOLD = "the user was told: "              # (engine._line_up's raw message: what the line-up said last, after this)
 
@@ -109,9 +112,8 @@ def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=
     if reason is None:
         reason, rule_todo = W.explain(text)
         todo = todo or rule_todo or CHECK_ARM
-    if error_code in ("not_lined_up", "bowl_out_of_reach") and TOLD in text:   # which way to move the chair, as
-                                                                               # the line-up words it
-        state = text.split(TOLD, 1)[1].strip()
+    if error_code in ("not_lined_up", "bowl_out_of_reach", "fork_out_of_reach") and TOLD in text:   # which way to
+        state = text.split(TOLD, 1)[1].strip()                     # move the chair, as the line-up words it
     if fork_held:
         # the meal is over and a new one is not offered while the fork is held: the one next step is the put-back
         if food_on_fork and state != FOOD_ON_FORK:
