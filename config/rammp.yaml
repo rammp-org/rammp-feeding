@@ -630,6 +630,12 @@ delivery:
                                 # "Waiting for the fork to be let go before the arm moves back" and progress sent each
                                 # try -- not refused at the user's face (Snorlax 12-05: "varies 1.4 N ... not moving");
                                 # past it: refused as before
+  no_food:                      # No food beside Stop on the delivery's one panel, from the swing through the wait at the
+                                # mouth (with Got it / Not now there), whatever the food check said (engine._BitePress):
+                                # a tap halts the move as Stop does (the engine's check()), the meal going on -- back
+                                # off if at the user, back over the bowl, a different piece (fork_wiggle.Tries, counted
+                                # in food_check.wiggle.max_tries); the event bite_choice with the check's verdict
+    use: true
   label:                        # the labelling mode, for data meals (off for the demo): after each delivery one or two
     use: false                  # single-tap panels ask what really happened (a real or false bite, a touch, a miss,
     timeout_s: 10.0             # and the fork's state), no press in timeout_s: "unlabelled", the meal goes on; event
