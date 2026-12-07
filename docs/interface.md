@@ -268,11 +268,11 @@ plans on the spot (event `poke_ready`, `ahead` and why). The yellow ring goes on
 | OVER | straight line at `over_speed_mps`, as classic | the arm's world checks before it starts, the default torque-step guard; the force estimate checked fresh before it starts (stale or unsettled: REFUSED, nothing moved) |
 | poke, fast | straight down at `fast_mps` (0.12 m/s) after a `ramp_m` start | the force along the fork (`/ee_state`, moving baseline where `force.moving` is on) over `above_food_n` (3 N) while above the piece's top: stopped, the bite fails back over the bowl; a torque step over `guards.torque_step_nm.default` |
 | poke, slow | `slow_zone_m` (25 mm) above the floor bound at `slow_mps` (0.03 m/s), a smoothstep between | the force along the fork over `in_food_n` (8 N) once in the piece: the floor met, the poke ends there, kept for the meal (`persist_floor`), the rise from there; a torque step over `plunge_in_food` |
-| rise | straight up to the tips `acquisition.scoop.turn_after_tip_clears_m` over the bowl's top at `rise_mps`, turned `tilt_deg` (the break's -3) about the tips over the first `tilt_up_m` and back to straight down by `tilt_back_frac` -- or, from 0.8.44, ending turned toward the scoop's turn where straight down would not do (below) | the scoop's torque-step guard, the arm's world checks (carrying) before it starts |
+| rise | straight up to the tips `acquisition.scoop.turn_after_tip_clears_m` over the bowl's top at `rise_mps`, turned `tilt_deg` (the break's -3) about the tips over the first `tilt_up_m` and back to straight down by `tilt_back_frac` -- or, from 0.8.48, ending turned toward the scoop's turn where straight down would not do (below) | the scoop's torque-step guard, the arm's world checks (carrying) before it starts |
 | wiggle | `food_check.wiggle` with the fork where the rise ended (fork_wiggle's own) | the free-space torque-step guard; refused with nothing moved where its checks fail |
 | level | the scoop's continuation from the rise's top (turn to level over the bowl's centre, the lift), pre-checked; from an end tilt, the rest of the turn | the scoop's guards |
 
-From 0.8.44 the rise must end where the next moves can start (`poke.end_tilted_rise`). Every limited joint must be
+From 0.8.48 the rise must end where the next moves can start (`poke.end_tilted_rise`). Every limited joint must be
 at least the planner's own joint-limit margin (`planner.joint_limit_margin_rad`, 5.73 deg) +
 `acquisition.precheck.end_extra_deg` (0.5) from its limit, because the turn to level, or a way back after Stop, may
 be planned from there. With the food check's wiggle on, the wiggle must also plan there. If straight down does not
@@ -348,6 +348,13 @@ within `utensil.pick.torque_bottomed_within_m` (0.008 m; `null`: a failed pick, 
 fingers bottomed out and the pick goes on. 12-05..07: the torque stops at the opening sat 38.8-39.7 mm under the rim
 for an `insert_m` of 40 mm and a socket floor at 38 mm. `python3 -m rammp_feeding.guard_replay RUNS --truth
 tests/data/guard_truth.json` replays every guard over run folders and counts false trips, misses and margins.
+
+**Off the floor before the fingers open** (from 0.8.43): after the insert bottomed out (by force or by the joint
+torques), the arm rises `utensil.pick.bottomed_rise_m` (0.0035 m; 0: none) with the torque guard off before the
+fingers open. The stop leaves the arm pressed on the floor, and without the rise the lift's first millimetres let that
+go as a 4-5 N.m step on joint 2 that the lift's torque guard read as contact (12-04 06:43, 12-07 20:38 and 20:39: each
+lift stopped 4-5 mm up). The lift's recovery counts a torque stop within `seat_tol_m` of the hold as seated, as the
+put-back does, and lets go.
 
 **The bowl found but out of reach** (from 0.8.6): the reach check holds food_detect_start's joints to the planner's own
 `planner.joint_limit_margin_rad` (0.1 rad), and a refused move over a found bowl fails `bowl_out_of_reach`
@@ -487,7 +494,7 @@ planned as one motion and checked as they will run, so a refusal comes with noth
 the plunge with a message naming the part, the joint or link, the limit or box and how far along (event `precheck`;
 every clear check logs the nearest joint margin and, with `arm_links`, the nearest the arm came to a box). `use`
 (true): the checks the scoop and the lift already got only once the plunge (and the scoop) had moved -- our tip floor,
-the utensil against our boxes, joint limits -- run before it; a clear bite moves exactly as before. From 0.8.44 it
+the utensil against our boxes, joint limits -- run before it; a clear bite moves exactly as before. From 0.8.48 it
 also refuses a motion that ends with a limited joint nearer its limit than the planner's joint-limit margin +
 `end_extra_deg`: a planned move or the wiggle starts where it ends. Off by default and
 not yet tried on the robot: `joint_margin_deg` (0): every limited joint at least this far from its limit over the
