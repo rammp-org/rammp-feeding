@@ -49,6 +49,16 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # every joint quick_margin_deg from its limit; none does: every seed tried, and the full
                                 # search's own pick. false: every seed tried and the best kept (8-12 s on the Jetson)
   quick_margin_deg: 6.0         # ... the first fit's least margin all the way in and up (the planner's own: 0.1 rad)
+  way_in_search_s: 8.0          # the way in's search (either) stops after this with the best it has (0: no limit; the
+                                # full search took 20-22 s on Snorlax's Jetson for a holder at the edge of reach)
+  reach:                        # the opening just found, before the search and before anything moves: its way in and
+    use: true                   # up from the arm's own joints and home's (both ways round) keeps every joint margin_deg
+    margin_deg: 4.0             # from its limit, else "out of reach" and which way and how far to move the chair
+    step_m: 0.025               # (fork_out_of_reach: the opening moved toward the arm's base in these steps, out to
+    max_m: 0.20                 # max_m, for search_s at most; said as rammp_feeding.reach says the bowl's, reach.margin_m
+    search_s: 1.5               # past the smallest move that goes). Snorlax 2026-12-07: picks with the holder at x
+                                # 0.50-0.65 kept 4.8-16.8 deg; at x 0.678, 2.5-2.6 deg after a 20 s search, one lift
+                                # stopped by joint 2's torque guard
   glass_to_fingertips_m: null   # SITE (with use): a ruler from the wrist camera's front glass straight out to the closed
                                 # fingers' ends (glass_to_tip_m's ruler); they are on the tool's axis
   above_m: 0.10                 # over the opening: the finger ends this far above the rim, pointing straight down

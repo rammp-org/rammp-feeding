@@ -19,6 +19,7 @@ analysis/overlook/cands_today.json) as the captured overlook, and the fjork's ti
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 import unittest
@@ -30,7 +31,7 @@ import numpy as np  # noqa: E402
 
 from fake_robot import FakeRobot, Scene  # noqa: E402
 from rammp_feeding import reach, scene  # noqa: E402
-from rammp_feeding.arm import Arm  # noqa: E402
+from rammp_feeding.arm import Arm, MoveError  # noqa: E402
 from rammp_feeding.config import state_dir  # noqa: E402
 from unit_motion import setting  # noqa: E402
 
@@ -283,6 +284,62 @@ class LineUp(unittest.TestCase):
             reach.line_up(short_at(-0.05), lambda: ((0.70, -0.19), short_at(-0.12)), ui, clock=clock)
         self.assertEqual(e.exception.told, "Move closer, about 15 cm")
         self.assertIn("not in reach within 300 s (last told: Move closer, about 15 cm)", str(e.exception))
+
+
+class HolderReach(unittest.TestCase):
+    """The fork's holder checked before the way in's search (fork.holder_reach), from fork_look on Snorlax's arm
+    model, with 2026-12-07's pick (the kit: above_m 0.04, insert_m 0.04, lift_m 0.14) and its recorded openings:
+    0.50-0.65 m out (picked, 4.8-16.8 deg kept) go at once; 0.678 m out (the search 20-22 s to 2.5-2.6 deg, a lift
+    stopped by joint 2's torque guard) is refused at once with the chair's move, nothing moved; the search's cap."""
+
+    PICK = {"utensil.pick.above_m": 0.04, "utensil.pick.insert_m": 0.04, "utensil.pick.lift_m": 0.14}
+
+    def hole(self, x, y, z, lx):
+        from rammp_feeding.fork import Hole
+        return Hole(np.array([x, y, z]), np.array([lx, math.sqrt(1 - lx * lx), 0.0]), (0.0311, 0.0578), 0.046)
+
+    def an_arm_at_fork_look(self):
+        robot = FakeRobot(Scene(table_z=TABLE, bowl_xy=MEASURED, bowl_radius=RIM_R, rim_height=RIM_H,
+                                piece_xy=MEASURED), scene.captured("fork_look"))
+        return Arm(robot)
+
+    def test_near_holders_go_and_a_far_one_is_refused_with_the_move(self):
+        from rammp_feeding import fork
+        arm = self.an_arm_at_fork_look()
+        with setting(self.PICK):
+            for x, y, z, lx in ((0.502, 0.040, 0.285, 0.072), (0.584, 0.016, 0.274, 0.138),
+                                (0.612, 0.060, 0.282, 0.115), (0.649, 0.028, 0.286, 0.089)):
+                t0 = time.monotonic()
+                fork.holder_reach(arm, self.hole(x, y, z, lx))           # (goes: no exception)
+                self.assertLess(time.monotonic() - t0, 0.5)
+            t0 = time.monotonic()
+            with self.assertRaises(fork.HolderOutOfReach) as got:
+                fork.holder_reach(arm, self.hole(0.678, 0.021, 0.273, 0.123))
+            self.assertLess(time.monotonic() - t0, 0.5)                 # (~14x on the Jetson: under 2 s)
+        e = got.exception
+        self.assertRegex(e.told, r"^Move closer, about \d+ cm$")
+        self.assertIn("nothing moved", str(e))
+
+    def test_the_way_in_search_stops_at_its_cap(self):
+        from rammp_feeding import fork
+        arm = self.an_arm_at_fork_look()
+        h = self.hole(0.678, 0.021, 0.273, 0.123)
+        a = np.array([1.0, 0.0, 0.0])
+        with setting(dict(self.PICK, **{"utensil.pick.quick_margin_deg": 30.0, "utensil.pick.way_in_search_s": 0.05})):
+            t0 = time.monotonic()
+            try:
+                fork._quick_way_in(arm, a, h, 0)
+            except MoveError:
+                pass
+            capped = time.monotonic() - t0
+        with setting(dict(self.PICK, **{"utensil.pick.quick_margin_deg": 30.0, "utensil.pick.way_in_search_s": 0.0})):
+            t0 = time.monotonic()
+            try:
+                fork._quick_way_in(arm, a, h, 0)
+            except MoveError:
+                pass
+            whole = time.monotonic() - t0
+        self.assertLess(capped, whole / 3)
 
 
 if __name__ == "__main__":

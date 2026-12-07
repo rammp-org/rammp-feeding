@@ -361,5 +361,36 @@ class SwingToJoints(unittest.TestCase):
                                                    if m.args and m.args[0] == "move"])
 
 
+class SteerRamp(unittest.TestCase):
+    """Snorlax 2026-12-07 06:28, the sip's approach (the drink at drink_deliver, J6 at -101 deg: 6 deg into the steer
+    zone of its 119.7 deg limit): the IK seeds nudged J6 by the full steer_step_deg for 5 steps, then not at all -- a
+    corner in the joint path 14% along (joints 1, 5, 7 reversing at once, 0.80 deg/step), where the force estimate
+    jumped 2.1-2.4 N back along the cup against the approach guard's 2.0 N, nobody touching (both sips stopped there;
+    before the corner the guard read at most 0.17 N). Its start joints and line, on Snorlax's arm model (the tilt30
+    one, with its sensor puck's 0.134 m tool frame): the nudge ramped in, no corner."""
+
+    Q0 = [72.59, -59.385, 170.33, -89.601, 52.188, -101.018, 36.472]
+    LINE = np.array([-0.1737, -0.1748, 0.0032])               # (the recorded approach: 246 mm toward the mouth)
+
+    def corner(self, ramp: float) -> float:
+        from rammp_feeding.kinematics import Chain
+        kin = Chain(open(ROOT / "tests" / "arm_tilt30.urdf").read(), tool_from_flange_m=[0.0, 0.0, 0.134])
+
+        class Still:
+            def joints(self):
+                return list(SteerRamp.Q0)
+        arm = Arm(Still(), kin=kin, measured=False)
+        T0, R0 = arm.tool(self.Q0)
+        with mock.patch.dict(arm_mod.M, {"steer_ramp_deg": ramp}):   # (the arm's own motion settings)
+            path, err = arm.homotopy(self.Q0, lambda s: (T0 + self.LINE * s, R0), 50)
+        self.assertIsNone(err)
+        d = (np.diff(np.array(path), axis=0) + 180.0) % 360.0 - 180.0
+        return float(np.abs(np.diff(d, axis=0)).max())
+
+    def test_no_corner_where_the_nudge_ends(self):
+        self.assertGreater(self.corner(0.0), 0.5)               # (as before: the full nudge on, then off)
+        self.assertLess(self.corner(float(arm_mod.M.get("steer_ramp_deg", 0.0))), 0.1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

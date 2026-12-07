@@ -209,6 +209,9 @@ def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
         return "fork_pickup_failed", True
     if isinstance(e, NoWayOver):                     # (the bowl found, the move over it refused: its reach, said so)
         return "bowl_out_of_reach", True
+    from rammp_feeding.fork import HolderOutOfReach
+    if isinstance(e, HolderOutOfReach):              # (the holder found too far: said before the search, nothing moved)
+        return "fork_out_of_reach", True
     if isinstance(e, FileNotFoundError) or "not measured" in str(e) or "not calibrated" in str(e):
         return "not_set_up", False
     if robot_error and isinstance(e, robot_error):

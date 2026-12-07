@@ -110,6 +110,13 @@ class ErrorCode(unittest.TestCase):
         self.assertEqual(engine.error_code("place", MoveError("x")), ("fork_putdown_failed", False))
         self.assertEqual(engine.error_code("grasp", FileNotFoundError("x")), ("not_set_up", False))
 
+    def test_the_holder_out_of_reach_is_its_own_recoverable_code(self):
+        """fork.holder_reach's refusal (the holder too far, nothing moved): fork_out_of_reach, recoverable -- not
+        fork_not_found (the holder was found)."""
+        from rammp_feeding.fork import HolderOutOfReach
+        self.assertEqual(engine.error_code("find", HolderOutOfReach("REFUSED", "Move closer, about 5 cm")),
+                         ("fork_out_of_reach", True))
+
 
 ENGINE_PY = Path(__file__).resolve().parents[1] / "rammp_feeding" / "engine.py"
 

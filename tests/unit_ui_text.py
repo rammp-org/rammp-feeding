@@ -35,7 +35,7 @@ from rammp_feeding import ui_text  # noqa: E402
 
 CODES = ("not_set_up", "robot_unavailable", "bowl_not_found", "perception_failed", "no_pickable_piece",
          "pickup_failed", "delivery_failed", "no_bite", "presentation_refused", "move_failed", "fork_not_found",
-         "fork_pickup_failed", "fork_putdown_failed", "not_lined_up", "bowl_out_of_reach",
+         "fork_pickup_failed", "fork_putdown_failed", "not_lined_up", "bowl_out_of_reach", "fork_out_of_reach",
          "pickup_retry", "delivery_retry")
 
 
@@ -103,6 +103,13 @@ class Failure(unittest.TestCase):
                                "closer, about 5 cm. The fork is still in the gripper. Put the fork back: the arm "
                                "returns the fork to its holder.")
         self.assertNotIn("wasn't found", text)
+
+    def test_the_holder_too_far_says_the_chairs_move(self):
+        raw = ("REFUSED, nothing moved toward the fork: its holder at (0.678, 0.021) is out of the arm's reach (no way "
+               "in from the arm's or home's arm shape): Move closer, about 5 cm -- %sMove closer, about 5 cm" % ui_text.TOLD)
+        text = ui_text.failure("fork_out_of_reach", raw)
+        self.assertEqual(text, "The fork's holder is too far for the arm from where the chair is. Move closer, about 5 "
+                               "cm. Then start the meal again.")
 
     def test_stopped_note(self):
         self.assertIsNone(ui_text.stopped_note(False, False))

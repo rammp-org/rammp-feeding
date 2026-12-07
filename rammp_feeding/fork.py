@@ -72,6 +72,7 @@ from rammp_feeding import force, record, scene, sensing
 from rammp_feeding.arm import Arm, Held, MoveError
 from rammp_feeding.config import cfg, read_json, state_dir
 from rammp_feeding.geometry import max_step
+from rammp_feeding.reach import OutOfReach
 
 log = logging.getLogger("rammp")
 Step = Callable[[str, float, str], None]
@@ -506,21 +507,101 @@ def _search(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list) -> tuple[np.n
     if P().get("quick_way_in", False):                 # (off by default: the full search below, as it always was)
         return _quick_way_in(arm, a, h, k, longs)
     best, why = None, NO_WAY_IN
+    t0, tried = time.monotonic(), 0
     for long in longs:
         R = _down(long, k)
         seeds = _seeds(arm)
         for over in (v for v in (arm.ik(tool_at(h, R, float(P().above_m)), R, sd) for sd in seeds) if v is not None):
             m = _way_in(arm, h, R, over)               # (each arm shape over it: in and up from there along the
+            tried += 1
             if m is not None:                          # straight lines run)
                 near = max_step(over, arm.q()) <= float(P().near_shape_deg)
                 if best is None or (near, m) > (best[3], best[0]):
                     best = (m, R, over, near)
+            if _out_of_time(t0, tried):
+                break
+        else:
+            continue
+        break
     if best is None:
         raise MoveError(why)
     return best[1], best[2]
 
 
 NO_WAY_IN = "no arm shape reaches over, into and up out of the opening either way round"
+
+
+class HolderOutOfReach(OutOfReach):
+    """The fork's holder found out of the arm's reach from where the chair is (holder_reach): nothing moved; `told`,
+    which way and about how far to move the chair (rammp_feeding.reach's words)."""
+
+
+def _quick_margin(arm: Arm, h: Hole, seeds) -> float | None:
+    """The best least margin (deg) of the way in (_way_in) over the opening h from these seeds, both ways round; None
+    where none runs."""
+    k = {"x": 0, "y": 1}[str(P().fingers_open_along_tool)]
+    best = None
+    for sd in seeds:
+        for long in (h.long_axis, -h.long_axis):
+            R = _down(long, k)
+            over = arm.ik(tool_at(h, R, float(P().above_m)), R, sd)
+            m = None if over is None else _way_in(arm, h, R, over)
+            if m is not None and (best is None or m > best):
+                best = m
+    return best
+
+
+def holder_reach(arm: Arm, h: Hole) -> None:
+    """utensil.pick.reach (on by default): the opening just found checked before the way in's search and before
+    anything moves -- the way in and up (_way_in, as the search runs it) from the arm's own joints and home's, both
+    ways round, keeping every joint margin_deg from its limit. Where none does, the opening moved toward the arm's
+    base in steps of step_m (the chair driven closer; each from the arm's own joints) until it does, for search_s at
+    most, and HolderOutOfReach with the move in the user's words (rammp_feeding.reach.advise: reach.margin_m past the
+    smallest that goes). Snorlax 2026-12-07 05:53: the holder at x 0.678 (fast picks 0.50-0.65), the search 20-22 s
+    to the least margin 2.5-2.6 deg, the lift stopped by joint 2's torque guard, the meal's bowl then out of reach."""
+    from rammp_feeding import reach
+    RC = P().get("reach", None) or {}
+    if not bool(RC.get("use", True)):
+        return
+    t0 = time.monotonic()
+    need = float(RC.get("margin_deg", 4.0))
+    home = scene.captured("home")
+    m = _quick_margin(arm, h, [arm.q(), home])
+    xy = (float(h.centre[0]), float(h.centre[1]))
+    if m is not None and m >= need - 1e-9:
+        log.info("  reach: the fork's holder at (%.3f, %.3f) is in the arm's reach: its way in keeps %.1f deg (at least "
+                 "%.1f; %.1f s)", *xy, m, need, time.monotonic() - t0)
+        record.event("holder_reach", xy=list(xy), goes=True, margin_deg=round(m, 2))
+        return
+    why = ("no way in from the arm's or home's arm shape" if m is None else
+           "its way in keeps %.1f deg from a joint's limit (at least %.1f, utensil.pick.reach.margin_deg)" % (m, need))
+    u = -np.asarray(xy) / max(float(np.hypot(*xy)), 1e-9)          # (toward the arm's base: the chair driven closer)
+    step, top, budget = float(RC.get("step_m", 0.025)), float(RC.get("max_m", 0.20)), float(RC.get("search_s", 1.5))
+    move, d = None, step
+    while d <= top + 1e-9 and time.monotonic() - t0 <= budget:
+        moved = Hole(np.array([xy[0] + u[0] * d, xy[1] + u[1] * d, float(h.centre[2])]), h.long_axis, h.size_m,
+                     h.depth_m)
+        mm = _quick_margin(arm, moved, [arm.q()])
+        if mm is not None and mm >= need:
+            move = (float(u[0] * d), float(u[1] * d))
+            break
+        d += step
+    short = reach.advise(xy, why, move)
+    log.info("  reach: the fork's holder at (%.3f, %.3f) is out of the arm's reach (%s): %s (%.1f s)", *xy, why,
+             short.message, time.monotonic() - t0)
+    record.event("holder_reach", xy=list(xy), goes=False, why=why, margin_deg=None if m is None else round(m, 2),
+                 to_zone=None if short.to_zone is None else [round(v, 3) for v in short.to_zone], message=short.message)
+    raise HolderOutOfReach("REFUSED, nothing moved toward the fork: its holder at (%.3f, %.3f) is out of the arm's "
+                           "reach (%s): %s" % (*xy, why, short.message), short.message)
+
+
+def _out_of_time(t0: float, tried: int) -> bool:
+    """utensil.pick.way_in_search_s (0: no limit) passed since t0: the search stops with what it has (logged)."""
+    cap = float(P().get("way_in_search_s", 0.0) or 0.0)
+    if cap > 0 and time.monotonic() - t0 > cap:
+        log.info("    the way in: the search stopped after %.1f s (utensil.pick.way_in_search_s), %d tried", cap, tried)
+        return True
+    return False
 
 
 def _seeds(arm: Arm) -> list[list[float]]:
@@ -567,8 +648,10 @@ def _quick_way_in(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list | None =
     ways = [(o, _down(h.long_axis if o == 0 else -h.long_axis, k)) for o in (own, 1 - own)]
     if longs is not None and len(longs) == 1:          # (grip_notch_side: the one way round asked for)
         ways = [(o, R) for o, R in ways if float(R[:, k] @ longs[0]) > 0]
-    best, tried = None, 0
+    best, tried, t0 = None, 0, time.monotonic()
     for i, sd in enumerate(_seeds(arm)):
+        if _out_of_time(t0, tried):
+            break
         for o, R in ways:
             tried += 1
             over = arm.ik(tool_at(h, R, float(p.above_m)), R, sd)
@@ -587,8 +670,8 @@ def _quick_way_in(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list | None =
             key = (near, m, -o, -i)                    # (the full search: the best (near, m); a tie, its first found)
             if best is None or key > best[0]:
                 best = (key, R, over)
-    log.info("    the way in: no arm shape keeps %.1f deg (quick_margin_deg) -- the full search's pick (all %d tried)",
-             need_m, tried)
+    log.info("    the way in: no arm shape keeps %.1f deg (quick_margin_deg) -- the full search's pick (%d of %d tried)",
+             need_m, tried, len(ways) * len(_seeds(arm)))
     record.event("way_in", search="full_after_first_fit", tried=tried,
                  margin_deg=None if best is None else round(best[0][1], 2))
     if best is None:
@@ -1026,6 +1109,7 @@ def hover_step(r: Run) -> None:
     bowl = bowl_look_started(r.robot, r.arm, r.out)   # (beside the find: the same still frames)
     try:
         r.h = sensing.now().opening(r.robot, r.arm, r.out)
+        holder_reach(r.arm, r.h)                       # (too far: said now, before the search and any motion)
     finally:
         if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
             wait([bowl])                               # SAM3 are done (a find that fails waits for them too)

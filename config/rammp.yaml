@@ -186,7 +186,10 @@ motion:
                                 # rule above
   max_joint_step_deg: 12        # a continuous IK path: a bigger step on any joint is a jump, not a path
   steer_within_deg: 25          # IK seeds steer J2 / J4 / J6 off a limit once within this of it ...
-  steer_step_deg: 3.0           # ... by this much per step
+  steer_step_deg: 3.0           # ... by this much per step, once steer_ramp_deg into that zone ...
+  steer_ramp_deg: 25.0          # ... less on the way in, in proportion (0: the full step at once, before 0.8.36: the
+                                # path turned a corner in its joints where the nudge stopped -- the sip's approach on
+                                # Snorlax 2026-12-07, joints 1/5/7 reversing at once and a 2-3 N jump in the force estimate)
   near_pose_deg: 1.0            # within this of a pose's joints = "at" that pose (a tool pose: its orientation) ...
   near_pose_m: 0.003            # ... and a tool pose within this of its position
   arrived_m: 0.002              # a straight move this short is no move
