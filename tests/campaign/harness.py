@@ -37,9 +37,11 @@ LAYOUT = json.loads(Path(sys.argv[1]).read_text())
 OUT = Path(sys.argv[2])
 WORK = Path(tempfile.mkdtemp(prefix="campaign_"))
 STATE = WORK / "state"
-shutil.copytree(LAYOUT["state"], STATE, ignore=shutil.ignore_patterns("dev", "dev_staged", "*.bak*", "kit", "runs",
-                                                                       "utensil_state.json", "scene_state.json",
-                                                                       "fakes_state.json", "pick_hole_now.json"))
+AS_IS = bool(LAYOUT.get("state_as_is"))           # (chain.py: the state as the last step left it, utensil and all)
+shutil.copytree(LAYOUT["state"], STATE, ignore=shutil.ignore_patterns(
+    *(("dev", "dev_staged", "*.bak*", "kit", "runs") if AS_IS else
+      ("dev", "dev_staged", "*.bak*", "kit", "runs", "utensil_state.json", "scene_state.json", "fakes_state.json",
+       "drink_session.json", "drink_state.json", "pick_hole_now.json"))))
 for extra in LAYOUT.get("drop_state", []):
     (STATE / extra).unlink(missing_ok=True)
 
@@ -196,6 +198,9 @@ def main() -> int:
     OUT.write_text(json.dumps(out, default=str))
     logs = sorted((WORK / "runs").glob("*/log.txt"))
     OUT.with_suffix(".runlog.txt").write_text("".join("=== %s\n%s" % (p.parent.name, p.read_text()) for p in logs))
+    if LAYOUT.get("state_out"):                              # (chain.py: the next step starts from this state)
+        shutil.copytree(STATE, LAYOUT["state_out"], dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("runs"))
     shutil.rmtree(WORK, ignore_errors=True)
     return 0
 

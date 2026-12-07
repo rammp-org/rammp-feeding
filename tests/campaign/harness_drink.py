@@ -35,18 +35,22 @@ LAYOUT = json.loads(Path(sys.argv[1]).read_text())
 OUT = Path(sys.argv[2])
 WORK = Path(tempfile.mkdtemp(prefix="campaign_drink_"))
 STATE = WORK / "state"
-shutil.copytree(LAYOUT["state"], STATE, ignore=shutil.ignore_patterns("dev", "dev_staged", "*.bak*", "kit", "runs",
-                                                                       "utensil_state.json", "scene_state.json",
-                                                                       "drink_session.json", "pick_hole_now.json"))
+AS_IS = bool(LAYOUT.get("state_as_is"))           # (chain.py: the state as the last step left it, utensil and all)
+shutil.copytree(LAYOUT["state"], STATE, ignore=shutil.ignore_patterns(
+    *(("dev", "dev_staged", "*.bak*", "kit", "runs") if AS_IS else
+      ("dev", "dev_staged", "*.bak*", "kit", "runs", "utensil_state.json", "scene_state.json", "fakes_state.json",
+       "drink_session.json", "drink_state.json", "pick_hole_now.json"))))
 T = float(LAYOUT["table_z"])
 HOLDER = [float(v) for v in LAYOUT["holder"]]
 RIM = T + float(LAYOUT.get("holder_rim_above_table_m", 0.1228))
 LONG = math.radians(float(LAYOUT.get("holder_long_deg", 90.0)))
 MOUTH = [float(v) for v in LAYOUT["mouth"]]
-(STATE / "utensil_state.json").write_text(json.dumps(dict(
+if not (AS_IS and (STATE / "utensil_state.json").exists()):
+  (STATE / "utensil_state.json").write_text(json.dumps(dict(
     holding=False, stand=dict(centre=[HOLDER[0], HOLDER[1], RIM], long_axis=[math.cos(LONG), math.sin(LONG), 0.0],
                               size_m=[0.0311, 0.0578], depth_m=0.046), t=time.time())))
-(STATE / "last_mouth.json").write_text(json.dumps(dict(mouth=MOUTH, t=time.time())))
+if not (AS_IS and (STATE / "last_mouth.json").exists()):
+  (STATE / "last_mouth.json").write_text(json.dumps(dict(mouth=MOUTH, t=time.time())))
 
 import yaml  # noqa: E402
 
@@ -148,7 +152,15 @@ def main() -> int:
     def grip(position, speed=None, force=None):              # the fingers opened in the handle stop at held_at
         fingers["at"] = held_at if float(position) <= 0.01 and fingers.get("in_handle", True) else float(position)
         return fingers["at"]
-    actions.find = lambda *a, **k: handle_now()
+    def find(*a, **k):                                    # the cup where the last put-down left it (a second pick)
+        put = [e_ for e_ in EVENTS if e_.get("kind") == "put_down" and e_.get("handle")]
+        if put:
+            return Handle.from_json(put[-1]["handle"])
+        last = STATE / "last_put_down.json"
+        if last.exists():
+            return Handle.from_json(json.loads(last.read_text()))
+        return handle_now()
+    actions.find = find
     import rammp_drinking.handle as handle_mod
     handle_mod.find = actions.find
     actions.fingers = lambda a=None: fingers["at"]
@@ -230,11 +242,17 @@ def main() -> int:
                                    end_joints=[round(v, 2) for v in q_end], end_valid=bool(valid), end_why=why,
                                    held=bool(config.session().get("holding")), planner_calls=planner.calls[n_calls:],
                                    events=EVENTS[n_events:]))
+    put = [e_ for e_ in EVENTS if e_.get("kind") == "put_down" and e_.get("handle")]
+    if put:                                                  # (chain.py: the cup where it was put down)
+        (STATE / "last_put_down.json").write_text(json.dumps(put[-1]["handle"]))
     out["screen"] = screen()
     out["wall_s"] = round(time.time() - t_start, 1)
     OUT.write_text(json.dumps(out, default=str))
     logs = sorted((WORK / "runs").glob("*/log.txt"))
     OUT.with_suffix(".runlog.txt").write_text("".join("=== %s\n%s" % (p.parent.name, p.read_text()) for p in logs))
+    if LAYOUT.get("state_out"):                              # (chain.py: the next step starts from this state)
+        shutil.copytree(STATE, LAYOUT["state_out"], dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("runs"))
     shutil.rmtree(WORK, ignore_errors=True)
     return 0
 

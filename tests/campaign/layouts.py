@@ -42,10 +42,16 @@ FIXED = [
 ]
 
 
+ZONE = False      # --zone: only the recommended placement (holder x 0.50-0.60; no bowl past x 0.54 below y -0.23;
+                  # the handle turned -25..+5 deg)
+
+
 def sample(rng) -> dict:
     while True:
-        holder = [rng.uniform(0.50, 0.70), rng.uniform(-0.04, 0.18)]
+        holder = [rng.uniform(0.50, 0.60 if ZONE else 0.70), rng.uniform(-0.04, 0.18)]
         bowl = [rng.uniform(0.42, 0.62), rng.uniform(-0.26, -0.06)]
+        if ZONE and bowl[0] > 0.54 and bowl[1] < -0.23:
+            continue
         if math.dist(holder, bowl) >= 0.13:
             break
     t = rng.uniform(0.153, 0.178)
@@ -83,15 +89,30 @@ def sample_drink(rng) -> dict:
     while True:
         t = rng.uniform(0.153, 0.178)
         hp = [rng.uniform(0.45, 0.62), rng.uniform(0.25, 0.50)]
-        yaw = rng.uniform(-25, 25)
+        yaw = rng.uniform(-25, 5 if ZONE else 25)
         a = math.radians(yaw)
         axis = [hp[0] + 0.0853 * math.sin(a), hp[1] - 0.0853 * math.cos(a)]   # (the handle's y = out x up; axis = p - 0.0853 y)
-        holder = [rng.uniform(0.50, 0.70), rng.uniform(-0.04, 0.18)]
+        holder = [rng.uniform(0.50, 0.60 if ZONE else 0.70), rng.uniform(-0.04, 0.18)]
         if math.dist(axis, holder) >= 0.12:
             break
     return dict(table_z=round(t, 4), holder=[round(v, 4) for v in holder], holder_long_deg=round(rng.uniform(80, 100), 1),
                 handle_p=[round(hp[0], 4), round(hp[1], 4), round(t + 0.0977, 4)], handle_yaw_deg=round(yaw, 1),
                 mouth=[round(m + rng.uniform(-0.04, 0.04), 4) for m in MOUTH])
+
+
+def sample_both(rng) -> dict:
+    """A meal's layout and a cup on the same table (chain.py): the cup's axis at least 0.12 m from the holder."""
+    while True:
+        lay = sample(rng)
+        hp = [rng.uniform(0.45, 0.62), rng.uniform(0.25, 0.50)]
+        yaw = rng.uniform(-25, 5 if ZONE else 25)
+        a = math.radians(yaw)
+        axis = [hp[0] + 0.0853 * math.sin(a), hp[1] - 0.0853 * math.cos(a)]
+        if math.dist(axis, lay["holder"]) >= 0.12:
+            break
+    lay.update(handle_p=[round(hp[0], 4), round(hp[1], 4), round(lay["table_z"] + 0.0977, 4)],
+               handle_yaw_deg=round(yaw, 1))
+    return lay
 
 
 def main() -> int:
@@ -102,12 +123,19 @@ def main() -> int:
     base = dict(state=arg("--state", STATE), curobo=arg("--curobo", CUROBO), flow=arg("--flow", "meal"), bites=3,
                 holder_rim_above_table_m=0.1228, start_jitter_deg=0.5)
     drink = "--drink" in sys.argv
+    global ZONE
+    ZONE = "--zone" in sys.argv
     fixed = [] if "--no-fixed" in sys.argv else DRINK_FIXED if drink else FIXED
     if drink:
         base.update(flow=arg("--flow", "pick+sip+down"), start_jitter_deg=0.3)
-    for k, lay in enumerate(fixed + [(sample_drink if drink else sample)(rng) for _ in range(n)]):
+    both = "--chain" in sys.argv
+    if both:
+        fixed = []
+        base.update(chain=arg("--chain", ""), start_jitter_deg=0.0)
+    for k, lay in enumerate(fixed + [(sample_both if both else sample_drink if drink else sample)(rng)
+                                     for _ in range(n)]):
         lay = dict(base, **lay, seed=k)
-        lay.setdefault("name", ("d%04d" if drink else "r%04d") % k)
+        lay.setdefault("name", ("c%04d" if both else "d%04d" if drink else "r%04d") % k)
         (out / ("%s.json" % lay["name"])).write_text(json.dumps(lay))
     return 0
 
