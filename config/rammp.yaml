@@ -136,9 +136,11 @@ workspace:                      # arm base frame, m (where the bowl and the tabl
   overlook_from_capture: false  # true: food_detect_start is the captured overlook's own view (overlook.json, posed by hand,
                                 # with bowl_xy and table_z: where the bowl and the table were then) moved with this meal's
                                 # bowl (x, y) and table (z) -- the bowl where it sat in that view -- by continuous IK from
-                                # the captured joints, no search (overlook_tilt_deg unused); where that does not go, the
-                                # view turned about the bowl 15 deg at a time, either way, to 90: the nearest that goes,
-                                # logged (event overlook_fallback). OVER turns the fork straight down the least from the
+                                # the captured joints, no search (overlook_tilt_deg unused), backed off along the camera's
+                                # line of sight to the bowl just enough for our tip floor with the fork held (logged);
+                                # where that does not go, turned 15 deg about the bowl either way (logged, event
+                                # overlook_fallback), IK only; the reading's look not going at all: looked from where the
+                                # view was posed and the bowl read again first. OVER turns the fork straight down the least from the
                                 # look (its roll kept), at overlook_camera_height_m's height as the straight-down look's
 
 reach:                          # the chair lined up with the bowl (rammp_feeding/reach.py; box opening's line-up): once the
@@ -156,6 +158,8 @@ reach:                          # the chair lined up with the bowl (rammp_feedin
                                 # meal ends (not_lined_up, the fork still held) with the last instruction
   look_s: 1.0                   # between looks while the user moves (each look: the wrist camera's bowl, then the check)
   steady_m: 0.015               # in reach on two looks in a row within this of each other: the chair has stopped, ask
+  search_s: 3.0                 # the search for the chair move that brings the bowl in stops after this (0: no limit); none
+                                # found by then: "out of reach", no move said
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)
