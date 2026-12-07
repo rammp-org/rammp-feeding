@@ -137,7 +137,8 @@ def detect(robot, arm, plan: bool = False, line_up=None) -> None:
     from rammp_feeding.scene_camera import refine, skip_wrist_look
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look: %s, %s)", *ws["bowl_xy"], ws["table_z"],
-             {"site": "where it is laid", "fork_look": "seen from fork_look"}.get(ws["source"], ws["source"]),
+             {"site": "where it is laid", "fork_look": "seen from fork_look",
+              "selection": "the tapped food container, as the tracker placed it"}.get(ws["source"], ws["source"]),
              ws["when"])
     first = lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q()))  # noqa
     reread = False

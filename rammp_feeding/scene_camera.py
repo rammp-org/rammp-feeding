@@ -235,12 +235,75 @@ def from_fork_look(robot, arm, holder_xy=None, out: Path | None = None, reading:
     return res
 
 
-def site_bowl(out: Path | None, fresh: dict | None = None) -> dict:
-    """The first look's bowl with no scene camera -> state_dir/scene_state.json: this meal's own reading from the fork
-    pick's look (fresh: from_fork_look's, perception.fork_look_bowl), else -- the fallback, said as such -- where the
-    operator lays it (workspace.bowl_centre_m). Its size the profile's (bowl.rim_radius_m, bowl.height_m: a ruler), on
-    the site's table (workspace.table_height_m), trusted to workspace.bowl_centre_error_m until the wrist camera
-    measures it from over it. A reading is this meal's only: older than perception.fork_look_bowl.max_age_s, not used."""
+def _sel(key: str, default):
+    v = cfg.get("perception.bowl_from_selection.%s" % key, default)
+    return default if v is None else v
+
+
+def selection_on() -> bool:
+    """Whether the first look's bowl may come from the food container the user tapped, as the stack's tracker placed it
+    (perception.bowl_from_selection.use); only with no scene camera of our own (perception.scene.use false)."""
+    return not in_use() and bool(_sel("use", True))
+
+
+def _holder_xy():
+    """The fork's opening where the last pick found it (utensil_state.json's stand), or None."""
+    try:
+        from rammp_feeding import fork
+        c = (fork.state().get("stand") or {}).get("centre")
+        return None if c is None else [float(c[0]), float(c[1])]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def from_selection(robot) -> dict:
+    """The bowl as the tapped food container (rammp_feeding.selection: the orchestrator's world state at the activate
+    before this goal, the stack's tracker's box): its x/y in the arm's base frame, the box's front-surface bias taken off
+    (front_bias_frac), held to fork_look's sanity limits (not_the_bowl: on the table, its radius the bowl's, near where
+    it is laid, off the fork's holder), its height the site's table and the bowl's profile. Never moves, never raises
+    -> dict(bowl_xy, rim_radius_m, table_z, bowl_top_z, t, selected=...) or dict(none=why[, selected=...])."""
+    from rammp_feeding import selection
+    if not selection_on():
+        return dict(none="perception.bowl_from_selection.use false" if not in_use() else "a scene camera of our own")
+    got = selection.locate(robot, str(cfg.arm.base_frame), list(_sel("classes", ["food container"])),
+                           float(_sel("max_age_s", 3.0)), float(_sel("nearest_m", 0.10)),
+                           float(_sel("front_bias_frac", 0.5)))
+    if "none" in got:
+        log.info("  the bowl from the tapped food container: none -- %s", got["none"])
+        record.event("selection_bowl", **got)
+        return got
+    try:
+        tz = float(cfg.workspace.table_height_m)
+        h = float(cfg.bowl.height_m)
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
+        return dict(none="the site's table or bowl height unset (%s)" % e)
+    fit = dict(bowl_xy=list(got["xy"]), rim_radius_m=float(got["radius_m"]), table_z=tz, bowl_top_z=tz + h)
+    why = not_the_bowl(fit, _holder_xy())
+    sel = {k: got[k] for k in ("instance_id", "tapped", "how", "age_s", "raw_xyz", "shift_m", "radius_m", "size_m",
+                               "range_m", "perception_class")}
+    if why:
+        why = "the tracked %s at (%.3f, %.3f) is refused: %s" % (got["instance_id"], *got["xy"], why)
+        log.info("  the bowl from the tapped food container: none -- %s", why)
+        record.event("selection_bowl", none=why, selected=sel)
+        return dict(none=why, selected=sel)
+    log.info("  the bowl from the tapped food container: %s; the tracker's box centre (%.3f, %.3f, z %.3f), %.2f m from "
+             "the scene camera, moved %.0f mm away from it (its front-surface bias: %.2f x radius %.3f m) -> (%.3f, "
+             "%.3f); its height the site's table's, not the tracker's (its centre %+.0f mm off the profile's)",
+             got["how"], *got["raw_xyz"], got["range_m"], 1000 * got["shift_m"], float(_sel("front_bias_frac", 0.5)),
+             got["radius_m"], *got["xy"], 1000 * (got["raw_xyz"][2] - (tz + 0.5 * h)))
+    res = dict(fit, t=time.time(), selected=sel)
+    record.event("selection_bowl", **res)
+    return res
+
+
+def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None = None) -> dict:
+    """The first look's bowl with no scene camera -> state_dir/scene_state.json, the first of: the tapped food container
+    as the stack's tracker placed it (tracked: from_selection's, perception.bowl_from_selection); this meal's own reading
+    from the fork pick's look (fresh: from_fork_look's, perception.fork_look_bowl); else -- the fallback, said as such
+    -- where the operator lays it (workspace.bowl_centre_m). Its size the profile's (bowl.rim_radius_m, bowl.height_m:
+    a ruler), on the site's table (workspace.table_height_m), trusted to perception.bowl_from_selection.error_m (the
+    tracker's) or workspace.bowl_centre_error_m until the wrist camera measures it from over it. A fork_look reading is
+    this meal's only: older than perception.fork_look_bowl.max_age_s, not used."""
     from rammp_feeding.config import unmeasured
     missing = [k for k in unmeasured() if k.startswith(("bowl.", "workspace."))]
     if missing:
@@ -251,20 +314,40 @@ def site_bowl(out: Path | None, fresh: dict | None = None) -> dict:
               rim_radius_m=float(cfg.bowl.rim_radius_m), t=time.time(), extrinsic="the site (no scene camera)",
               source="site", record=str(out) if out is not None else None)
     age = None if not fresh or "bowl_xy" not in fresh else time.time() - float(fresh["t"])
-    if age is not None and age <= float(_fb("max_age_s", 300.0)):
+    fresh_ok = age is not None and age <= float(_fb("max_age_s", 300.0))
+    if tracked and "bowl_xy" in tracked:
+        st.update(bowl_xy=[float(v) for v in tracked["bowl_xy"]], source="selection", selected=tracked["selected"],
+                  measured_at=tracked["t"], laid_xy=laid)
+        also = ""
+        if fresh_ok:
+            st["fork_look_xy"] = [float(v) for v in fresh["bowl_xy"]]
+            also = "; the fork_look reading (%.3f, %.3f) %.0f mm from it" % (
+                *fresh["bowl_xy"], 1000 * float(np.hypot(*np.subtract(fresh["bowl_xy"], st["bowl_xy"]))))
+        log.info("  the bowl from the tapped food container (%s, the tracker's): (%.3f, %.3f) (+-%.2f m), %.0f mm from "
+                 "where it is laid (%.3f, %.3f)%s; rim radius %.3f m, table z %.3f, top z %.3f (the profile's, the "
+                 "site's table)", tracked["selected"]["instance_id"], *st["bowl_xy"], float(_sel("error_m", 0.04)),
+                 1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid, also,
+                 st["rim_radius_m"], tz, st["bowl_top_z"])
+    elif fresh_ok:
         st.update(bowl_xy=[float(v) for v in fresh["bowl_xy"]], source="fork_look", measured_at=fresh["t"],
                   measured=dict({k: fresh[k] for k in ("rim_radius_m", "table_z", "bowl_top_z", "range_m")},
                                 laid_xy=laid))
+        if tracked:
+            st["selection_none"] = tracked.get("none")
         log.info("  the bowl as the wrist camera saw it from fork_look at this meal's start (%.0f s ago): (%.3f, %.3f) "
                  "(+-%.2f m), %.0f mm from where it is laid (%.3f, %.3f); rim radius %.3f m, table z %.3f, top z %.3f "
-                 "(the profile's, the site's table)", age, *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m),
+                 "(the profile's, the site's table)%s", age, *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m),
                  1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid,
-                 st["rim_radius_m"], tz, st["bowl_top_z"])
+                 st["rim_radius_m"], tz, st["bowl_top_z"],
+                 "" if not tracked else "; not the tapped food container's: %s" % tracked.get("none"))
     else:
         why = ("perception.fork_look_bowl.use false" if not fork_look_on() else
                "no look at fork_look this meal (the pick skipped or stopped)" if not fresh else fresh["none"]
                if "none" in fresh else "the reading from fork_look is %.0f s old" % age)
         st["fallback"] = why
+        if tracked:
+            st["selection_none"] = tracked.get("none")
+            why = "%s; not the tapped food container's: %s" % (why, tracked.get("none"))
         log.info("  FALLBACK, the bowl where it is laid (workspace.bowl_centre_m; no scene camera, %s): (%.3f, %.3f) "
                  "(+-%.2f m), rim radius %.3f m, table z %.3f, top z %.3f", why, *st["bowl_xy"],
                  float(cfg.workspace.bowl_centre_error_m), st["rim_radius_m"], tz, st["bowl_top_z"])
@@ -274,13 +357,14 @@ def site_bowl(out: Path | None, fresh: dict | None = None) -> dict:
 
 
 def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
-    """The meal's first look's bowl: the scene camera's (perception.scene.use), or with none site_bowl's -- fresh (this
-    meal's from_fork_look reading) where there is one, else where it is laid."""
+    """The meal's first look's bowl: the scene camera's (perception.scene.use), or with none site_bowl's -- the tapped
+    food container as the stack's tracker placed it (from_selection), this meal's from_fork_look reading (fresh) where
+    there is one, else where it is laid."""
     from rammp_feeding import fakes
     if fakes.on("food"):                                # (a new meal: every fake piece back in the bowl)
         fakes.refill()
     if not in_use():
-        return site_bowl(out, fresh)
+        return site_bowl(out, fresh, from_selection(robot) if selection_on() else None)
     T, source = extrinsic(robot)
     cam = robot.cameras["scene_camera"]
     since = time.time()
@@ -344,9 +428,14 @@ def refine(robot, arm) -> dict:
             m.get("rejected") for m in fits) or "none"))
     fit = min(bowls, key=lambda m: np.hypot(*np.subtract(m["bowl_xy"], st["bowl_xy"])))
     scene_xy = st.get("scene_bowl_xy", st["bowl_xy"])     # the first look's own reading, kept through refinements
-    log.info("  the wrist camera: the bowl at (%.3f, %.3f), %.0f mm from the first look's, rim radius %.3f m; the table "
-             "z %.3f (%+.0f mm)", *fit["bowl_xy"], 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], scene_xy))),
+    moved = 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], scene_xy)))
+    log.info("  the wrist camera: the bowl at (%.3f, %.3f), %.0f mm from the first look's (source %s), rim radius %.3f "
+             "m; the table z %.3f (%+.0f mm)", *fit["bowl_xy"], moved, st.get("source", "scene camera"),
              fit["rim_radius_m"], fit["table_z"], 1000 * (fit["table_z"] - st["table_z"]))
+    if st.get("source") == "selection" and "fork_look_xy" in st:      # (both coarse readings, against the measurement)
+        log.info("  the first look's sources against it: the tracker's %.0f mm off, the fork_look reading's %.0f mm",
+                 moved, 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], st["fork_look_xy"]))))
+    st["refine_moved_mm"] = round(moved, 1)
     st.update({k: fit[k] for k in ("bowl_xy", "rim_radius_m", "table_z")}, scene_bowl_xy=list(scene_xy),
               refined_by="the wrist camera")
     f.write_text(json.dumps(st, indent=1))
