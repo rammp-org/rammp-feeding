@@ -411,6 +411,12 @@ acquisition:
     tilt_deg: null              # ... the fork turned this about its tips on the way (null: acquisition.break.turn_deg)
     tilt_up_m: 0.015            # over the first this of the rise (the pry) ...
     tilt_back_frac: 0.6         # ... and back to straight down by this fraction of it
+    end_tilt_step_deg: 1.0      # where the rise straight down would end a joint inside acquisition.precheck's end margin
+    end_tilt_max_deg: 8.0       # (the planner's joint-limit margin + end_extra_deg), or the wiggle could not run there:
+                                # the fork turned this much more at a time toward the scoop's turn, at most this far, by
+                                # the rise's end; the turn to level goes on from there (poke.end_tilted_rise; event
+                                # poke_end_tilt). Snorlax 2026-12-07: J6 2.9-4.4 deg from its limit at the rise's end;
+                                # 3 deg toward the turn buys 3-3.5 deg
     redetect_s: 2.0             # before the press: the view over the bowl compared this often, planned again on a change
     stale_grey: 6.0             # ... the mean grey difference (0-255, a 64 x 64 thumbnail) that is a change
     max_age_s: 120.0            # a plan older than this planned again at the press
@@ -503,6 +509,9 @@ acquisition:
                                 # than its box (utensil.pick.holder_padding_m) along the motion, and from 0.8.17 than
                                 # the planner's padded box (planner.world_padding_m) where it ends: the
                                 # arm's spheres' own error there. 0: the box as it is
+    end_extra_deg: 0.5          # where the motion ends (the poke's rise, the lift), every limited joint at least the
+                                # planner's joint-limit margin (planner.joint_limit_margin_rad) + this from its limit:
+                                # the turn to level, the swing or a way back after Stop is planned from there
     planner_margin_m: 0.01      # with arm_links, the lift (and a rise after a swing refused for its start in the stand)
                                 # ends the wrist and gripper at least this far off every box as the planner pads it
                                 # (planner.world_padding_m): cuRobo's spheres sit a few mm off ours (Snorlax 2026-12-07
