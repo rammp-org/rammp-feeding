@@ -112,6 +112,9 @@ def state() -> dict:
 # orchestrator's gripper.holding against the fingers), the CLI's from the fingers (held_from_fingers), then this
 # routine's own hold and release. None: not decided yet (held: False). Never read back from utensil_state.json.
 _HELD: list = [None]
+# The fork picked up by this process itself (the pick's hold), not yet let go: the only ground held_state has to
+# re-report it to an orchestrator that lost it (restarted). In memory only; a fresh process has none.
+_PICKED: list = [False]
 
 
 def save_state(s: dict) -> None:
@@ -128,9 +131,17 @@ def holding() -> bool:
     return bool(_HELD[0])
 
 
-def set_held(held: bool) -> None:
-    """The fork in the gripper (held) or not, as decided now; the file's breadcrumb written to match."""
+def picked() -> bool:
+    """The fork picked up by this process's own pick (hold_step, lift_step) and not let go since."""
+    return bool(_PICKED[0])
+
+
+def set_held(held: bool, picked_here: bool = False) -> None:
+    """The fork in the gripper (held) or not, as decided now (picked_here: by this process's own pick); the file's
+    breadcrumb written to match. Not held: picked() cleared too."""
     _HELD[0] = bool(held)
+    if picked_here or not held:
+        _PICKED[0] = bool(held)
     f = _state_file()
     if f.exists() and bool(state().get("holding")) != bool(held):
         save_state(state())
@@ -145,15 +156,15 @@ def held_from_fingers(read: Callable[[], Optional[float]], strict: bool = False)
         at = read()
     except Exception:  # noqa: BLE001
         at = None
-    v = held_state.decide(held_state.Said(held_state.UNKNOWN), at)
+    f = held_state.fingers(at)                         # (no orchestrator here, and nothing written from here)
     log.info("    the fingers %s: %s", "not read" if at is None else "at %.2f" % at,
-             "the fork not decided held" if at is None else v.kind)
+             "the fork not decided held" if at is None else f)
     if at is None:
         return
-    if strict and (v.refuse or v.kind not in (held_state.FORK, held_state.NOTHING)):
-        raise RuntimeError(v.refuse or "the fingers are at %.2f, %s's stop -- empty the gripper first" % (
-            at, held_state.WORDS.get(v.kind, "something")))
-    set_held(v.kind == held_state.FORK)
+    if strict and f not in (held_state.FORK, "empty"):
+        raise RuntimeError("the fingers are at %.2f, %s -- empty the gripper first" % (
+            at, "the cup's stop" if f == held_state.CUP else "what is in the gripper cannot be told"))
+    set_held(f == held_state.FORK)
 
 
 def need() -> None:
@@ -1346,7 +1357,7 @@ def hold_step(r: Run) -> None:
                         "arm where it is (the next pick or put comes straight back up first)" % at)
     else:
         log.info("    the fingers stopped at %.2f (open: %.2f): held by the opening's walls", at, float(p.gripper_open))
-    set_held(True)
+    set_held(True, picked_here=True)
     save_state(dict(state(), holding=True, held_at=at))
 
 
@@ -1380,7 +1391,7 @@ def lift_step(r: Run) -> None:
     finally:
         if g is not None:
             g.save()
-    set_held(True)
+    set_held(True, picked_here=True)
     save_state(dict(state(), holding=True, in_holder=False, lifted_joints=[float(v) for v in r.arm.q()]))
 
 

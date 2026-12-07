@@ -15,8 +15,9 @@ orchestrator, it runs an action only when the orchestrator starts one -- nothing
   .perception_class -- availability()). Picking the fork up creates its world-state object (a fresh instance_id,
   perception_class "fork") and sets gripper.holding to it; putting it back clears gripper.holding (issue #8) --
   this is the one engine in the fleet that creates its own object, rather than one Perception already reports.
-  What the gripper holds is the orchestrator's, checked against the fingers (rammp_feeding/held_state.py) at activate,
-  at every registration and before each action -- never utensil_state.json's holding (a breadcrumb, never read).
+  What the gripper holds is the orchestrator's, checked against the fingers (rammp_feeding/held_state.py) before each
+  action, and read-only at activate -- never utensil_state.json's holding (a breadcrumb, never read). Nothing is
+  written outside an action, nor from the fingers alone: a fork is re-reported only where this process picked it.
 
 The gripper is commanded only while putting the fork on/off, through the engine library's self.arm. Each action builds
 its own ros.Robot on this node: its subscriptions, clients and publishers live only while it runs.
@@ -295,42 +296,27 @@ class Feeding(CapabilityEngine):
                 ActionAvailability(action_id="finish_feeding", available=stand and holding_fork, reason=finish_why)]
 
     def _held_world(self, world_state: dict) -> tuple[dict, str]:
-        """availability()'s world state checked against the fingers on this node (held_state.at_activate); held_state
-        off, or no /gripper_state kept here: as given."""
-        from rammp_feeding import held_state
+        """availability()'s world state checked against the fingers on this node (held_state.at_activate: read-only,
+        nothing written); held_state off, or no /gripper_state kept here: as given."""
+        from rammp_feeding import fork, held_state
         fingers = getattr(self, "_held_fingers", None)
         if fingers is None or not held_state.on():
             return world_state, ""
-        return held_state.at_activate(world_state, fingers.read, getattr(self, "_held_orch", None))
-
-    def _on_registered(self, future):
-        """The engine library's registration answer (at start, and every heartbeat: after an orchestrator restart its
-        world state is empty), then held_state's check, between actions: a fork in the fingers it does not know is
-        re-reported (get_world_state's answer and the fingers; nothing written on anything less)."""
-        super()._on_registered(future)
-        if getattr(self, "_held_orch", None) is not None and getattr(self, "_current", None) is None:
-            self._held_orch.fetch_async(self._held_registered)
-
-    def _held_registered(self, text) -> None:
-        """_on_registered's: get_world_state's answer (text; None: none) against the fingers -- only the fork, ours to
-        name, re-reported where the orchestrator does not know it (another engine re-reports its own)."""
-        from rammp_feeding import held_state
-        if getattr(self, "_current", None) is not None:
-            return
-        v = held_state.at_registration(text, self._held_fingers.read, self._held_orch, held_state.FORK)
-        if v is not None:
-            self._fork_id = v.instance_id
+        return held_state.at_activate(world_state, fingers.read, held_state.FORK if fork.picked() else None,
+                                      getattr(self, "_fork_id", None))
 
     def _held_check(self, ctx, action_id: str):
         """held_state's check before the action moves anything: the orchestrator (get_world_state, else the activate's
-        snapshot) against the fingers (self.arm's /gripper_state), its writes through ctx; this process's fork (fork.
-        set_held, the world-state id it goes by) set from it. -> the Verdict (None: held_state off)."""
+        snapshot) against the fingers (self.arm's /gripper_state), its writes through ctx -- a fork re-reported only
+        where this process picked it itself (fork.picked()); this process's fork (fork.set_held, the world-state id it
+        goes by) set from it. -> the Verdict (None: held_state off)."""
         from rammp_feeding import fork, held_state
         if not held_state.on():
             return None
         orch = getattr(self, "_held_orch", None)
         fetch = orch.fetch if orch is not None else None
         v = held_state.check(fetch, self._gripper().position, ctx, held_state.kept_snapshot(),
+                             mine=held_state.FORK if fork.picked() else None, mine_id=getattr(self, "_fork_id", None),
                              believed=held_state.FORK if fork.holding() else None, where="before " + action_id)
         if v.kind == held_state.FORK:
             fork.set_held(True)
@@ -351,6 +337,9 @@ class Feeding(CapabilityEngine):
             self._told = ui_text.FORK_NOT_HELD_START        # (this meal looks for it there now)
         if v is None or v.kind in (H.NOTHING, H.UNKNOWN) and not v.refuse:
             return v
+        if v.refuse and v.no_record and action_id == "finish_feeding":
+            raise EngineError("no_held_record", "REFUSED, nothing moved: there is no record of this engine holding "
+                              "the fork -- " + v.refuse, recoverable=True)
         if v.refuse:
             raise EngineError("gripper_unclear", "REFUSED, nothing moved: " + v.refuse, recoverable=True)
         if v.kind == H.CUP:

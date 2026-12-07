@@ -356,13 +356,17 @@ put-back does, and lets go.
 (recoverable) with which way to move the chair, not `bowl_not_found`.
 
 **World state.** What the gripper holds is the orchestrator's `gripper.holding`, checked against the fingers
-(`rammp_feeding/held_state.py`, `held_state.*`): before `start_meal` and `finish_feeding`, at activate, and at every
-registration. The fingers closed (at or past `closed_min`) or fully open (`open_max`) hold nothing, whatever was said:
-the action writes "holds nothing" and says on the screen that the fork is not in the gripper and goes in its holder;
-`start_meal` then goes on and looks for it there, `finish_feeding` moves nothing (`not_in_gripper`). The fingers at the
-fork's stop (`held_meal_at`/`held_at` +- `fork_tol`) or the cup's (`cup_stop`) where the orchestrator says nothing (its
-world state is empty after a restart): re-reported, a fresh object and `gripper.holding`. What cannot be told (both
-stops, neither, or the orchestrator and the fingers disagreeing): refused, nothing moved (`gripper_unclear`). The
+(`rammp_feeding/held_state.py`, `held_state.*`): before `start_meal` and `finish_feeding`, and read-only at activate.
+Nothing is written outside an action (never at activate or at registration), and never from the fingers alone: the
+orchestrator auto-selects whatever `gripper.holding` names, and other engines hold things at arbitrary openings. An
+object of another engine's in `gripper.holding` is kept, whatever the fingers read. The fingers closed (at or past
+`closed_min`) or fully open (`open_max`) where the orchestrator says our fork or cup: the action writes "holds nothing"
+and says on the screen that the fork is not in the gripper and goes in its holder; `start_meal` then goes on and looks
+for it there, `finish_feeding` moves nothing (`not_in_gripper`). The fingers at the fork's stop (`held_meal_at`/
+`held_at` +- `fork_tol`) where the orchestrator says nothing (its world state is empty after a restart): re-reported
+once, the fork's object and `gripper.holding`, only where this process itself picked the fork and has not let it go;
+otherwise refused, nothing written (`gripper_unclear`: something may be in the gripper; `finish_feeding`:
+`no_held_record`). The orchestrator and the fingers disagreeing: refused, nothing moved (`gripper_unclear`). The
 fingers not read: the orchestrator's word. `utensil_state.json`'s `holding` is a breadcrumb, never read. As the fingers
 take the fork the engine creates an object (a fresh `instance_id` `fork_<hex>`, `perception_class` `fork`) and sets
 `gripper.holding` to it; as they let it go, `gripper.holding` is cleared. It is written as it changes, and as a failed

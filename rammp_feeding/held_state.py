@@ -1,10 +1,16 @@
 """What the gripper holds: the orchestrator's world state (gripper.holding, and its object's perception_class) checked
 against the fingers' live reading. The one answer both engines use (feeding's start_meal and finish_feeding, drinking's
-pick_up_drink, give_sip and put_down_drink), at activate, at every (re)registration and before every action that
-depends on it. Nothing here reads an engine's own file to decide what is in the gripper ("any statefulness needs to be
-in the orchestrator"): on Snorlax 2026-12-07 a person took the fork out of the fingers by hand, the fingers read 1.00
-against the hold's 0.60, and utensil_state.json still said holding -- drinking then refused pick_up_drink twice, and the
-flag outlived node and orchestrator restarts because it was a file.
+pick_up_drink, give_sip and put_down_drink), before every action that depends on it, and (read-only) at activate. Nothing
+here reads an engine's own file to decide what is in the gripper ("any statefulness needs to be in the orchestrator"): on
+Snorlax 2026-12-07 a person took the fork out of the fingers by hand, the fingers read 1.00 against the hold's 0.60, and
+utensil_state.json still said holding -- drinking then refused pick_up_drink twice, and the flag outlived node and
+orchestrator restarts because it was a file.
+
+Writes to the orchestrator: only through an action's ctx (check()), never at activate or registration, and never from
+the fingers alone. The orchestrator auto-selects whatever gripper.holding names (with no Deselect), so a wrong write takes
+over every other task's screen; other engines (the fridge hook, grab_container, microwave, box opening) hold things at
+arbitrary finger openings, so a finger reading in our band is no evidence the object is ours. Dec 7 on Snorlax: images
+that re-reported from the fingers at the registration heartbeat put drinking's put_down_drink on the fridge task's screen.
 
 What the orchestrator says (said()): /rammp_orchestrator/get_world_state (GetWorldState: an empty request, the snapshot as
 JSON) waited at most held_state.timeout_s; slow or not served, the activate's snapshot (rammp_feeding.selection.kept());
@@ -15,22 +21,22 @@ What the fingers say (fingers()), 0 open .. 1 closed:
            open_max (opened fully: nothing stopped them)
   fork     within fork_tol of where the hold put them (utensil_state.json held_meal_at, else held_at; else fork_at)
   cup      within cup_stop (drinking.grasp.seat's seated band, widened as a carried cup creeps open)
-  either   in both bands; unclear: in neither (stopped part way by something, or left there by hand); unread: none served
+  either   in both bands; unclear: in neither; unread: none served
+
+mine: what this engine process itself picked up, in this process's lifetime, and has not let go (feeding: fork.picked(),
+set by the pick's hold; drinking: the pick's success) -- in memory only, gone with the process.
 
 decide() -- the table:
-  fingers empty                  nothing held, whatever the orchestrator says: "holds nothing" written where it said
-                                 anything else, the engine's own flag cleared by the caller, the user told what happened
-                                 and what to do (tell)
-  fingers unread                 the orchestrator's word, as said (unknown where it said nothing it could be asked)
-  orchestrator and fingers agree that (fork or cup)
-  fingers fork/cup, the orchestrator says nothing (or cannot be asked: after its restart, its world state is empty)
-                                 re-reported: a fresh ObjectRecord (fork_<hex> "fork", cup_<hex> "drink cup") and
-                                 gripper.holding set to it -- the ObjectRecord too, or the orchestrator's held-object panel
-                                 silently falls back to idle
-  fingers either, the orchestrator says nothing   refused: which one is not known (refuse)
-  fingers unclear, the orchestrator says nothing  refused: something may be in the fingers
+  the orchestrator says another engine's object   kept, whatever the fingers read; nothing written
+  fingers unread                 the orchestrator's word, as said; nothing written
+  fingers empty                  nothing held: "holds nothing" written only where the orchestrator said our fork or cup
+                                 (never another engine's object); the user told (tell) where ours was said or believed
+  the orchestrator says fork/cup, the fingers agree   that; nothing written
   the orchestrator says fork/cup, the fingers at another stop (or unclear)   refused: they disagree
-  the orchestrator says another engine's object, the fingers not empty      that object (its stop is not ours to know)
+  the orchestrator says nothing (or cannot be asked), the fingers at mine's stop   mine; where it said nothing (it lost
+                                 it: restarted), re-reported -- mine's ObjectRecord and gripper.holding, once
+  the orchestrator says nothing, the fingers not empty, nothing of ours picked here   refused, nothing written
+                                 (no_record: something may be in the gripper; a put-back says there is no record of it)
 """
 
 from __future__ import annotations
@@ -171,6 +177,7 @@ class Verdict:
     tell: str = ""
     refuse: str = ""
     why: str = ""
+    no_record: bool = False                            # refused: nothing said held, nothing of ours picked here
 
     @property
     def known(self) -> bool:
@@ -181,27 +188,30 @@ def _fresh_id(kind: str) -> str:
     return "%s_%s" % ("fork" if kind == FORK else "cup", uuid.uuid4().hex[:8])
 
 
-def decide(s: Said, at: float | None, ref: float | None = None, believed: str | None = None) -> Verdict:
+def decide(s: Said, at: float | None, ref: float | None = None, mine: str | None = None,
+           mine_id: str | None = None, believed: str | None = None) -> Verdict:
     """The table (module docstring). s: what the orchestrator says; at: the fingers' reading; ref: the fork's hold
-    stop (None: fork_ref()); believed: what the calling engine itself last held (FORK / CUP / None), only so the user is
-    told when the fingers read empty and only the engine thought otherwise."""
+    stop (None: fork_ref()); mine: what this process itself picked and holds (FORK / CUP / None), mine_id its world-state
+    id (None: a fresh one); believed: what the calling engine last had held (FORK / CUP / None), only so the user is
+    told when the fingers read empty."""
     f = fingers(at, ref)
     v = Verdict(s.kind, s.instance_id, s, None if at is None else float(at), f)
     reading = "?" if at is None else "%.2f" % float(at)
+    if s.kind == OTHER:                                # (another engine's object: its stop is not ours to know)
+        v.why = "the orchestrator says %s (not ours), the fingers at %s: kept" % (s.instance_id, reading)
+        return v
     if f == "unread":
         v.why = "the fingers not read: the orchestrator's word (%s, %s)" % (s.kind, s.source)
         return v
     if f == "empty":
         v.kind, v.instance_id = NOTHING, None
-        if s.kind != NOTHING:                          # (unknown too: "holds nothing" is true whatever it says)
+        if s.kind in (FORK, CUP):                      # (ours only: never another engine's object)
             v.writes = [("holding", None)]
-        was = s.kind if s.kind in (FORK, CUP, OTHER) else believed if believed in (FORK, CUP) else None
+        was = s.kind if s.kind in (FORK, CUP) else mine if mine in (FORK, CUP) else \
+            believed if believed in (FORK, CUP) else None
         v.tell = TELL[was] if was else ""
         v.why = "the fingers at %s: closed on nothing (the orchestrator said %s%s)" % (
             reading, s.kind, "" if not s.instance_id else " " + s.instance_id)
-        return v
-    if s.kind == OTHER:                                # (another engine's object: its stop is not ours to know)
-        v.why = "the orchestrator says %s (not ours), the fingers at %s: kept" % (s.instance_id, reading)
         return v
     if s.kind in (FORK, CUP):
         if f in (s.kind, "either"):
@@ -212,19 +222,20 @@ def decide(s: Said, at: float | None, ref: float | None = None, believed: str | 
                                         "the %s's stop" % f if f in (FORK, CUP) else "not at its stop"))
         v.why = v.refuse
         return v
-    # the orchestrator says nothing, or cannot be asked: the fingers alone
-    if f in (FORK, CUP):
-        new = _fresh_id(f)
-        v.kind, v.instance_id = f, new
-        v.writes = [("object", new, FORK_CLASS if f == FORK else CUP_CLASS), ("holding", new)]
-        v.why = "the fingers at %s, %s's stop; the orchestrator said %s (%s): re-reported as %s" % (
-            reading, WORDS[f], s.kind, s.source, new)
+    # the orchestrator says nothing, or cannot be asked: only what this process itself picked
+    if mine in (FORK, CUP) and f in (mine, "either"):
+        v.kind = mine
+        v.instance_id = mine_id or _fresh_id(mine)
+        if s.kind == NOTHING:                          # (it lost it: restarted)
+            v.writes = [("object", v.instance_id, FORK_CLASS if mine == FORK else CUP_CLASS),
+                        ("holding", v.instance_id)]
+        v.why = "picked by this process, the fingers at %s, %s's stop; the orchestrator said %s (%s): %s" % (
+            reading, WORDS[mine], s.kind, s.source, "re-reported as " + v.instance_id if v.writes else "not written")
         return v
-    v.kind = UNKNOWN
-    v.refuse = ("the fingers are at %s: %s -- what is in the gripper cannot be told (the orchestrator says %s); take "
-                "it out by hand, or close the gripper if it is empty" % (
-                    reading, "the fork's stop and the cup's both" if f == "either"
-                    else "neither closed nor at the fork's or the cup's stop", s.kind))
+    v.kind, v.no_record = UNKNOWN, mine is None
+    v.refuse = ("the fingers are at %s, not closed -- something may be in the gripper (the orchestrator says %s%s); "
+                "take it out by hand, or close the gripper if it is empty" % (
+                    reading, s.kind, "" if mine is None else ", and they are not at %s's stop" % WORDS[mine]))
     v.why = v.refuse
     return v
 
@@ -248,16 +259,17 @@ def apply(v: Verdict, writer) -> bool:
     return ok
 
 
-def check(fetch, read, writer=None, snapshot: dict | None = None, ref: float | None = None,
-          believed: str | None = None, where: str = "") -> Verdict:
+def check(fetch, read, writer=None, snapshot: dict | None = None, ref: float | None = None, mine: str | None = None,
+          mine_id: str | None = None, believed: str | None = None, where: str = "") -> Verdict:
     """said() + the fingers (read(): their position, None not served) + decide() + apply(): the one call before an
-    action. Each check an event (held_state) and a log line."""
+    action, its writes through writer (the action's ctx -- the only place anything is written). Each check an event
+    (held_state) and a log line."""
     s = said(fetch, snapshot)
     try:
         at = read() if read is not None else None
     except Exception:  # noqa: BLE001
         at = None
-    v = decide(s, at, ref, believed)
+    v = decide(s, at, ref, mine, mine_id, believed)
     log.info("  held state%s: %s -> %s%s", " " + where if where else "", v.why, v.kind,
              " (refused)" if v.refuse else "")
     try:
@@ -271,16 +283,14 @@ def check(fetch, read, writer=None, snapshot: dict | None = None, ref: float | N
     return v
 
 
-def at_activate(world_state: dict, read, writer=None) -> tuple[dict, str]:
-    """availability()'s world state as decide() has it against the fingers (read(): their position; None not served):
-    gripper.holding (and the object, where re-reported) as the verdict says, and why nothing can be offered that needs
-    the gripper empty ("" when it can be told). A fork or cup in the fingers the orchestrator does not know is
-    re-reported through writer here; "holds nothing" is written only by an action, which says so on the screen. The
-    fingers not read, or not known: the world state as given. Never raises."""
+def at_activate(world_state: dict, read, mine: str | None = None, mine_id: str | None = None) -> tuple[dict, str]:
+    """availability()'s world state as decide() has it against the fingers (read(): their position; None not served),
+    for this engine's offers only -- read-only: nothing is written to the orchestrator here (the action that runs
+    writes, and says so). Returns that world state (gripper.holding as the verdict says) and why nothing can be offered
+    that needs the gripper empty ("" when it can be told). The fingers not read, or not known: the world state as given.
+    Never raises."""
     try:
-        v = decide(said(None, world_state), read() if read is not None else None)
-        if v.kind in (FORK, CUP) and v.writes:
-            apply(v, writer)
+        v = decide(said(None, world_state), read() if read is not None else None, mine=mine, mine_id=mine_id)
         if v.refuse or v.kind == UNKNOWN or v.fingers == "unread":
             return world_state, v.refuse
         w = dict(world_state, gripper=dict(world_state.get("gripper") or {}, holding=v.instance_id))
@@ -293,29 +303,11 @@ def at_activate(world_state: dict, read, writer=None) -> tuple[dict, str]:
         return world_state, ""
 
 
-def at_registration(text: Optional[str], read, writer, own: str) -> Optional[Verdict]:
-    """At an engine's (re)registration, between actions: get_world_state's answer (text; None: none, nothing done)
-    against the fingers -- only `own` (FORK: feeding, CUP: drinking) re-reported where the orchestrator does not know
-    it; nothing cleared unseen (an action does that, and says so). The Verdict where it wrote, else None. Never
-    raises."""
-    if text is None:
-        return None
-    try:
-        v = decide(said(lambda: text), read() if read is not None else None)
-        if v.kind == own and v.writes:
-            log.info("  held state at registration: %s", v.why)
-            apply(v, writer)
-            return v
-    except Exception as e:  # noqa: BLE001
-        log.warning("  held state at registration: not checked (%s: %s)", type(e).__name__, e)
-    return None
-
-
 # ------------------------------------------------------------------ ROS: the orchestrator and the fingers on a node
 class Orchestrator:
-    """get_world_state (fetch, blocking: from an action's thread; fetch_async: from a callback) and fire-and-forget
-    writes outside an action (at registration: no action ctx to write through), on the engine's node. The services'
-    types from rammp_orchestrator_interfaces (rammp-base 2.4.0-jp6); an image without GetWorldState: fetch() None."""
+    """get_world_state, read-only (fetch, blocking: from an action's thread), on the engine's node. Nothing is written
+    through it: writes go only through an action's ctx. The service type from rammp_orchestrator_interfaces (rammp-base
+    2.4.0-jp6); an image without GetWorldState: fetch() None."""
 
     def __init__(self, node, group=None):
         self.node, self.group = node, group
@@ -324,10 +316,7 @@ class Orchestrator:
     def _client(self, name: str):
         if name not in self._clients:
             from rammp_orchestrator_interfaces import srv
-            types_ = {"get": ("GetWorldState", str(C("service"))),
-                      "write": ("WriteWorldState", "/rammp_orchestrator/write_world_state"),
-                      "object": ("UpdateObjectState", "/rammp_orchestrator/update_object_state")}
-            t, path = types_[name]
+            t, path = {"get": ("GetWorldState", str(C("service")))}[name]
             self._clients[name] = (getattr(srv, t), self.node.create_client(getattr(srv, t), path,
                                                                              callback_group=self.group))
         return self._clients[name]
@@ -351,33 +340,6 @@ class Orchestrator:
             time.sleep(0.01)
         r = fut.result()
         return None if r is None else r.snapshot_json
-
-    def fetch_async(self, done: Callable[[Optional[str]], None]) -> None:
-        try:
-            t, c = self._client("get")
-            if not c.service_is_ready():
-                done(None)
-                return
-            fut = c.call_async(t.Request())
-        except Exception as e:  # noqa: BLE001
-            log.info("  held state: get_world_state not asked (%s)", e)
-            done(None)
-            return
-        fut.add_done_callback(lambda f: done(None if f.result() is None else f.result().snapshot_json))
-
-    def write_world_state(self, **updates) -> bool:
-        t, c = self._client("write")
-        if not c.service_is_ready():
-            return False
-        c.call_async(t.Request(updates_json=json.dumps(updates)))
-        return True
-
-    def update_object(self, instance_id: str, **fields) -> bool:
-        t, c = self._client("object")
-        if not c.service_is_ready():
-            return False
-        c.call_async(t.Request(instance_id=instance_id, fields_json=json.dumps(fields)))
-        return True
 
 
 class Fingers:

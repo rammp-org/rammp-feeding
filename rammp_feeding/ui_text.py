@@ -65,8 +65,10 @@ WORDS = {
     "fork_held": ("The fork is already in the gripper.", "Nothing moved.", f"Tap {PUT_BACK} first."),
     "gripper_holds": ("The gripper is holding something else.", "Nothing moved.",
                       "Empty the gripper first, then start the meal."),
-    "gripper_unclear": ("The arm can't tell what is in the gripper.", "Nothing moved.",
+    "gripper_unclear": ("Something may be in the gripper.", "Nothing moved.",
                         "Take out whatever is in the gripper, then try again."),
+    "no_held_record": ("There is no record of the arm holding the fork.", "Nothing moved.",
+                       "Take out whatever is in the gripper by hand, then try again."),
     # the fork's holder found, too far to pick the fork from (fork.holder_reach): the chair's move, nothing moved
     "fork_out_of_reach": ("The fork's holder is too far for the arm from where the chair is.", "Nothing was picked up.",
                           "Then start the meal again."),

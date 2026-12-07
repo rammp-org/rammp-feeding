@@ -2,7 +2,10 @@
 service, its writes applied to its own world) against the fingers (a fake gripper reading), through the decision table,
 and through the feeding engine's gates -- the case recorded on Snorlax 2026-12-07 (the fork taken out by hand: the
 fingers at 1.00 against the hold's 0.60, the orchestrator still saying the fork held, utensil_state.json still saying
-holding) and the orchestrator restarted under a held fork (it says nothing, the fingers at 0.60).
+holding), the orchestrator restarted under a fork this process picked (re-reported once), and what must never be
+written: nothing at activate or registration, nothing from the fingers alone, never another engine's held object
+cleared (images of this branch's first version put drinking's put_down_drink on the fridge task's screen, Snorlax
+2026-12-07).
 (python3 tests/unit_held_state.py)"""
 
 from __future__ import annotations
@@ -118,15 +121,14 @@ class Table(unittest.TestCase):
 
     REF = 0.60
 
-    def run_row(self, holding, cls, at, believed=None):
+    def run_row(self, holding, cls, at, believed=None, mine=None, mine_id=None):
         o = FakeOrchestrator(holding, cls)
-        v = H.decide(said(o), at, self.REF, believed)
+        v = H.decide(said(o), at, self.REF, mine, mine_id, believed)
         H.apply(v, o)
         return v, o
 
-    def test_fingers_closed_on_nothing_clears_whatever_was_said_and_tells(self):
-        for holding, cls, what in (("fork_1", "fork", "fork"), ("cup_1", "drink cup", "cup"),
-                                   ("box_1:lid", None, "said to be holding")):
+    def test_fingers_closed_on_nothing_clears_our_fork_or_cup_and_tells(self):
+        for holding, cls, what in (("fork_1", "fork", "fork"), ("cup_1", "drink cup", "cup")):
             for at in (1.0, 0.0):
                 v, o = self.run_row(holding, cls, at)
                 self.assertEqual(v.kind, H.NOTHING)
@@ -135,11 +137,23 @@ class Table(unittest.TestCase):
                 self.assertIn(what, v.tell)
                 self.assertFalse(v.refuse)
 
+    def test_another_engines_object_is_kept_whatever_the_fingers_read(self):
+        """A hook or a thin lid can sit at 0.95 or 0.02: never cleared by us."""
+        for held, cls in (("box_1:lid", None), ("hook_3", "fridge hook")):
+            for at in (0.95, 0.02, 0.50, 0.60, 0.70, None):
+                for mine in (None, H.FORK, H.CUP):
+                    v, o = self.run_row(held, cls, at, mine=mine)
+                    self.assertEqual((v.kind, v.instance_id, v.writes, o.calls, v.refuse), (H.OTHER, held, [], [], ""),
+                                     (held, at, mine))
+
     def test_fingers_empty_and_the_orchestrator_agrees_writes_nothing(self):
         v, o = self.run_row(None, None, 0.9)
         self.assertEqual((v.kind, o.calls, v.tell), (H.NOTHING, [], ""))
         v, o = self.run_row(None, None, 0.9, believed=H.FORK)     # (only the engine thought so: still told)
         self.assertIn("fork", v.tell)
+        self.assertEqual(o.calls, [])
+        v = H.decide(H.Said(H.UNKNOWN), 1.0, self.REF)            # (not asked: "holds nothing" not written either)
+        self.assertEqual((v.kind, v.writes), (H.NOTHING, []))
 
     def test_agreement_proceeds_with_no_write(self):
         for holding, cls, at, kind in (("fork_1", "fork", 0.60, H.FORK), ("cup_1", "drink cup", 0.53, H.CUP),
@@ -147,23 +161,35 @@ class Table(unittest.TestCase):
             v, o = self.run_row(holding, cls, at)
             self.assertEqual((v.kind, v.instance_id, o.calls, v.refuse), (kind, holding, [], ""))
 
-    def test_after_an_orchestrator_restart_the_hold_is_re_reported_with_its_record(self):
-        for at, kind, cls in ((0.60, H.FORK, "fork"), (0.53, H.CUP, "drink cup")):
+    def test_the_fingers_alone_never_write(self):
+        """The orchestrator says nothing, nothing picked by this process: whatever the fingers read, nothing written,
+        and anything but empty refused (no_record)."""
+        for at in (0.50, 0.53, 0.55, 0.60, 0.62, 0.30, 0.70):
             v, o = self.run_row(None, None, at)
-            self.assertEqual(v.kind, kind)
-            self.assertEqual(o.holds(), v.instance_id)
-            self.assertEqual(o.held_class(), cls)                 # (the ObjectRecord too: the held-object panel)
+            self.assertEqual((v.kind, v.writes, o.calls, v.no_record), (H.UNKNOWN, [], [], True), at)
+            self.assertIn("something may be in the gripper", v.refuse)
+            v = H.decide(H.Said(H.UNKNOWN), at, self.REF)           # (not asked either)
+            self.assertEqual((v.writes, v.no_record), ([], True))
+
+    def test_what_this_process_picked_is_re_reported_where_the_orchestrator_lost_it(self):
+        for at, kind, cls in ((0.60, H.FORK, "fork"), (0.53, H.CUP, "drink cup")):
+            v, o = self.run_row(None, None, at, mine=kind, mine_id="mine_1")
+            self.assertEqual((v.kind, v.instance_id), (kind, "mine_1"))
+            self.assertEqual((o.holds(), o.held_class()), ("mine_1", cls))   # (the ObjectRecord too: the panel)
             self.assertEqual([c[0] for c in o.calls], ["object", "write"])
             self.assertFalse(v.refuse)
+        v, o = self.run_row(None, None, 0.53, mine=H.FORK)          # (ours is the fork, the fingers at the cup's)
+        self.assertEqual((v.kind, o.calls, v.no_record), (H.UNKNOWN, [], False))
+        self.assertTrue(v.refuse)
 
-    def test_the_orchestrator_unreachable_and_the_fingers_at_a_stop_re_report_it(self):
+    def test_the_orchestrator_unreachable_what_this_process_picked_goes_on_unwritten(self):
         o = FakeOrchestrator(slow=True)
-        v = H.decide(H.said(o.fetch, {}), 0.60, self.REF)
-        self.assertEqual((v.kind, [w[0] for w in v.writes]), (H.FORK, ["object", "holding"]))
+        v = H.decide(H.said(o.fetch, {}), 0.60, self.REF, mine=H.FORK, mine_id="fork_1")
+        self.assertEqual((v.kind, v.instance_id, v.writes, v.refuse), (H.FORK, "fork_1", [], ""))
 
     def test_which_one_cannot_be_told_is_refused_never_guessed(self):
         for at in (0.55, 0.70, 0.30):
-            v, o = self.run_row(None, None, at)
+            v, o = self.run_row(None, None, at, mine=H.FORK if at != 0.55 else None)
             self.assertTrue(v.refuse, at)
             self.assertEqual((v.kind, o.calls), (H.UNKNOWN, []))
             self.assertIn("%.2f" % at, v.refuse)
@@ -174,10 +200,6 @@ class Table(unittest.TestCase):
             self.assertTrue(v.refuse)
             self.assertEqual(o.calls, [])
             self.assertIn(holding, v.refuse)
-
-    def test_another_engines_object_with_the_fingers_closed_on_it_is_kept(self):
-        v, o = self.run_row("box_1:lid", None, 0.70)
-        self.assertEqual((v.kind, v.instance_id, o.calls, v.refuse), (H.OTHER, "box_1:lid", [], ""))
 
     def test_the_fingers_not_read_take_the_orchestrators_word(self):
         v, o = self.run_row("fork_1", "fork", None)
@@ -248,24 +270,47 @@ class FeedingGates(unittest.TestCase):
         o = FakeOrchestrator()
         self.assertEqual(self.gate(o, 0.9, "start_meal").kind, H.NOTHING)
 
-    def test_orchestrator_restart_under_a_held_fork(self):
-        """The orchestrator restarted (its world state empty), the fork in the fingers at 0.60: re-reported with its
-        record, and the meal refused (the fork already held: Put the fork back first); finish_feeding then puts it
-        back under that id."""
-        o = FakeOrchestrator()
+    def test_own_pick_then_an_orchestrator_restart_then_the_next_action_re_reports_once(self):
+        """This process picked the fork (the pick's hold) and said so; the orchestrator restarted (its world state
+        empty), the fingers at 0.60: the next action re-reports it once, under the same id, and the meal is refused
+        (the fork already held); finish_feeding after that writes nothing more."""
+        before = FakeOrchestrator()
+        fork.set_held(True, picked_here=True)                   # (fork.hold_step)
+        self.e._sync_fork(before)                               # (the pick's own write, as start_meal makes it)
+        fork_id = before.holds()
+        self.assertEqual(before.held_class(), "fork")
+        o = FakeOrchestrator()                                  # (restarted: nothing held, no objects)
         with self.assertRaises(_Error) as got:
             self.gate(o, 0.60, "start_meal")
         self.assertEqual(got.exception.error_code, "fork_held")
-        self.assertEqual(o.held_class(), "fork")
-        self.assertTrue(fork.holding())
-        self.assertEqual(self.e._fork_id, o.holds())
-        n = len(o.calls)
+        self.assertEqual((o.holds(), o.held_class(), [c[0] for c in o.calls]), (fork_id, "fork", ["object", "write"]))
+        self.assertEqual(self.e._fork_id, fork_id)
         v = self.gate(o, 0.60, "finish_feeding")
-        self.assertEqual((v.kind, v.instance_id, len(o.calls)), (H.FORK, o.holds(), n))   # (no second object: #17)
+        self.assertEqual((v.kind, v.instance_id, len(o.calls)), (H.FORK, fork_id, 2))   # (once: no second object, #17)
+
+    def test_a_fresh_process_and_the_fingers_in_a_band_refuses_and_writes_nothing(self):
+        """No belief (this process picked nothing), the orchestrator saying nothing, the fingers at the cup's or the
+        fork's stop (another engine's object could sit there): start_meal refused gripper_unclear, finish_feeding
+        no_held_record, nothing written."""
+        for at in (0.50, 0.60):
+            for action_id, code in (("start_meal", "gripper_unclear"), ("finish_feeding", "no_held_record")):
+                o = FakeOrchestrator()
+                with self.assertRaises(_Error) as got:
+                    self.gate(o, at, action_id)
+                self.assertEqual((got.exception.error_code, o.calls), (code, []), (at, action_id))
+                self.assertIn("something may be in the gripper", str(got.exception))
+                self.assertFalse(fork.holding())
+
+    def test_another_engines_object_with_the_fingers_closed_or_open_is_never_cleared(self):
+        for at in (0.95, 0.02):
+            o = FakeOrchestrator("hook_3", "fridge hook")
+            with self.assertRaises(_Error) as got:
+                self.gate(o, at, "start_meal")
+            self.assertEqual((got.exception.error_code, o.calls, o.holds()), ("gripper_holds", [], "hook_3"))
 
     def test_the_cup_or_anything_unclear_refuses_the_meal(self):
         for o, at, code in ((FakeOrchestrator("cup_1", "drink cup"), 0.53, "cup_held"),
-                            (FakeOrchestrator(), 0.53, "cup_held"),
+                            (FakeOrchestrator(), 0.53, "gripper_unclear"),
                             (FakeOrchestrator(), 0.55, "gripper_unclear"),
                             (FakeOrchestrator("box_1:lid"), 0.7, "gripper_holds"),
                             (FakeOrchestrator("cup_1", "drink cup"), 0.62, "gripper_unclear")):
@@ -273,6 +318,7 @@ class FeedingGates(unittest.TestCase):
                 self.gate(o, at, "start_meal")
             self.assertEqual(got.exception.error_code, code, (o.world, at))
             self.assertIn("REFUSED, nothing moved", str(got.exception))
+            self.assertEqual(o.calls, [])
 
     def test_slow_service_falls_back_to_the_activate_snapshot(self):
         selection.keep("bowl_1", {"gripper": {"holding": "fork_9"}, "objects": {"fork_9": {"perception_class": "fork"}}})
@@ -286,32 +332,28 @@ class FeedingGates(unittest.TestCase):
         self.addCleanup(_set, cfg, "held_state.use", True)
         self.assertIsNone(self.gate(FakeOrchestrator("fork_1", "fork"), 1.0, "finish_feeding"))
 
-    def test_at_registration_only_a_fork_the_orchestrator_does_not_know_is_written(self):
-        o = FakeOrchestrator()
-        self.e._held_orch = o
-        self.e._held_fingers = types.SimpleNamespace(read=lambda: 0.60)
-        self.e._held_registered(o.fetch())
-        self.assertEqual(o.held_class(), "fork")
-        self.assertEqual(self.e._fork_id, o.holds())
-        for world, at in ((FakeOrchestrator("fork_1", "fork"), 1.0), (FakeOrchestrator(), 0.53),
-                          (FakeOrchestrator(), 0.55)):
-            self.e._held_orch = world
-            self.e._held_fingers = types.SimpleNamespace(read=lambda: at)
-            self.e._held_registered(world.fetch())
-            self.assertEqual(world.calls, [], (world.world, at))   # (nothing cleared unseen; the cup is drinking's)
-        self.e._held_registered(None)                               # (no answer: nothing)
+    def test_nothing_is_written_at_registration_or_by_the_heartbeat(self):
+        """The registration answer (at start and every heartbeat) is the engine library's own: no override here, and
+        held_state has no write path outside an action's ctx."""
+        self.assertNotIn("_on_registered", vars(engine.Feeding))
+        self.assertFalse(hasattr(engine.Feeding, "_held_registered"))
+        self.assertFalse(hasattr(H, "at_registration"))
+        for name in ("write_world_state", "update_object", "fetch_async"):
+            self.assertFalse(hasattr(H.Orchestrator, name), name)
 
 
 class FeedingActivate(unittest.TestCase):
-    """availability(): the activate's snapshot checked against the fingers -- start_meal offered once they read empty
-    though the snapshot says the fork; a fork the orchestrator does not know re-reported and the put-back offered."""
+    """availability(): the activate's snapshot checked against the fingers, read-only -- start_meal offered once they
+    read empty though the snapshot says the fork; nothing ever written from here."""
 
     def setUp(self):
         self.e = engine.Feeding.__new__(engine.Feeding)
         self.at = [None]
         self.o = FakeOrchestrator()
         self.e._held_orch = self.o
+        self.e._fork_id = None
         self.e._held_fingers = types.SimpleNamespace(read=lambda: self.at[0])
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
 
     def got(self, world, at):
@@ -331,16 +373,22 @@ class FeedingActivate(unittest.TestCase):
         self.assertFalse(got["finish_feeding"].available)
         self.assertEqual(self.o.calls, [])                    # (cleared only by an action, which says so on the screen)
 
-    def test_after_a_restart_the_fork_is_re_reported(self):
+    def test_the_orchestrator_empty_no_belief_the_fingers_in_a_band_writes_nothing(self):
+        for at in (0.50, 0.60):
+            got = self.got({"gripper": {"holding": None}, "objects": {}}, at)
+            self.assertFalse(got["start_meal"].available)
+            self.assertIn("something may be in the gripper", got["start_meal"].reason)
+            self.assertFalse(got["finish_feeding"].available)
+            self.assertEqual(self.o.calls, [], at)
+
+    def test_a_fork_this_process_picked_is_offered_back_unwritten(self):
+        fork.set_held(True, picked_here=True)
+        self.addCleanup(fork.set_held, False)
+        self.e._fork_id = "fork_ab12"
         got = self.got({"gripper": {"holding": None}, "objects": {}}, 0.60)
         self.assertFalse(got["start_meal"].available)
         self.assertTrue(got["finish_feeding"].available)
-        self.assertEqual(self.o.held_class(), "fork")
-
-    def test_unclear_refuses_the_meal_with_why(self):
-        got = self.got({"gripper": {"holding": None}}, 0.55)
-        self.assertFalse(got["start_meal"].available)
-        self.assertIn("cannot be told", got["start_meal"].reason)
+        self.assertEqual(self.o.calls, [])                    # (re-reported by the next action, not here)
 
     def test_no_fingers_read_is_the_snapshot_as_before(self):
         got = self.got({"gripper": {"holding": "fork_1"}, "objects": {"fork_1": {"perception_class": "fork"}}}, None)
