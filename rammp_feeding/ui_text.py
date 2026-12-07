@@ -31,6 +31,7 @@ CHECK_ARM = "Check where the arm is before the next try."
 WORDS = {
     "not_set_up": ("Feeding isn't set up on this robot yet: a calibration or a setting is missing.", None,
                    "Ask the team to finish the setup."),
+    "no_session_token": ("The screen wasn't linked to this action, so nothing moved.", None, "Try again."),
     "robot_unavailable": ("Part of the robot's software didn't respond: the arm, the planner or a camera.", None,
                           "Check they are running, then try again."),
     "bowl_not_found": ("The bowl wasn't found.", None,

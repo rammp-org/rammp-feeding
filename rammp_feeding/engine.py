@@ -59,6 +59,7 @@ NOT_NOW_BUTTON = {"button_id": "not_now", "label": "Not now"}    # back over the
 
 
 NO_FOOD_BUTTON = {"button_id": "no_food", "label": "No food"}   # the carry and the mouth: the fork is empty
+NO_SESSION_TOKEN = "no session token in the goal: the screen would not show this meal; press Start again"
 CARRY_WORDS = {"swing": "Bringing the food over", "present": "Waiting for an open mouth",   # (the delivery's steps:
                "bite": "Waiting for the bite", "retract": "Going back to the bowl"}        # Feeding._deliver)
 
@@ -291,6 +292,16 @@ class Feeding(CapabilityEngine):
         self._returned(action_id, t0, "returned %s" % (result,))
         return result
 
+    def _require_session(self, action_id: str) -> None:
+        """Orchestrated and the goal's token all-zero (the library's _assigned_token unset for this run): every panel
+        would be skipped ("standalone/no session token") and the meal would run blind, its questions unanswerable
+        (2026-12-07 01:33: the orchestrator's adapter replaced by a heartbeat re-registration between its token push
+        and the goal). Refused at once, before anything moves: no_session_token, recoverable. Standalone
+        (use_orchestrator false) runs with no token as always; the CLI never comes here."""
+        if getattr(self, "orchestrated", False) and bytes(getattr(self, "_assigned_token", bytes(16))) == bytes(16):
+            log.error("  [%s] %s", action_id, NO_SESSION_TOKEN)
+            raise EngineError("no_session_token", NO_SESSION_TOKEN, recoverable=True)
+
     @staticmethod
     def _returned(action_id: str, t0: float, outcome: str) -> None:
         from rammp_feeding import record
@@ -304,6 +315,7 @@ class Feeding(CapabilityEngine):
     def _execute(self, action_id, params, ctx):
         if self.mock:                                        # (no hardware: the actions' results, nothing moves)
             return self._mock(action_id, ctx)
+        self._require_session(action_id)                     # (orchestrated, no token in the goal: no panel would show)
         from rammp_feeding import scene
         from rammp_feeding.arm import Arm, MoveError
         from rammp_feeding.ros import RobotError

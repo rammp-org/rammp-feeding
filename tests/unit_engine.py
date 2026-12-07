@@ -69,6 +69,36 @@ class ActionResult(unittest.TestCase):
             self.assertEqual(self.e.execute("finish_meal", {}, None), {"home": True})
 
 
+class SessionToken(unittest.TestCase):
+    """Orchestrated with an all-zero token in the goal (the library's _assigned_token left unset): refused at once,
+    no_session_token (recoverable), before the robot is touched; with the token, or standalone with none, the action
+    goes on (here to the next check, a state file that cannot be read: not_set_up). 2026-12-07 01:33: a meal ran with
+    every panel skipped."""
+
+    def run_action(self, orchestrated, token):
+        e = engine.Feeding.__new__(engine.Feeding)
+        e.mock, e.orchestrated, e._assigned_token = False, orchestrated, token
+        e._robot = mock.MagicMock(side_effect=AssertionError("the robot touched"))
+        with mock.patch.object(engine.config, "UNREADABLE", ["kit.yaml"]), self.assertRaises(_Error) as err:
+            e.execute("start_meal", {}, None)
+        e._robot.assert_not_called()
+        return err.exception
+
+    def test_orchestrated_without_a_token_is_refused_before_anything_moves(self):
+        with self.assertLogs("rammp", "ERROR") as logs:
+            err = self.run_action(True, bytes(16))
+        self.assertEqual(err.error_code, "no_session_token")
+        self.assertTrue(err.recoverable)
+        self.assertIn("press Start again", str(err))
+        self.assertTrue(any("no session token in the goal" in m for m in logs.output))
+
+    def test_orchestrated_with_a_token_goes_on(self):
+        self.assertEqual(self.run_action(True, bytes(range(1, 17))).error_code, "not_set_up")
+
+    def test_standalone_without_a_token_goes_on(self):
+        self.assertEqual(self.run_action(False, bytes(16)).error_code, "not_set_up")
+
+
 class ErrorCode(unittest.TestCase):
     def test_a_lift_let_go_by_the_engine_is_recoverable(self):
         """fork.LiftRecovered (utensil.pick.lift_recover): the fork back on its stand -- recoverable, retry; any other
