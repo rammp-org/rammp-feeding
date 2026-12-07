@@ -268,6 +268,22 @@ motion:
       max_stretch: 1.5          # the phase-plane timing, measured as the arm runs it, stretched evenly by at most this
                                 # to bring it under the caps; more is a numerical failure (timed as before)
 
+  spline:                       # C4 quintic B-spline trajectories carrying (positions, velocities, accelerations) so
+    use: false                  # kinova-gen3-ros2 runs its quintic Hermite interpolator instead of piecewise linear.
+                                # Replaces time_scale on straight/goto moves and replaces bang-bang optimal_timing on
+                                # planned moves with jerk-limited asymmetric S-curves (~39% faster than stretched
+                                # planner_timing, >20x lower peak jerk). Off by default until robot-verified
+    decel_ratio: 0.75           # arrival deceleration as a fraction of amax (brisk takeoff, gentle precision arrival)
+    jerk_dps3: 250.0            # Hann S-curve jerk scale (deg/s^3) for empty moves
+    carrying_dps: 45.0          # carrying moves (food on fork, cup): speed cap (deg/s)
+    carrying_accel_dps2: 30.0   # carrying moves: accel cap (deg/s^2)
+    carrying_decel_ratio: 0.70  # carrying moves: gentler arrival
+    carrying_jerk_dps3: 120.0   # carrying moves: lower jerk to prevent food slip and cup liquid slosh
+    max_dev_deg: 0.25           # max spatial smoothing deviation from validated waypoints (deg; <0.5 mm at tool)
+    keep_waypoints: false       # true: preserve exact input waypoints without 50 Hz uniform spline resampling
+    annotate_custom: true       # add overshoot-checked (vel, acc) to custom-timed moves (poke, plunge, retrace)
+    max_stretch: 1.8            # max quintic time dilation before falling back to planner_timing
+
   jog:                          # rammp move / up / down / turn / point-down / joint: one small move by hand
     mps: 0.01                   # the tool's line (move, up, down)
     dps: 5.0                    # the furthest joint (turn, point-down, joint)

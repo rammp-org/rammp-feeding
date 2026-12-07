@@ -190,16 +190,24 @@ class FakeRobot:
                                                      "sensitive": [8, 8, 6, 6, 2, 2, 2]}[name]
 
     def execute(self, positions_rad, times_s, impedance=None, path_tolerance_rad=None, goal_tolerance_rad=None,
-                replace=False):
+                replace=False, velocities_rad_s=None, accelerations_rad_s2=None):
         assert np.allclose(positions_rad[0], self.raw, atol=1e-6), "a trajectory not starting where the arm is"
         assert all(b > a for a, b in zip(times_s, times_s[1:])), "times not increasing"
         steps = np.abs(np.diff(np.asarray(positions_rad), axis=0)).max(1) / np.diff(times_s)
         assert steps.max() < np.radians(81), "a joint over its speed limit (%.0f deg/s)" % np.degrees(steps.max())
+        if velocities_rad_s is not None:
+            v = np.asarray(velocities_rad_s, float)
+            assert v.shape == np.asarray(positions_rad).shape and np.all(np.isfinite(v)), "bad velocities_rad_s"
+        if accelerations_rad_s2 is not None:
+            a = np.asarray(accelerations_rad_s2, float)
+            assert a.shape == np.asarray(positions_rad).shape and np.all(np.isfinite(a)), "bad accelerations_rad_s2"
         self.effort = np.zeros(7)
         self.inject["now"] = self.inject.pop(len(self.moves), None)
         self.moves.append("impedance" if impedance else "position")
         self.goals.append(dict(impedance=impedance, replace=replace, path_tolerance_rad=path_tolerance_rad,
-                               positions=np.asarray(positions_rad, float), times=np.asarray(times_s, float)))
+                               positions=np.asarray(positions_rad, float), times=np.asarray(times_s, float),
+                               velocities=None if velocities_rad_s is None else np.asarray(velocities_rad_s, float),
+                               accelerations=None if accelerations_rad_s2 is None else np.asarray(accelerations_rad_s2, float)))
         self.traj = FakeTrajectory(self, positions_rad, times_s)
         return self.traj
 
