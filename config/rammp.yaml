@@ -460,7 +460,8 @@ acquisition:
                                 # if lift_m ends the rise sooner
     extra_lift_max_m: 0.10      # the most the lift goes past where it would end to clear the planner's padded world
                                 # (acquisition.precheck.planner_margin_m), and the most a rise after a swing refused for
-                                # its start in the fork's stand goes up (acquire.rise_clear) ...
+                                # its start in the fork's stand goes up (acquire.rise_clear: at least the planner's
+                                # reported depth + planner_margin_m, again if refused again, this in all) ...
     extra_lift_step_m: 0.01     # ... in steps of this
     plan_level: false           # OFF by default. true (with turn_after_tip_clears_m): a scoop the arm cannot follow
                                 # from where it starts (joint 6 at its limit), or whose scoop or lift takes a limited
