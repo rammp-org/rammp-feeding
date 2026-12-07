@@ -110,7 +110,7 @@ Where the robot differs:
 
 | Key | When |
 | --- | --- |
-| `perception.scene.use: false` | No scene camera, or none that sees the bowl: each meal's first look is over the bowl as the fork pick's wrist camera saw it from `fork_look` (`perception.fork_look_bowl`, on), else over `bowl_centre_m`, logged as the fallback. Then `workspace.table_height_m` and the bowl's `bowl.rim_radius_m` and `bowl.height_m` (ruler) are required; the ruler values are also the sanity limits on that reading |
+| `perception.scene.use: false` | No scene camera, or none that sees the bowl: each meal's first look is over the tapped food container as the stack's tracker placed it (`perception.bowl_from_selection`, on: x/y only, the site's table for the height), else over the bowl as the fork pick's wrist camera saw it from `fork_look` (`perception.fork_look_bowl`, on), else over `bowl_centre_m`, logged as the fallback. Then `workspace.table_height_m` and the bowl's `bowl.rim_radius_m` and `bowl.height_m` (ruler) are required; the ruler values are also the sanity limits on that reading |
 | `acquisition.scoop.turn_deg: -90` | The user sits to the arm's right (-y): the scoop ends with the tines pointing at them |
 | `acquisition.scoop.rot_exp: 3` | A narrow, deep bowl: the fork turns late, near the rim |
 | `workspace.overlook_camera_height_m` | Lower it (0.40, 0.35) where the arm cannot hold the fork straight down 0.45 m over the bowl (a tilted mount, a long fork): `rammp detect` refuses and says why |

@@ -259,7 +259,9 @@ class Feeding(CapabilityEngine):
         world_state_checking_bypass (default True): that's all; otherwise finish_feeding also needs the gripper
         holding this engine's own fork (gripper.holding naming an object whose perception_class is "fork" -- the
         object this engine itself creates on pick-up, issue #8)."""
-        from rammp_feeding import fork
+        from rammp_feeding import fork, selection
+        selection.keep(instance_id, world_state)             # (the tapped object as the tracker placed it: the bowl's
+                                                             # first look, perception.bowl_from_selection)
         stand = fork.used()
         stand_why = "" if stand else "no stand to pick the fork from (utensil.pick.use false)"
         holding = (world_state.get("gripper") or {}).get("holding")
@@ -278,7 +280,9 @@ class Feeding(CapabilityEngine):
                 ActionAvailability(action_id="finish_feeding", available=stand and holding_fork, reason=finish_why)]
 
     def hibernate(self):
+        from rammp_feeding import selection
         self._meal = False
+        selection.forget()
 
     def execute(self, action_id, params, ctx):
         """The action, its result returned to the engine library (which sends it to the client): one log line and the

@@ -552,6 +552,21 @@ perception:
                                 # limits above; never the laid place's fallback): its rim radius and table taken as
                                 # fork_look read them, the bowl's error perception.wrist_bowl_error_m as after that look
                                 # (Snorlax 2026-12-05: the two 1-4 mm apart). The reach check still runs
+  bowl_from_selection:          # with no scene camera (scene.use false): the first look's bowl from the food container
+                                # the user tapped, as the stack's tracker (rammp-perception odom3d) placed it in the
+                                # orchestrator's world state at the activate before start_meal (rammp_feeding/selection.py),
+                                # ahead of the fork_look reading (fork_look_bowl) and where it is laid (the fallbacks, in
+                                # that order). x/y only: the height is the site's table. Held to fork_look_bowl's sanity
+                                # limits (on the table, the bowl's radius, near where it is laid, off the fork's holder).
+                                # The wrist camera measures it from the first look, as for every source
+    use: true                   # false: the fork_look reading first, as before 0.8.33
+    classes: [food container]   # the tracker's perception_class(es) for the bowl
+    max_age_s: 3.0              # the tapped track last seen (VISIBLE) within this of the activate, else ...
+    nearest_m: 0.10             # ... the nearest fresh track of the class within this of where it was (ids re-born)
+    front_bias_frac: 0.5        # the tracker's box is fitted to the front the scene camera sees: its centre moved this
+                                # x the radius (half its mean footprint) away from the camera, level
+    error_m: 0.04               # how far the first look's bowl may be off (the scene camera's mount ~2 cm, its depth,
+                                # the bias's rest), until the wrist camera reads it
   wrist_calibration:            # the ChArUco board: rammp calibrate-wrist (the wrist camera's mount) and calibrate-scene
     squares: [7, 9]             # across, down (rammp calibrate-wrist --board prints it)
     square_m: 0.025             # SITE: a square's side as printed -- measure across all of them (printers scale)

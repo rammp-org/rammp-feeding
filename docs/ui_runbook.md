@@ -22,7 +22,10 @@ and UI bridge with feeding `:latest` in Docker, with no arm. **Not yet run from 
    (`perception.fork_look_bowl`), so the bowl must be in that view; the log says "the bowl from fork_look: ..." and
    then either "the bowl as the wrist camera saw it from fork_look at this meal's start" or "FALLBACK, the bowl where
    it is laid (workspace.bowl_centre_m; ...why...)". `rammp find-fork` at `fork_look` shows the same reading without
-   moving.
+   moving. Ahead of both (`perception.bowl_from_selection`, on): the food container the user tapped, as the stack's
+   tracker placed it, when it was seen within 3 s of Start and passes the same sanity limits; the log says "the bowl
+   from the tapped food container (...)" or "...: none -- why", and after the wrist camera's look "N mm from the first
+   look's (source selection)".
 4. The arm is not e-stopped and has no faults.
 
 ## Bring it up
