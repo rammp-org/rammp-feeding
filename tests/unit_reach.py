@@ -289,8 +289,10 @@ class LineUp(unittest.TestCase):
 class HolderReach(unittest.TestCase):
     """The fork's holder checked before the way in's search (fork.holder_reach), from fork_look on Snorlax's arm
     model, with 2026-12-07's pick (the kit: above_m 0.04, insert_m 0.04, lift_m 0.14) and its recorded openings:
-    0.50-0.65 m out (picked, 4.8-16.8 deg kept) go at once; 0.678 m out (the search 20-22 s to 2.5-2.6 deg, a lift
-    stopped by joint 2's torque guard) is refused at once with the chair's move, nothing moved; the search's cap."""
+    0.50-0.61 m out (picked, 10-17 deg kept) go at once; 0.649 m out (picked, but its lift ends 4.7 deg off joint 6's
+    limit, inside the planner's 5.73 deg: the next move refused START_IN_LIMIT_MARGIN, as on Snorlax 2026-12-07 03:32
+    and in the 2026-12-07 campaign) and 0.678 m out (the search 20-22 s to 2.5-2.6 deg, a lift stopped by joint 2's
+    torque guard) are refused at once with the chair's move, nothing moved; the search's cap."""
 
     PICK = {"utensil.pick.above_m": 0.04, "utensil.pick.insert_m": 0.04, "utensil.pick.lift_m": 0.14}
 
@@ -308,11 +310,13 @@ class HolderReach(unittest.TestCase):
         arm = self.an_arm_at_fork_look()
         with setting(self.PICK):
             for x, y, z, lx in ((0.502, 0.040, 0.285, 0.072), (0.584, 0.016, 0.274, 0.138),
-                                (0.612, 0.060, 0.282, 0.115), (0.649, 0.028, 0.286, 0.089)):
+                                (0.612, 0.060, 0.282, 0.115)):
                 t0 = time.monotonic()
                 fork.holder_reach(arm, self.hole(x, y, z, lx))           # (goes: no exception)
                 self.assertLess(time.monotonic() - t0, 0.5)
             t0 = time.monotonic()
+            with self.assertRaisesRegex(fork.HolderOutOfReach, "its ends 5.8 deg from every joint's limit"):
+                fork.holder_reach(arm, self.hole(0.649, 0.028, 0.286, 0.089))   # (its lift ends 4.7 deg off joint 6)
             with self.assertRaises(fork.HolderOutOfReach) as got:
                 fork.holder_reach(arm, self.hole(0.678, 0.021, 0.273, 0.123))
             self.assertLess(time.monotonic() - t0, 0.5)                 # (~14x on the Jetson: under 2 s)

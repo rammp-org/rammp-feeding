@@ -537,17 +537,18 @@ class HolderOutOfReach(OutOfReach):
     which way and about how far to move the chair (rammp_feeding.reach's words)."""
 
 
-def _quick_margin(arm: Arm, h: Hole, seeds) -> float | None:
-    """The best least margin (deg) of the way in (_way_in) over the opening h from these seeds, both ways round; None
-    where none runs."""
+def _quick_margin(arm: Arm, h: Hole, seeds, ends_deg: float = 0.0) -> float | None:
+    """The best least margin (deg) of the way in (_way_in) over the opening h from these seeds, both ways round, of
+    those whose two planned ends (over the opening, the lift's end) keep ends_deg; None where none runs."""
     k = {"x": 0, "y": 1}[str(P().fingers_open_along_tool)]
     best = None
     for sd in seeds:
         for long in (h.long_axis, -h.long_axis):
             R = _down(long, k)
             over = arm.ik(tool_at(h, R, float(P().above_m)), R, sd)
-            m = None if over is None else _way_in(arm, h, R, over)
-            if m is not None and (best is None or m > best):
+            ends: list = []
+            m = None if over is None else _way_in(arm, h, R, over, ends)
+            if m is not None and min(ends) >= ends_deg - 1e-9 and (best is None or m > best):
                 best = m
     return best
 
@@ -566,15 +567,19 @@ def holder_reach(arm: Arm, h: Hole) -> None:
         return
     t0 = time.monotonic()
     need = float(RC.get("margin_deg", 4.0))
-    home = scene.captured("home")
-    m = _quick_margin(arm, h, [arm.q(), home])
+    ends = reach.planner_margin_deg() + 0.1          # (the lift's end is where the next planned move starts: inside the
+    home = scene.captured("home")                    # planner's joint-limit margin, START_IN_LIMIT_MARGIN and no planned
+                                                     # way on or back -- 2026-12-07 campaign r0011, r0022: the fork held
+                                                     # over its holder with every move refused)
+    m = _quick_margin(arm, h, [arm.q(), home], ends)
     xy = (float(h.centre[0]), float(h.centre[1]))
     if m is not None and m >= need - 1e-9:
         log.info("  reach: the fork's holder at (%.3f, %.3f) is in the arm's reach: its way in keeps %.1f deg (at least "
                  "%.1f; %.1f s)", *xy, m, need, time.monotonic() - t0)
         record.event("holder_reach", xy=list(xy), goes=True, margin_deg=round(m, 2))
         return
-    why = ("no way in from the arm's or home's arm shape" if m is None else
+    why = ("no way in from the arm's or home's arm shape with its ends %.1f deg from every joint's limit (the "
+           "planner's joint-limit margin)" % ends if m is None else
            "its way in keeps %.1f deg from a joint's limit (at least %.1f, utensil.pick.reach.margin_deg)" % (m, need))
     u = -np.asarray(xy) / max(float(np.hypot(*xy)), 1e-9)          # (toward the arm's base: the chair driven closer)
     step, top, budget = float(RC.get("step_m", 0.025)), float(RC.get("max_m", 0.20)), float(RC.get("search_s", 1.5))
@@ -582,7 +587,7 @@ def holder_reach(arm: Arm, h: Hole) -> None:
     while d <= top + 1e-9 and time.monotonic() - t0 <= budget:
         moved = Hole(np.array([xy[0] + u[0] * d, xy[1] + u[1] * d, float(h.centre[2])]), h.long_axis, h.size_m,
                      h.depth_m)
-        mm = _quick_margin(arm, moved, [arm.q()])
+        mm = _quick_margin(arm, moved, [arm.q()], ends)
         if mm is not None and mm >= need:
             move = (float(u[0] * d), float(u[1] * d))
             break
@@ -620,9 +625,11 @@ def _down(long: np.ndarray, k: int) -> np.ndarray:
     return np.stack([x, y, DOWN], 1)
 
 
-def _way_in(arm: Arm, h: Hole, R: np.ndarray, over) -> float | None:
+def _way_in(arm: Arm, h: Hole, R: np.ndarray, over, ends: list | None = None) -> float | None:
     """From an arm shape over the opening (over), the straight lines in and up as they run: the least margin any joint
-    keeps from its limit on the way (deg), or None where the lines cannot be run (IK fails, a joint jumps)."""
+    keeps from its limit on the way (deg), or None where the lines cannot be run (IK fails, a joint jumps). ends: a
+    list, given the margins at the two ends a planned move meets (over: its goal; the lift's end: the next one's
+    start)."""
     q, m = over, arm.margin(over)
     for a_, b_ in ((P().above_m, -P().insert_m), (-P().insert_m, P().lift_m - P().insert_m)):
         A_, B_ = tool_at(h, R, float(a_)), tool_at(h, R, float(b_))
@@ -631,6 +638,8 @@ def _way_in(arm: Arm, h: Hole, R: np.ndarray, over) -> float | None:
         if path is None:
             return None
         q, m = path[-1], min(m, min(arm.margin(p) for p in path))
+    if ends is not None:
+        ends[:] = [arm.margin(over), arm.margin(q)]
     return m
 
 

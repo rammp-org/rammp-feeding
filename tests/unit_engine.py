@@ -1414,5 +1414,66 @@ class FromTheUser(unittest.TestCase):
         self.assertEqual(engine.error_code("detect", MoveError("no bowl in view")), ("bowl_not_found", True))
 
 
+class ReachBeforePick(unittest.TestCase):
+    """The tapped bowl judged by the reach chain before the fork is picked (Feeding._reach_before_pick): refused, nothing
+    moved and nothing held, only where the smallest move into reach is longer than the tracker's error (2026-12-07
+    trajectory campaign: a bowl 7 cm past reach was refused only after the fork was in the gripper)."""
+
+    def run_with(self, judged, tracked=None):
+        from rammp_feeding import reach, scene_camera
+        e = engine.Feeding.__new__(engine.Feeding)
+        tracked = tracked or dict(bowl_xy=[0.606, -0.252], rim_radius_m=0.055, table_z=0.164, bowl_top_z=0.22, t=0.0,
+                                  selected={"instance_id": "c1"})
+        judge = mock.MagicMock(return_value=judged)
+        with mock.patch.object(scene_camera, "selection_on", return_value=True), \
+                mock.patch.object(scene_camera, "from_selection", return_value=tracked), \
+                mock.patch.object(scene_camera, "site_bowl"), mock.patch.object(reach, "on", return_value=True), \
+                mock.patch.object(reach, "judge", judge):
+            e._reach_before_pick(None, None)
+        return judge
+
+    def short(self, to_zone):
+        from rammp_feeding import reach
+        return reach.Short((0.606, -0.252), "food_detect_start takes joint 6 to -116.9 deg", to_zone, "Move closer, "
+                           "about 5 cm", "x")
+
+    def test_far_past_reach_is_refused_before_the_pick_with_the_move(self):
+        from rammp_feeding import reach
+        with self.assertRaisesRegex(reach.NoWayOver, "REFUSED before the fork was picked, nothing moved") as got:
+            self.run_with(self.short((-0.10, 0.0)))
+        self.assertEqual(got.exception.told, "Move closer, about 5 cm")
+        self.assertEqual(engine.error_code("setup", got.exception), ("bowl_out_of_reach", True))
+
+    def test_within_the_tolerance_the_pick_goes_on_and_any_miss_by_default_is_refused(self):
+        from rammp_feeding import reach
+        from rammp_feeding.config import cfg
+        with mock.patch.object(cfg, "get", lambda k, d=None: 0.04 if k == "reach.before_pick_tolerance_m" else
+                               0.03 if k == "reach.margin_m" else d):
+            self.run_with(self.short((-0.06, 0.0)))              # (0.03 m past the margin: inside 0.04 m)
+        with self.assertRaises(reach.NoWayOver):
+            self.run_with(self.short((-0.05, 0.0)))              # (0.02 m: the default 0 refuses it)
+
+    def test_in_reach_or_no_tapped_bowl_goes_on(self):
+        self.run_with(None)
+        self.assertFalse(self.run_with(None, tracked={"none": "no fresh track"}).called)
+
+
+class CupHeld(unittest.TestCase):
+    """One gripper for both engines: start_meal is refused, nothing moved, while drinking's session holds the cup."""
+
+    def test_the_drinks_session_is_read(self):
+        from rammp_feeding.config import state_dir
+        f = state_dir() / "drink_state.json"
+        self.addCleanup(f.unlink, missing_ok=True)
+        f.unlink(missing_ok=True)
+        self.assertFalse(engine.cup_held())
+        f.write_text('{"holding": true}')
+        self.assertTrue(engine.cup_held())
+        f.write_text('{"holding": false}')
+        self.assertFalse(engine.cup_held())
+        f.write_text("not json")
+        self.assertFalse(engine.cup_held())
+
+
 if __name__ == "__main__":
     unittest.main()

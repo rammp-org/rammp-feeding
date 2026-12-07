@@ -200,6 +200,17 @@ def ui_rejected(ctx) -> int:
     return int(getattr(getattr(ctx, "_run", None), "feeding_ui_rejected", 0) or 0)
 
 
+def cup_held() -> bool:
+    """rammp_drinking's cup in the gripper: its session (drink_state.json in the shared state folder) says held. The
+    two engines share one gripper; drinking refuses a pick while the fork is held (fork_held), this the reverse."""
+    import json
+    from rammp_feeding.config import state_dir
+    try:
+        return bool(json.loads((state_dir() / "drink_state.json").read_text()).get("holding"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
     """(error code, recoverable) for an action's failure: by the stage it failed in, a missing calibration, the robot
     unavailable -- and the fork's lift let go by the engine itself (fork.LiftRecovered: on its stand, retry)."""
@@ -329,6 +340,9 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.scene_camera import in_use
         if config.UNREADABLE:                                # a state file that cannot be read: as if it were missing
             raise EngineError("not_set_up", "unreadable: %s" % "; ".join(config.UNREADABLE), recoverable=False)
+        if action_id == "start_meal" and cup_held():         # (one gripper: the fork's pick would open it on the cup)
+            raise EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json) "
+                              "-- put it down first", recoverable=True)
 
         def check():                                         # polled by every wait and every move in flight
             if ctx.cancelled():
@@ -485,6 +499,7 @@ class Feeding(CapabilityEngine):
         then the fork put back (gripper.holding cleared)."""
         from rammp_feeding import sensing
         sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
+        self._reach_before_pick(robot, arm)          # (the tapped bowl far out of reach: said before the fork moves)
         step("pick_up_fork", 0.05, "Picking up the fork")
         picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
         if not picked.get("holding"):
@@ -503,6 +518,42 @@ class Feeding(CapabilityEngine):
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)                         # (cleared already at the put-back's way home: a no-op then)
         return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **meal, **put}
+
+    def _reach_before_pick(self, robot, arm) -> None:
+        """The bowl as the tapped food container places it (scene_camera.from_selection: never moves), judged by the
+        reach chain before the fork is picked. Refused (reach.NoWayOver: bowl_out_of_reach, recoverable, nothing moved,
+        nothing held) where the smallest move that brings it in is longer than reach.before_pick_tolerance_m (0: any
+        miss). A false refusal costs the user a short chair move; a pass that is out of reach ends the meal with the
+        fork in the gripper (the first look's move refused, GOAL_IN_LIMIT_MARGIN). No selection, or the check off:
+        nothing here. (Campaign 2026-12-07: bowls 2-7 cm past reach refused only after the fork was in the gripper.)"""
+        import numpy as np
+
+        from rammp_feeding import reach, record
+        from rammp_feeding.config import cfg
+        from rammp_feeding.scene_camera import from_selection, selection_on, site_bowl
+        if not (reach.on() and selection_on()):
+            return
+        try:
+            got = from_selection(robot)
+            if "bowl_xy" not in got:
+                return
+            site_bowl(None, None, got)               # (scene_state.json: the tapped bowl; locate writes it again)
+            short = reach.judge(arm)
+        except Exception as e:  # noqa: BLE001        (never in the way of a meal that would have gone)
+            log.warning("  reach before the pick: not checked (%s: %s)", type(e).__name__, e)
+            return
+        if short is None:
+            return
+        err = float(cfg.get("reach.before_pick_tolerance_m", 0.0) or 0.0)
+        miss = (float("inf") if short.to_zone is None else
+                float(np.hypot(*short.to_zone)) - float(cfg.get("reach.margin_m", 0.03)))
+        record.event("reach_before_pick", xy=list(short.xy), miss_m=None if miss == float("inf") else round(miss, 3),
+                     error_m=err, refused=miss > err, message=short.message)
+        if miss <= err:
+            log.info("  reach before the pick: %s -- within reach.before_pick_tolerance_m (%.0f mm), the pick goes on "
+                     "and the wrist camera's reading decides", short.line(), 1000 * err)
+            return
+        raise reach.NoWayOver("REFUSED before the fork was picked, nothing moved: %s" % short.line(), short.message)
 
     def _feed_loop(self, robot, arm, ctx, step, ui) -> dict:
         """One bite per Feed tap, until Finish is tapped, the bowl runs out, or there is no UI to wait on at all
