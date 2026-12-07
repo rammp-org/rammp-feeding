@@ -12,7 +12,8 @@
 # re-sent until the client's reader is matched (node.reply_retry: tests/unit_reply_retry.py); the chair lined up with
 # the bowl before the meal's first plunge (rammp_feeding/reach.py: tests/unit_reach.py); each meal's bowl measured fresh
 # from the fork pick's look at fork_look, the laid place the fallback (perception.fork_look_bowl: tests/unit_fresh_bowl.py,
-# and tilt30's fork round with the container moved from where it is laid).
+# and tilt30's fork round with the container moved from where it is laid); the container's brim read by grab_container's
+# brim model at the wrist camera's look (bowl.rim_finder brim_model: tests/unit_brim.py).
 # The ROS wiring: tests/test_ros.sh.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -32,6 +33,7 @@ echo "== the wrist camera on the screen through the bridge's engine overlay (nod
 echo "== the bowl measured fresh at the meal's start (perception.fork_look_bowl, RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_fresh_bowl.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_fresh_bowl.py; fail=1; }
 echo "== the bowl's first place from the tapped food container (perception.bowl_from_selection, RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_selection.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_selection.py; fail=1; }
 echo "== which bowl mask is the bowl, and no food said only when so (perception.choose_bowl, 2026-12-06 22:31)"; $PY -W ignore tests/unit_bowl_mask.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_bowl_mask.py; fail=1; }
+echo "== the container's brim by grab_container's brim model (bowl.rim_finder brim_model, rammp_feeding/brim.py)"; $PY -W ignore tests/unit_brim.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_brim.py; fail=1; }
 echo "== which piece is stabbed, on 2026-12-06 frames (perception.rank, RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_rank.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_rank.py; fail=1; }
 echo "== Snorlax's scoop against its holder (RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_snorlax.py; fail=1; }
 echo "== the engine's action results logged as they go back, its fingers' reader in the pre-check"; $PY -W ignore tests/unit_engine.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_engine.py; fail=1; }
