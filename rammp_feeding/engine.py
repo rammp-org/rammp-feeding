@@ -1111,13 +1111,19 @@ class Feeding(CapabilityEngine):
         away from the holder, where a start inside the planner's padded stand is refused) and then the planned move.
         False (logged) where none of that goes."""
         from rammp_feeding import scene
-        from rammp_feeding.acquire import back_over, rise
+        from rammp_feeding.acquire import back_over, rise, rise_clear, start_in_world
+        from rammp_feeding.arm import PlanError
         try:
             self._recover(robot, arm)
             if scene.is_at_food_detect_start(arm) or back_over(arm):
                 return True
             rise(arm, "up, away from the holder")
-            arm.travel(scene.overlook_joints(arm), "back to food_detect_start")
+            try:
+                arm.travel(scene.overlook_joints(arm), "back to food_detect_start")
+            except PlanError as e:                      # (a start inside the planner's padded stand: up, once more)
+                if not start_in_world(e) or rise_clear(arm) <= 0.0:
+                    raise
+                arm.travel(scene.overlook_joints(arm), "back to food_detect_start")
             return True
         except Cancelled:
             raise
