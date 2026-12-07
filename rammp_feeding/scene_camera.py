@@ -399,13 +399,45 @@ def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
     return st
 
 
+def rim_finder() -> str:
+    """bowl.rim_finder: what reads the bowl at the wrist camera's look (refine) -- "engine" (the default: SAM3's mask
+    and bowl_at's rim fit) or "brim_model" (grab_container's brim model, rammp_feeding/brim.py; the engine's fit where
+    it refuses)."""
+    v = str(cfg.get("bowl.rim_finder", "engine") or "engine")
+    if v not in ("engine", "brim_model"):
+        raise ValueError("bowl.rim_finder %r: engine or brim_model" % v)
+    return v
+
+
+def _by_brim(rgb, D, model, o, Rc, ute) -> tuple[dict | None, str]:
+    """refine's bowl from the brim model (bowl.rim_finder brim_model): (dict(bowl_xy, rim_radius_m, table_z), what
+    found it) or (None, why it refused). The rim radius stays the profile's (bowl.rim_radius_m: the brim model measures
+    the outer flange, held to bowl.brim_model.radius_m); its centre and the table round it are measured."""
+    from rammp_feeding import brim
+    r0 = cfg.bowl.get("rim_radius_m", None)
+    b = brim.read(rgb, D, model, o, Rc, leave_out_px=ute)
+    ev = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in b.items()}
+    if b["ok"] and r0 is None:
+        b, ev = dict(b, ok=False), dict(ev, ok=False, why="bowl.rim_radius_m unset (the brim model reads the flange)")
+    record.event("brim_model", **ev)
+    if not b["ok"]:
+        log.info("  the brim model refused (%s%s): the engine's rim fit instead", ev["why"],
+                 "; conf %.2f" % b["conf"] if "conf" in b else "")
+        return None, "engine (the brim model refused: %s)" % ev["why"]
+    log.info("  the brim model: the brim at (%.3f, %.3f), radius %.1f mm (rms %.1f mm, conf %.2f, %d ms), its top z "
+             "%.3f, %.0f mm over the table round it (z %.3f)", *b["centre_xy"], 1000 * b["radius_m"], 1000 * b["rms_m"],
+             b["conf"], b["ms"], b["brim_z"], 1000 * (b["brim_z"] - b["table_z"]), b["table_z"])
+    return dict(bowl_xy=list(b["centre_xy"]), rim_radius_m=float(r0), table_z=float(b["table_z"])), "brim_model"
+
+
 def refine(robot, arm) -> dict:
     """The bowl as the wrist camera sees it from food_detect_start (SAM3 with perception.bowl_prompts, its depth through
     the measured mount, locate's own fit, the utensil's own pixels left out): of its bowls, the one nearest the latest
     reading, however far, gives scene_state.json its centre, radius and the table's height round it (seen from above,
     the table reads to a few mm; from the scene camera's low angle, not). The bowl's top stays the first look's (the
     scene camera's, or the site's ruler): from above, the rim is too thin to read it. Refused only when the wrist
-    camera sees no bowl."""
+    camera sees no bowl. bowl.rim_finder brim_model: the brim model's centre and table first (_by_brim), SAM3 and the
+    fit above only where it refuses; scene_state.json's rim_finder says which."""
     from rammp_feeding.scene import camera_pose
     cam, model = robot.cameras["camera"], robot.camera_model("camera")
     since = time.time()
@@ -413,31 +445,34 @@ def refine(robot, arm) -> dict:
     D = cam.depth_median(int(cfg.perception.depth_frames), since, wait_s=float(cfg.perception.depth_wait_s))
     record.save_image(record.here(), "wrist_look.jpg", rgb)      # (the run record: what the wrist camera saw)
     o, Rc = camera_pose(arm)
-    pc = model.depth_points(D)
-    uv = np.round(np.stack(model.pixel(pc.T), 1)).astype(int)
-    dets = robot.detect("camera", list(cfg.perception.bowl_prompts), float(cfg.perception.bowl_score_threshold))
     f = state_dir() / "scene_state.json"
     st = read_json(f)
     ute = np.zeros(rgb.shape[:2], bool)                 # the utensil itself, always in view: neither bowl nor table
     x1, y1, x2, y2 = (int(v) for v in cfg.utensil.image_region_px)
     ute[y1:y2, x1:x2] = True
-    fits = [bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)) for d in dets]
-    bowls = [m for m in fits if "bowl_xy" in m]
-    if not bowls:
-        raise RuntimeError("the wrist camera sees no bowl (%d candidates: %s)" % (len(fits), ", ".join(
-            m.get("rejected") for m in fits) or "none"))
-    fit = min(bowls, key=lambda m: np.hypot(*np.subtract(m["bowl_xy"], st["bowl_xy"])))
+    fit, by = (_by_brim(rgb, D, model, o, Rc, ute) if rim_finder() == "brim_model" else
+               (None, "engine"))
+    if fit is None:
+        pc = model.depth_points(D)
+        uv = np.round(np.stack(model.pixel(pc.T), 1)).astype(int)
+        dets = robot.detect("camera", list(cfg.perception.bowl_prompts), float(cfg.perception.bowl_score_threshold))
+        fits = [bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)) for d in dets]
+        bowls = [m for m in fits if "bowl_xy" in m]
+        if not bowls:
+            raise RuntimeError("the wrist camera sees no bowl (%d candidates: %s)" % (len(fits), ", ".join(
+                m.get("rejected") for m in fits) or "none"))
+        fit = min(bowls, key=lambda m: np.hypot(*np.subtract(m["bowl_xy"], st["bowl_xy"])))
     scene_xy = st.get("scene_bowl_xy", st["bowl_xy"])     # the first look's own reading, kept through refinements
     moved = 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], scene_xy)))
     log.info("  the wrist camera: the bowl at (%.3f, %.3f), %.0f mm from the first look's (source %s), rim radius %.3f "
-             "m; the table z %.3f (%+.0f mm)", *fit["bowl_xy"], moved, st.get("source", "scene camera"),
-             fit["rim_radius_m"], fit["table_z"], 1000 * (fit["table_z"] - st["table_z"]))
+             "m; the table z %.3f (%+.0f mm); found by %s", *fit["bowl_xy"], moved, st.get("source", "scene camera"),
+             fit["rim_radius_m"], fit["table_z"], 1000 * (fit["table_z"] - st["table_z"]), by)
     if st.get("source") == "selection" and "fork_look_xy" in st:      # (both coarse readings, against the measurement)
         log.info("  the first look's sources against it: the tracker's %.0f mm off, the fork_look reading's %.0f mm",
                  moved, 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], st["fork_look_xy"]))))
     st["refine_moved_mm"] = round(moved, 1)
     st.update({k: fit[k] for k in ("bowl_xy", "rim_radius_m", "table_z")}, scene_bowl_xy=list(scene_xy),
-              refined_by="the wrist camera")
+              refined_by="the wrist camera", rim_finder=by)
     f.write_text(json.dumps(st, indent=1))
     record.event("refined", **st)
     return st
