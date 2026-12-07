@@ -2452,6 +2452,76 @@ class OurPathsChecked(unittest.TestCase):
                     self.arm.travel(list(home + [20.0, 0, 0, 0, 0, 0, 0]), "fork_look")
             self.assertLess(g.max_step(self.arm.q(), q_before), 1e-6)       # (nothing moved)
 
+    @staticmethod
+    def limit_message(room_rad: float, lim_rad: float, j: int = 6) -> str:
+        """RAMMP-CuRobo 2.1.0's refusal, as Snorlax logged it (2026-12-07 20:45:05)."""
+        return ("cuRobo found no collision-free path: START_IN_LIMIT_MARGIN: start: arm_joint_%d is %.3f rad from its "
+                "position limit [%.3f, %.3f], inside joint_limit_margin_rad 0.100 — jog it away from the limit first"
+                % (j, max(room_rad, 0.0), -lim_rad, lim_rad))
+
+    def _limit_planner(self, lim6_deg: float, starts: list):
+        """plan_joints refusing, as the planner does, any start with joint 6 inside 0.100 rad of lim6_deg."""
+        from rammp_feeding.ros import RobotError
+        real = self.robot.plan_joints
+
+        def plan(q, g_, *a, **k):
+            starts.append(np.array(q, float))
+            room = math.radians(lim6_deg - abs(q[5]))
+            if room < 0.1:
+                raise RobotError(self.limit_message(room, math.radians(lim6_deg)))
+            return real(q, g_, *a, **k)
+        return plan
+
+    def test_a_start_inside_the_planners_limit_margin_steps_off_it_and_plans_from_there(self):
+        """Snorlax 2026-12-07 20:45: Stop at the poke's rise end left joint 6 0.098 rad from its limit; the put-back's
+        plan was refused START_IN_LIMIT_MARGIN four times and the fork stayed in the hand. Now joint 6 is stepped
+        straight off the limit to the planner's margin (from its message) + limit_escape.extra_deg, and the plan made
+        from there, run as one path (event limit_escape)."""
+        from unittest import mock
+        from rammp_feeding import record
+        home = np.array(scene.captured("home"))
+        self.robot.raw = np.radians(home)
+        lim6 = abs(home[5]) + math.degrees(0.098)            # (the limit as the planner names it: 0.098 rad away)
+        goal = list(home + [20.0, -10.0, 0, 15.0, 0, 0, 0])
+        starts, events = [], []
+        with mock.patch.object(self.robot, "plan_joints", self._limit_planner(lim6, starts)), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            self.arm.travel(goal, "back over the holder")
+        self.assertEqual(len(starts), 2)
+        self.assertAlmostEqual(lim6 - abs(starts[1][5]), math.degrees(0.1) + 0.5, delta=0.05)   # (the margin + 0.5; the
+        #                                                     message's limit to 1 mrad)
+        self.assertLess(g.max_step(starts[1][[0, 1, 2, 3, 4, 6]], home[[0, 1, 2, 3, 4, 6]]), 1e-6)   # (J6 alone)
+        self.assertLess(g.max_step(self.arm.q(), goal), 0.1)
+        esc = [d for k, d in events if k == "limit_escape"]
+        self.assertEqual(len(esc), 1)
+        self.assertEqual(esc[0]["joints"], [6])
+        self.assertAlmostEqual(esc[0]["step_deg"], math.degrees(0.1 - 0.098) + 0.5, delta=0.05)
+
+    def test_a_start_too_far_into_the_limit_margin_or_escape_off_is_still_refused(self):
+        """Refused as before (PlanError, nothing moved): joint 6 at the limit itself (6.2 deg off it is past
+        limit_escape.max_deg 5), or limit_escape off."""
+        from unittest import mock
+        from rammp_feeding import arm as arm_module
+        from rammp_feeding.arm import PlanError
+        FS = arm_module.M["free_space"]
+        home = np.array(scene.captured("home"))
+        for room, use in ((0.0, True), (0.098, False)):
+            self.robot.raw = np.radians(home)
+            q_before, starts = self.arm.q(), []
+            with mock.patch.dict(FS, {"limit_escape": {"use": use, "extra_deg": 0.5, "max_deg": 5.0}}), \
+                    mock.patch.object(self.robot, "plan_joints",
+                                      self._limit_planner(abs(home[5]) + math.degrees(room), starts)):
+                with self.assertRaisesRegex(PlanError, "START_IN_LIMIT_MARGIN"):
+                    self.arm.travel(list(home + [20.0, 0, 0, 0, 0, 0, 0]), "back over the holder")
+            self.assertEqual(len(starts), 1)
+            self.assertLess(g.max_step(self.arm.q(), q_before), 1e-6)
+
+    def test_the_limit_margin_refusal_is_read(self):
+        from rammp_feeding.arm import start_in_limit_margin
+        self.assertEqual(start_in_limit_margin(self.limit_message(0.098, 2.09)), (5, -2.09, 2.09, 0.1))
+        self.assertIsNone(start_in_limit_margin(self.START))
+        self.assertIsNone(start_in_limit_margin(self.limit_message(0.098, 2.09).replace("START_", "GOAL_")))
+
     def test_the_start_refusal_is_read_box_by_box(self):
         from rammp_feeding.arm import start_collision
         self.assertEqual(start_collision(self.START), [("seat/armrest", 3.0)])

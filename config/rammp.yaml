@@ -239,6 +239,11 @@ motion:
       poses: [home]             # guarded as every path). Only these layers, none deeper than max_mm (event start_escape)
       on_validation: true       # also a plan the planner's post-validation refuses for speed/acceleration on every
                                 # nudged ask (validation_replans) from here: planned from the pose the same way
+    limit_escape:               # a start the planner refuses for lying inside its joint-limit margin (START_IN_LIMIT_MARGIN:
+      use: true                 # Stop at the poke's rise end, J6 0.098 rad from its limit against the planner's 0.100):
+      extra_deg: 0.5            # every limited joint that near stepped straight off its limit to the planner's margin (its
+      max_deg: 5.0              # own, from its message) + extra_deg, then planned from there -- one path, checked and
+                                # guarded as every path; refused past max_deg (event limit_escape)
     short_way_slack_deg: 30     # travel(short_way): the tool's bearing from the base turning within this of the short way
     retrace_onto_deg: 30        # Arm.retrace: from this far off a path's end (joints), a joint line onto it first
     check_step_deg: 0.5         # a planned path is checked as it will run: sampled this finely on the furthest joint
