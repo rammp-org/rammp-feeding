@@ -1,6 +1,7 @@
 """Stand-ins for the RAMMP nodes this module calls, for the ROS wiring test (tests/test_ros.sh): the arm's description
 node (/arm/robot_description: the 2.0 level render, which the driver reads too); the planner's plan_to_joints (a
-straight joint line), set_world (a file it can open) and /reset; SAM3's detect (one box and its mask), and the two
+straight joint line), set_world (a file it can open), update_scene (its boxes kept as sent, a dim <= 0 refused, as
+RAMMP-CuRobo 2.1 does; the pool to /share/planner_scene.json) and /reset (the pool cleared); SAM3's detect (one box and its mask), and the two
 cameras as their drivers serve them (flat frames, camera_info, /tf_static between their frames). The worlds the planner
 was set to, and its resets, go to /share/planner_worlds.json. The arm is the real kinova-gen3-ros2 2.0.0 in --sim."""
 
@@ -13,7 +14,7 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
 from rammp_curobo_interfaces.action import PlanToJoints
-from rammp_curobo_interfaces.srv import SetWorld
+from rammp_curobo_interfaces.srv import SetWorld, UpdateScene
 from geometry_msgs.msg import TransformStamped
 from rammp_perception_interfaces.msg import DetectedObject
 from rammp_perception_interfaces.srv import Detect
@@ -51,9 +52,27 @@ def main() -> None:
             open("/share/planner_worlds.json", "w").write(json.dumps(worlds))
         return resp
 
+    pool = []
+
+    def scene(req, resp):
+        boxes = [dict(name=b.name, position=[b.pose.position.x, b.pose.position.y, b.pose.position.z],
+                      quat_xyzw=[b.pose.orientation.x, b.pose.orientation.y, b.pose.orientation.z, b.pose.orientation.w],
+                      dims=[b.dims.x, b.dims.y, b.dims.z]) for b in req.boxes]
+        bad = [b["name"] for b in boxes if min(b["dims"]) <= 0]
+        resp.success = req.frame_id == "arm_mount" and req.replace and not bad
+        resp.message = "stub: %d boxes" % len(boxes) if resp.success else "refused: frame %r, replace %s, dims <= 0 %s" % (
+            req.frame_id, req.replace, bad)
+        if resp.success:
+            pool[:] = boxes
+            resp.world_boxes = len(pool)
+            open("/share/planner_scene.json", "w").write(json.dumps(pool))
+        return resp
+
     def reset(_):
         worlds.append("reset")
         open("/share/planner_worlds.json", "w").write(json.dumps(worlds))
+        pool.clear()
+        open("/share/planner_scene.json", "w").write(json.dumps(pool))
 
     def detect(req, resp):
         resp.success = True
@@ -66,6 +85,7 @@ def main() -> None:
 
     ActionServer(n, PlanToJoints, "/rammp_curobo/plan_to_joints", plan)
     n.create_service(SetWorld, "/rammp_curobo/set_world", world)
+    n.create_service(UpdateScene, "/rammp_curobo/update_scene", scene)
     n.create_subscription(Empty, "/reset", reset, 10)
     latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     model = n.create_publisher(String, "/arm/robot_description", latched)

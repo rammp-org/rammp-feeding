@@ -599,9 +599,48 @@ def push_world(robot) -> None:
     write_world(robot, world())
 
 
+WORLD_VIA = ("file", "update_scene")
+
+
+def world_via() -> str:
+    """planner.world_via: how our boxes reach the planner (file: a world file and set_world; update_scene: the
+    planner's UpdateScene, no file). Anything else is refused before anything is sent."""
+    via = str(cfg.planner.get("world_via", "file") or "file")
+    if via not in WORLD_VIA:
+        raise ValueError("planner.world_via is %r: one of %s" % (via, ", ".join(WORLD_VIA)))
+    return via
+
+
+def planner_boxes(obstacles: list[dict], prefix: str | None = None, own=None) -> list[dict]:
+    """Our boxes as UpdateScene adds them beside the robot's own world (#38's, kept whole): each name prefixed
+    (planner.update_scene.prefix: the planner refuses a name its world already has) but those in own_names, sent under
+    their own (the pedestal: the planner leaves exactly that name unpadded, as in the world file). Position, dims and
+    rpy as the world file has them; every box goes, one with a dim <= 0 (a bad reading) to be refused."""
+    U = cfg.planner.get("update_scene", None) or {}
+    prefix = str(U.get("prefix", "feeding_") if prefix is None else prefix)
+    own = set(U.get("own_names", ["pedestal"]) if own is None else own)
+    return [dict(o, name=o["name"] if o["name"] in own else prefix + o["name"]) for o in obstacles]
+
+
+def rpy_quat(rpy_deg) -> tuple[float, float, float]:
+    """roll/pitch/yaw (deg, fixed axes) -> (x, y, z, w): RAMMP-CuRobo's own geometry.euler_deg_to_quat_xyzw, the
+    conversion its world-file loader makes, so a box sent as a quaternion turns as the file's rpy_deg does."""
+    r, p, y = (math.radians(float(a)) for a in rpy_deg)
+    cr, sr, cp, sp, cy, sy = math.cos(r / 2), math.sin(r / 2), math.cos(p / 2), math.sin(p / 2), math.cos(y / 2), \
+        math.sin(y / 2)
+    return (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy)
+
+
 def write_world(robot, w: dict) -> None:
-    """A world into the shared planner: a YAML file both containers see, then set_world (padded as the planner pads
-    every box)."""
+    """A world into the shared planner (planner.world_via). file: a YAML file both containers see, then set_world
+    (padded as the planner pads every box). update_scene: its boxes (planner_boxes) as the planner's whole pool of added
+    boxes, beside its own boot world; world_pushed is set before the call, so a refused or timed-out one is still
+    reset when the command ends."""
+    if world_via() == "update_scene":
+        robot.world_pushed = True
+        robot.set_obstacles(planner_boxes(w["obstacles"]))
+        return
     from pathlib import Path
     p = Path(str(cfg.planner.world_file)).expanduser()
     layers = [str(v) for v in (cfg.planner.get("base_layers", None) or [])]

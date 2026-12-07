@@ -84,6 +84,8 @@ def main() -> int:
     t0 = time.time()
     detect(robot, arm)
     assert robot.worlds and robot.worlds[-1]["obstacles"], "no planner world pushed"
+    assert robot.worlds[-1].get("via", "file") == scene.world_via(), "pushed by %s, not planner.world_via" % (
+        robot.worlds[-1].get("via", "file"))
     rc = perceive(robot, arm)
     assert rc == 0, "perceive: %d" % rc
     tgt = _target()

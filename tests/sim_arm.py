@@ -48,6 +48,10 @@ class SimArmRobot(FakeRobot):
         self.worlds.append(path)
         self.ros.set_world(path)
 
+    def set_obstacles(self, boxes):
+        self.worlds.append(dict(obstacles=boxes, via="update_scene"))
+        self.ros.set_obstacles(boxes)
+
     def reset_world(self):
         self.worlds.append("reset")
         self.ros.reset_world()

@@ -27,6 +27,7 @@ ros:                            # the RAMMP stack's interfaces this module uses 
   plan_action: /rammp_curobo/plan_to_joints          # RAMMP-CuRobo (plan only)
   plan_pose_action: /rammp_curobo/plan_to_pose       # ... to a tool pose, its tilt held on the way (carrying a cup)
   set_world_service: /rammp_curobo/set_world
+  update_scene_service: /rammp_curobo/update_scene   # RAMMP-CuRobo 2.1 (planner.world_via update_scene only)
   planner_reset: /reset                              # RAMMP-CuRobo: its own world back, after us
   detect_service: /perception/sam3/detect            # rammp-perception's SAM3: every detection (bowl, food)
   ee_state: /ee_state                                # kinova-gen3-ros2: its estimate of the force on the tool (force.*;
@@ -104,6 +105,16 @@ planner:                         # the shared planner: the arm's paths; the uten
                                 # in (its planner.yaml's layers, the seat and the person, stay in every world). The
                                 # kitchen engines' planner_base_layers. []: none (a robot whose planner has no such
                                 # file refuses a world that lists it)
+  world_via: file               # how our boxes reach the planner (rammp-deployments #271). file: the world file above
+                                # and set_world (needs the shared folder mounted). update_scene: the same boxes over
+                                # RAMMP-CuRobo 2.1's /rammp_curobo/update_scene (ros.update_scene_service), the whole
+                                # list each push (replace), no file and no mount; the robot's own boot world (its floor,
+                                # what base_layers lists again) stays beside them, so base_layers is not sent. /reset
+                                # clears them as it ends a set_world. Default file until a robot run has compared both
+  update_scene:
+    prefix: feeding_            # each box's name in the planner (it refuses a name its own world already has) ...
+    own_names: [pedestal]       # ... but these, sent under their own: the planner leaves a box named exactly pedestal
+                                # unpadded (its no_pad_names), and padded it would hold every start state in collision
 
 arm:
   base_frame: arm_mount         # the model's root: every position here, the planner's world, the scene camera's parent

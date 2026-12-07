@@ -1,6 +1,7 @@
 """The module's ROS interface against the real arm driver (kinova-gen3-ros2 2.0.0 --sim) and the stand-ins
 (tests/ros_stubs.py): the model, joint states (arm_joint_1..7), a trajectory that runs to the end, one compliant and
-cancelled mid-way, the planner, set_world (our world by file) and /reset (the planner's own back), SAM3 (its masks),
+cancelled mid-way, the planner, set_world (our world by file), update_scene (our boxes, planner.world_via update_scene: as sent, a bad one
+refused) and /reset (the planner's own back, our boxes cleared), SAM3 (its masks),
 the cameras, our static transform from arm_mount. Run inside the module's image (tests/test_ros.sh)."""
 
 from __future__ import annotations
@@ -52,6 +53,26 @@ def main() -> int:
     got = json.load(open("/share/planner_worlds.json"))
     print("set_world, then reset:", got)
     assert got == ["/share/world.yaml", "reset"]
+    from rammp_feeding.ros import RobotError
+    from rammp_feeding.scene import planner_boxes, rpy_quat
+    ours = planner_boxes([dict(name="pedestal", position=[0.0, 0.0, -0.05], dims=[0.14, 0.14, 0.04]),
+                          dict(name="fork_stand", position=[0.45, 0.2, 0.12], dims=[0.1, 0.06, 0.05], rpy_deg=[0, 0, 37.0])])
+    r.set_obstacles(ours)                 # the same boxes over UpdateScene: no file
+    pool = json.load(open("/share/planner_scene.json"))
+    print("update_scene:", pool)
+    assert [b["name"] for b in pool] == ["pedestal", "feeding_fork_stand"], pool
+    for b, o in zip(pool, ours):
+        assert np.allclose(b["position"], o["position"]) and np.allclose(b["dims"], o["dims"]), (b, o)
+        assert np.allclose(b["quat_xyzw"], rpy_quat(o.get("rpy_deg", [0, 0, 0]))), (b, o)
+    try:
+        r.set_obstacles([dict(name="feeding_bad", position=[0.5, 0, 0.1], dims=[0.1, 0.0, 0.1])])
+        raise AssertionError("a box with a zero dim was not refused")
+    except RobotError as e:
+        assert "the planner refused the obstacles" in str(e), e
+    assert len(json.load(open("/share/planner_scene.json"))) == 2   # (a refused request leaves the pool as it was)
+    r.reset_world()
+    time.sleep(0.5)
+    assert json.load(open("/share/planner_scene.json")) == [], "the reset left our boxes in"
     d = r.detect("camera", ["bowl", "piece of food"], 0.5)
     print("sam3:", [(x.label, x.box, int(x.mask.sum())) for x in d])
     assert d and d[0].label == "piece of food" and d[0].mask.sum() == 41 * 41
