@@ -73,6 +73,11 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # goes on, as force.stand's along stop within bottomed_within_m; higher: a miss, stopped.
                                 # null: every torque stop a failed pick (before 0.8.39). Snorlax 12-05..07: 6 picks
                                 # stopped 0.6-1.5 mm short of insert_m 0.040 (38.8-39.7 mm under the rim: the floor)
+  bottomed_rise_m: 0.0035       # after the fingers bottomed out (by force or torque), straight up this far before they
+                                # open, the torque guard off: the stop leaves the arm pressed on the floor, and the
+                                # lift's first mm let that go as a 4-5 N.m step the lift's torque guard reads as contact
+                                # (Snorlax 12-04 06:43, 12-07 20:38 and 20:39: each lift stopped 4-5 mm up). 1.6-2.0 mm
+                                # the arm runs past the floor at 25 mm/s, plus the CAD's 2 mm floor gap. 0: none
   insert_mps: 0.01              # into the opening and out of it (the fork going back into its stand: the same)
   seat_tol_m: 0.02              # going back down, the guard's stop this close above the seat's depth: seated (the holder
                                 # takes the fork's weight); higher: on something else, stopped

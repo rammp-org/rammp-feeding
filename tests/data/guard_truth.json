@@ -15,8 +15,8 @@
  "20261207_062812_drink_sip/approach@1796624900.03": {"truth": "free", "why": "nobody touching: the joint corner 14% along (PR #77; motion.steer_ramp_deg since 0.8.37)"},
  "20261207_062835_drink_sip/approach@1796624921.85": {"truth": "free", "why": "nobody touching: the same corner (PR #77)"},
  "20261205_220506_meal/back_to_the_delivery_look@1796508377.39": {"truth": "contact", "why": "held 5.5 N and not let go in 5 s: the user holding the fork"},
- "20261204_064305_pick-fork/lift_the_fork@torque0.24": {"truth": "contact", "why": "joint 2 +3.8 N.m at the lift's first judged reading, 2.7 mm up: the block held in the stand"},
- "20261204_065305_pick-fork/lift_the_fork@torque0.24": {"truth": "contact", "why": "joint 2 +4.0 N.m at the lift's first judged reading, 3.0 mm up: the block held in the stand"},
+ "20261204_064305_pick-fork/lift_the_fork@torque0.24": {"truth": "free", "why": "the arm's own press on the opening's floor let go (0.8.43): the insert ended on a 5.3 N force stop at the floor, the lift started with joint 2 unloaded (-14.7 N.m; free lifts -16.4..-17.4) and stepped 3.8 N.m back 2.7 mm up -- as 12-07 20:38/20:39, where the block came out once the fingers rose off the floor first"},
+ "20261204_065305_pick-fork/lift_the_fork@torque0.24": {"truth": "free", "why": "the arm's own press on the opening's floor let go (0.8.43): the insert ended on a 4.3 N force stop at the floor; joint 2 stepped 4.0 N.m back 3.0 mm up, as 06:43"},
  "20261207_055326_pick_fork/lift_the_fork@torque1796622868.67": {"truth": "contact", "why": "joint 2 +3.5 N.m at the lift's first judged reading, 3.0 mm up: the block held in the stand (the engine's lift_recovered)"},
  "20261205_202524_put-fork/into_the_stand@torque1796502333.01": {"truth": "contact", "why": "66 mm above the seat; the force back up the way down rose 1.0 -> 2.4 N with the torque step: the block met the stand"},
  "20261207_032654_meal/into_the_stand@torque1796614063.25": {"truth": "contact", "why": "66 mm above the seat; the force back up rose 0.7 -> 3.2 N with the torque step: the block met the stand"}
