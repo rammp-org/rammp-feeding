@@ -89,7 +89,7 @@ os.environ.pop("RAMMP_NO_LOCAL", None)
 
 # --- the engine library, its UI and the orchestrator's messages: stand-ins (harness_stubs.py)
 sys.path.insert(0, str(HERE))
-from harness_stubs import Ctx, Planner, ROBOT, install, record_events, screen  # noqa: E402
+from harness_stubs import Ctx, Planner, ROBOT, install, install_stop, record_events, screen  # noqa: E402,F401
 
 EVENTS: list = []
 
@@ -113,6 +113,8 @@ from rammp_feeding import engine, record, scene, scene_camera  # noqa: E402
 from rammp_feeding.config import cfg  # noqa: E402
 
 EVENTS = record_events(record)
+
+STOP = LAYOUT.get("stop")          # (Stop pressed mid-meal: harness_stubs.install_stop; then the flow's next action)
 
 
 def main() -> int:
@@ -177,12 +179,13 @@ def main() -> int:
     e = Harnessed.__new__(Harnessed)
     e.mock, e.orchestrated, e._assigned_token = False, False, bytes(16)
     e._meal, e._holding, e._fork_id, e._held_seen, e._run_ui = False, False, None, None, None
-    ctx = Ctx()
+    ctx = install_stop(robot, STOP, held=lambda: bool(robot.on_fingers))
     record.setup_logging()
     out = dict(layout=LAYOUT, load_s=round(t_loaded - t_start, 1), actions=[])
     flows = LAYOUT.get("flow", "meal").split("+")
-    for action in flows:
+    for n_action, action in enumerate(flows):
         action_id = {"meal": "start_meal", "finish": "finish_feeding"}.get(action, action)
+        ctx.armed = n_action == 0 and bool(STOP)          # (Stop: in the first action only)
         t0 = time.time()
         n_calls, n_events = len(planner.calls), len(EVENTS)
         try:
@@ -195,7 +198,8 @@ def main() -> int:
         out["actions"].append(dict(action=action_id, result=result, error=err, seconds=round(time.time() - t0, 1),
                                    end_joints=[round(v, 2) for v in q_end], end_valid=bool(valid), end_why=why,
                                    held=bool(robot.on_fingers), planner_calls=planner.calls[n_calls:],
-                                   events=EVENTS[n_events:]))
+                                   events=EVENTS[n_events:], stop=ctx.fired if ctx.armed else None))
+        ctx.armed = False
     out["screen"] = screen()
     out["wall_s"] = round(time.time() - t_start, 1)
     OUT.write_text(json.dumps(out, default=str))
