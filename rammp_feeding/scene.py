@@ -22,6 +22,7 @@ follow from them (base frame, m).
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 
@@ -29,7 +30,9 @@ import numpy as np
 import yaml
 
 from rammp_feeding.config import calibration, cfg, read_json, state_dir
-from rammp_feeding.geometry import quat_matrix, rpy_matrix
+from rammp_feeding.geometry import quat_matrix, rot, rpy_matrix
+
+log = logging.getLogger("rammp")
 
 # ------------------------------------------------------------------ the wrist camera on the arm
 # Its intrinsics and depth -> colour transform are its driver's (camera_info, /tf_static: rammp_feeding.camera); where
@@ -174,6 +177,55 @@ def tilt_deg() -> float:
     return float(cfg.get("workspace.overlook_tilt_deg", 0.0) or 0.0)
 
 
+def from_capture() -> bool:
+    """workspace.overlook_from_capture: food_detect_start is the captured overlook's own view -- its tool pose shifted
+    with the bowl (captured_goal) -- not a straight-down look nor the tilted search's."""
+    return bool(cfg.get("workspace.overlook_from_capture", False))
+
+
+def tilted_look() -> bool:
+    """food_detect_start is not straight down (a captured view, or overlook_tilt_deg): OVER turns the fork back down,
+    perception reads the pieces' top faces."""
+    return from_capture() or tilt_deg() > 0.0
+
+
+def straight_down(R) -> np.ndarray:
+    """R turned the least that points the utensil (tool +z) straight down: its roll about its own axis kept."""
+    from rammp_feeding.geometry import rodrigues
+    a = np.asarray(R, float)[:, 2]
+    w = np.cross(a, [0.0, 0.0, -1.0])
+    s, c = float(np.linalg.norm(w)), float(-a[2])
+    if s < 1e-12:
+        return np.asarray(R, float)
+    return rodrigues(w / s * math.atan2(s, c)) @ np.asarray(R, float)
+
+
+def capture_ref() -> tuple[tuple[float, float], float]:
+    """The bowl's centre and the table's height the captured overlook was posed over (overlook.json bowl_xy,
+    table_z): from_capture's reference."""
+    from rammp_feeding.config import calibration
+    c = calibration("overlook")
+    if c.get("bowl_xy") is None or c.get("table_z") is None:
+        raise RuntimeError("workspace.overlook_from_capture: overlook.json has no bowl_xy and table_z (where the bowl "
+                           "and the table were when it was posed) -- add them")
+    return (float(c["bowl_xy"][0]), float(c["bowl_xy"][1])), float(c["table_z"])
+
+
+def captured_goal(arm, bowl_xy=None, azimuth_deg: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """from_capture's look: the captured overlook's tool pose moved with the bowl (x, y) and the table (z) from where
+    they were when it was posed, so the bowl sits where it sat in that view; azimuth_deg (the fallback): the whole
+    view turned this far about the vertical through the bowl's centre."""
+    (cx, cy), cz = capture_ref()
+    T, R = arm.tool(captured("overlook"))
+    ws = workspace()
+    bx, by = ws["bowl_xy"] if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
+    if azimuth_deg:
+        Rz = rot("z", float(azimuth_deg))
+        T = np.array([cx, cy, 0.0]) + Rz @ (T - np.array([cx, cy, 0.0]))
+        R = Rz @ R
+    return T + np.array([bx - cx, by - cy, ws["table_z"] - cz]), R
+
+
 def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     """The straight-down look's tool pose: the captured overlook's orientation, the wrist camera
     overlook_camera_height_m above the table with the bowl's centre on its optical axis -- the whole bowl in the middle
@@ -183,6 +235,8 @@ def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     reading's (rammp_feeding/reach.py: a place the bowl might be)."""
     from rammp_feeding.arm import MoveError
     _, R = arm.tool(captured("overlook"))
+    if from_capture():                                          # (the captured view is tilted: its fork turned down)
+        R = straight_down(R)
     ws = workspace()
     h = float(cfg.workspace.overlook_camera_height_m)
     cam, a = R @ cam_in_tool(), R @ cam_rot()[:, 2]             # the camera, and its optical axis, base frame
@@ -218,7 +272,7 @@ def tilted_goal(arm, bowl_xy, azimuth_deg: float, tilt: float | None = None) -> 
 def overlook_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     """food_detect_start's tool pose: the straight-down look (vertical_goal), or with workspace.overlook_tilt_deg the
     tilted look the arm-shape search chose for the bowl there (overlook_joints)."""
-    if tilt_deg() <= 0.0:
+    if not tilted_look():
         return vertical_goal(arm, bowl_xy)
     return arm.tool(overlook_joints(arm, bowl_xy))
 
@@ -236,7 +290,7 @@ def target_goal(arm, q, xy) -> dict:
     overlook_tilt_deg tool_goal_rot (the straight-down orientation OVER turns back to). Straight down: the slide that
     puts the tip over xy, the orientation and height held, as before."""
     T, R = arm.tool(q)
-    if tilt_deg() <= 0.0:
+    if not tilted_look():
         tip = arm.tip(q)
         return dict(tool_goal=[float(T[0] + xy[0] - tip[0]), float(T[1] + xy[1] - tip[1]), float(T[2])])
     Tg, Rg = over_goal(arm, xy)
@@ -256,6 +310,8 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
     orientation held (one seeded IK can land on another arm shape). Tilted: overlook_search's arm shape and azimuth
     for the bowl there. bowl_xy: over a bowl there instead of the reading's."""
     from rammp_feeding.arm import MoveError
+    if from_capture():
+        return capture_look(arm, bowl_xy)["q"]
     if tilt_deg() > 0.0:
         return overlook_search(arm, bowl_xy)["q"]
     T1, R = overlook_goal(arm, bowl_xy)
@@ -274,8 +330,63 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
     return list(_RESOLVED[key])
 
 
+_CAPTURED: dict[tuple, dict] = {}
+FALLBACK_STEP_DEG = 15.0            # from_capture's fallback: the view turned about the bowl this far at a time ...
+FALLBACK_MAX_DEG = 90.0             # ... either way, out to this
+
+
+def capture_look(arm, bowl_xy=None) -> dict:
+    """from_capture's food_detect_start for the bowl there: continuous IK from the captured joints along the straight
+    line to captured_goal (the same arm family, no seed search), its joints planner.joint_limit_margin_rad from their
+    limits and the wrist and gripper clear of our boxes; where that view does not go, the view turned about the bowl's
+    vertical, the nearest azimuth that does (FALLBACK_STEP_DEG either way to FALLBACK_MAX_DEG), logged and recorded
+    (event overlook_fallback). Cached per bowl position. -> dict(q, azimuth_deg). MoveError: none goes."""
+    from rammp_feeding import record
+    from rammp_feeding.arm import MoveError
+    ws = workspace()
+    xy = tuple(ws["bowl_xy"]) if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
+    seed = captured("overlook")
+    key = (round(xy[0], 4), round(xy[1], 4), round(ws["table_z"], 4), tuple(np.round(seed, 3)), capture_ref())
+    if key in _CAPTURED:
+        return dict(_CAPTURED[key])
+    need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0))
+    T0, R0 = arm.tool(seed)
+    boxes = arm.world_boxes(("bowl",))
+    whys = []
+    turns = [0.0] + [s * k * FALLBACK_STEP_DEG for k in range(1, int(FALLBACK_MAX_DEG // FALLBACK_STEP_DEG) + 1)
+                     for s in (1.0, -1.0)]
+    for az in turns:
+        T1, R1 = captured_goal(arm, xy, az)
+        n = max(4, int(math.ceil(max(np.linalg.norm(T1 - T0) / 0.015, abs(az) / 3.0))))
+        path, why = arm.homotopy(seed, lambda s: (T0 + (T1 - T0) * s, rot("z", az * s) @ R0), n)
+        if path is None:
+            whys.append("%+.0f deg: %s" % (az, why))
+            continue
+        q = path[-1]
+        if arm.margin(q) < need - 1e-6:
+            whys.append("%+.0f deg: joints %.1f deg from their limits" % (az, arm.margin(q)))
+            continue
+        tip = arm.tip(q)
+        if tip[2] < tip_floor(tip[0], tip[1]):
+            whys.append("%+.0f deg: the tip under our floor" % az)
+            continue
+        gaps = arm.link_gaps([q], boxes)
+        if gaps is not None and float(gaps[0].min()) < 0.0:
+            whys.append("%+.0f deg: the arm in %s" % (az, boxes[3][int(np.argmin(gaps[0].min(axis=0)))]))
+            continue
+        got = dict(q=list(q), azimuth_deg=az)
+        if az:
+            log.warning("  the captured view of the bowl at (%.3f, %.3f) does not go (%s): turned %+.0f deg about the "
+                        "bowl instead", *xy, "; ".join(whys), az)
+            record.event("overlook_fallback", xy=list(xy), turned_deg=az, why=whys)
+        _CAPTURED[key] = got
+        return dict(got)
+    raise MoveError("no view of the bowl at (%.3f, %.3f) like the captured overlook's, turned up to %.0f deg about it, "
+                    "is reachable from the captured joints (%s)" % (*xy, FALLBACK_MAX_DEG, "; ".join(whys[:3])))
+
+
 _SEARCHED: dict[tuple, dict] = {}
-SEARCH_KEEP = 6                     # the arm shapes that run the whole chain compared (the best of them taken) ...
+SEARCH_KEEP = 2                     # the arm shapes that run the whole chain compared (the best of them taken) ...
 SEARCH_MAX = 40                     # ... of at most this many tried, in order of their own joint margin at the look
 
 
@@ -303,14 +414,71 @@ def overlook_search(arm, bowl_xy=None) -> dict:
     ws = workspace()
     xy = tuple(ws["bowl_xy"]) if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
     last = _LAST_LOOK.get("xy")
-    if last is not None and math.hypot(xy[0] - last[0], xy[1] - last[1]) <= STICK_M:
-        try:
-            return overlook_search_at(arm, xy, [_LAST_LOOK["azimuth_deg"]])
-        except Exception:  # noqa: BLE001      (that side no longer goes: all of them, as for a new bowl)
-            pass
+    same = _LAST_LOOK.get("settings") == _look_settings()
+    if same and last is not None and math.hypot(xy[0] - last[0], xy[1] - last[1]) <= 1e-4:
+        return dict(_LAST_LOOK["got"])
+    if same and last is not None and math.hypot(xy[0] - last[0], xy[1] - last[1]) <= STICK_M:
+        got = _slid(arm, xy)                    # (the last look slid onto the bowl read again: no second search)
+        if got is not None:
+            _LAST_LOOK.update(xy=xy, q=list(got["q"]), got=dict(got))
+            return got
     got = overlook_search_at(arm, xy)
-    _LAST_LOOK.update(xy=xy, azimuth_deg=got["azimuth_deg"])
+    _LAST_LOOK.update(xy=xy, azimuth_deg=got["azimuth_deg"], q=list(got["q"]), got=dict(got),
+                      settings=_look_settings())
     return got
+
+
+def _look_settings() -> tuple:
+    """What a tilted look depends on besides the bowl's place: a change of any, searched again."""
+    return (tilt_deg(), round(float(cfg.workspace.overlook_camera_height_m), 4), tuple(np.round(captured("overlook"), 3)),
+            round(workspace()["table_z"], 4), bool(cfg.get("workspace.overlook_keep_shape", True)),
+            str(cfg.get("workspace.overlook_azimuths_deg", None)))
+
+
+def _slid(arm, xy) -> dict | None:
+    """The last tilted look (_LAST_LOOK) moved onto a bowl read STICK_M or less from it: continuous IK from its joints
+    to the same azimuth's look there, its joints the planner's margin from their limits; None where it does not go
+    (then the search). 2026-12-07: the wrist camera's second reading moved the bowl 15 mm and the search ran again
+    with its chains, 22 s on the Jetson."""
+    need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0))
+    q0 = _LAST_LOOK["q"]
+    T0, R0 = arm.tool(q0)
+    T1, R1 = tilted_goal(arm, xy, _LAST_LOOK["azimuth_deg"])
+    from rammp_feeding.geometry import rodrigues, rot_log
+    w = rot_log(R1 @ R0.T)
+    n = max(4, int(math.ceil(np.linalg.norm(T1 - T0) / 0.01)))
+    path, _ = arm.homotopy(q0, lambda s: (T0 + (T1 - T0) * s, rodrigues(w * s) @ R0), n)
+    if path is None or arm.margin(path[-1]) < need - 1e-6:
+        return None
+    return dict(_LAST_LOOK["got"], q=list(path[-1]), margin_deg=arm.margin(path[-1]), slid=True)
+
+
+def _search_file():
+    return state_dir() / "overlook_search.json"
+
+
+def _disk_get(key) -> dict | None:
+    """overlook_search_at's result for key from state_dir/overlook_search.json (it outlives a restart), or None."""
+    try:
+        got = read_json(_search_file()).get(repr(key))
+    except Exception:  # noqa: BLE001      (none yet, or unreadable: searched again)
+        return None
+    return None if not got else dict(got)
+
+
+def _disk_put(key, got: dict) -> None:
+    import json
+    try:
+        try:
+            d = read_json(_search_file())
+        except Exception:  # noqa: BLE001
+            d = {}
+        d[repr(key)] = {k: (list(map(float, v)) if k == "q" else v) for k, v in got.items()}
+        if len(d) > 200:                         # (a small file: the oldest dropped)
+            d = dict(list(d.items())[-200:])
+        _search_file().write_text(json.dumps(d))
+    except Exception as e:  # noqa: BLE001      (never in the way of the meal)
+        log.warning("  the tilted look's search not kept on disk (%s)", e)
 
 
 def overlook_search_at(arm, xy, azimuths=None) -> dict:
@@ -330,9 +498,16 @@ def overlook_search_at(arm, xy, azimuths=None) -> dict:
     ws = workspace()
     azs = [float(v) for v in (azimuths or cfg.get("workspace.overlook_azimuths_deg", None) or range(0, 360, 30))]
     key = (round(xy[0], 4), round(xy[1], 4), tilt_deg(), round(float(cfg.workspace.overlook_camera_height_m), 4),
-           tuple(np.round(captured("overlook"), 3)), round(ws["table_z"], 4), tuple(azs))
+           tuple(np.round(captured("overlook"), 3)), round(ws["table_z"], 4), tuple(azs),
+           bool(cfg.get("workspace.overlook_keep_shape", True)), SEARCH_KEEP)
     if key in _SEARCHED:
         return dict(_SEARCHED[key])
+    kept = _disk_get(key)
+    if kept is not None:
+        log.info("  the tilted look for the bowl at (%.3f, %.3f): as searched before (%s)", *xy, _search_file().name)
+        _SEARCHED[key] = kept
+        return dict(kept)
+    t_search = time.monotonic()
     need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0))
     seeds = look_seeds(arm)
     found = []
@@ -410,6 +585,10 @@ def overlook_search_at(arm, xy, azimuths=None) -> dict:
         raise MoveError("no tilted look at the bowl at (%.3f, %.3f) runs on to OVER its centre and down (%d arm shapes "
                         "tried)" % (*xy, len(found)))
     _SEARCHED[key] = best
+    _disk_put(key, best)
+    log.info("  the tilted look for the bowl at (%.3f, %.3f): azimuth %.0f deg, chain margin %.1f deg (searched in %.1f s, "
+             "%d arm shapes run on)", *xy, best["azimuth_deg"], best["chain_margin_deg"], time.monotonic() - t_search,
+             tried)
     return dict(best)
 
 

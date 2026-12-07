@@ -279,6 +279,21 @@ estimate refuses it before OVER. In the 2026-12-06 Snorlax plunges (joint torque
 piece changed the axial force by 2-5 N and pressing the floor at 0.008 m/s by 10-20 N: hence 8 N in the food. At 0.03
 m/s the observer's 25-40 ms lag and two trip samples let the tines run on about 2.5 mm, about 10 mm at 0.12 m/s.
 
+**The look from a captured pose** (`scene.capture_look`, `workspace.overlook_from_capture`, from 0.8.31, **off by
+default**). food_detect_start is the view in `overlook.json`, posed by hand, wherever this meal's bowl is. The file
+holds `joints_deg` and also `bowl_xy` and `table_z`: where the bowl's centre and the table's top were when the pose was
+taken. The captured tool pose is shifted by the bowl's move (x, y) and the table's (z), so the bowl lands on the same
+pixel every meal. It is reached by continuous IK from the captured joints, in the same arm family, with no search
+(about 0.03 s offline). Where that view does not go (a joint's margin, our tip floor, the wrist or gripper in the
+fork's stand), the view is turned about the bowl's vertical 15° at a time, either way, up to 90°. The nearest turn that
+goes is taken, with a warning and the event `overlook_fallback`. OVER turns the fork straight down by the smallest
+rotation from the look, keeping its roll, at the straight-down look's height (`overlook_camera_height_m`). The reach
+check and `acquire.precheck` run as before on that one look. `overlook_tilt_deg` is not used while this is on. With it
+off, the tilted search (`overlook_tilt_deg` > 0) behaves as before with three changes:
+- its result is kept in `state_dir/overlook_search.json` per bowl position and settings, so it survives a restart;
+- a bowl read again within 30 mm of the last is reached from the last look by continuous IK, not searched again;
+- it runs the chain on 2 arm shapes, not 6.
+
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
 from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
 checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge
