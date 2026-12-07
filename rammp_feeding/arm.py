@@ -381,11 +381,18 @@ class Arm:
         return max(float(cap), self.tilt(self.tool(path[0])[1]) + 5.0, self.tilt(self.tool(path[-1])[1]) + 5.0)
 
     def steered(self, prev: Sequence[float]) -> list[float]:
-        """An IK seed from prev with J2 / J4 / J6 nudged off a limit they are within steer_within_deg of."""
+        """An IK seed from prev with J2 / J4 / J6 nudged off a limit they are within steer_within_deg of: by
+        steer_step_deg once steer_ramp_deg into that zone, less on the way in (in proportion), so a path leaving the zone
+        does not turn a corner in its joints as the nudge stops (Snorlax 2026-12-07, the sip's approach: J6 6 deg into
+        the zone, a full 3 deg nudge for 5 steps, then none -- joints 1, 5 and 7 reversed at once, 14% along, and the
+        force estimate jumped 2-3 N against the guard's 2 N, nobody touching). steer_ramp_deg 0: the full nudge at once."""
         g = list(prev)
+        ramp = float(M.get("steer_ramp_deg", 0.0) or 0.0)
         for j in (1, 3, 5):
-            if abs(prev[j]) > self.limits[j] - float(M.steer_within_deg):
-                g[j] = prev[j] - math.copysign(min(float(M.steer_step_deg), abs(prev[j])), prev[j])
+            depth = abs(prev[j]) - (self.limits[j] - float(M.steer_within_deg))
+            if depth > 0:
+                step = float(M.steer_step_deg) * (min(1.0, depth / ramp) if ramp > 0 else 1.0)
+                g[j] = prev[j] - math.copysign(min(step, abs(prev[j])), prev[j])
         return g
 
     def homotopy(self, q0: Joints, at: PoseAt, n: int, toward: Sequence[float] | None = None,

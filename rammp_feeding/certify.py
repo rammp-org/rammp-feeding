@@ -268,12 +268,14 @@ def margin_deg(kin: Chain, q) -> float:
     return min(min(-lo, hi) - abs(float(q[i])) for i, (lo, hi) in kin.limits.items())
 
 
-def steered(kin: Chain, prev) -> list[float]:
+def steered(kin: Chain, prev, ramp_deg: float = 25.0) -> list[float]:
+    """As Arm.steered (motion.steer_within_deg 25, steer_step_deg 3, steer_ramp_deg 25: the nudge ramped in)."""
     g = list(prev)
     for i, (lo, hi) in kin.limits.items():
-        lim = min(-lo, hi)
-        if abs(prev[i]) > lim - 25.0:
-            g[i] = prev[i] - math.copysign(min(3.0, abs(prev[i])), prev[i])
+        depth = abs(prev[i]) - (min(-lo, hi) - 25.0)
+        if depth > 0:
+            step = 3.0 * (min(1.0, depth / ramp_deg) if ramp_deg > 0 else 1.0)
+            g[i] = prev[i] - math.copysign(min(step, abs(prev[i])), prev[i])
     return g
 
 
