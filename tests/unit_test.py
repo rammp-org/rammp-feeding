@@ -2490,7 +2490,7 @@ class OurPathsChecked(unittest.TestCase):
         self.assertEqual(len(starts), 2)
         self.assertAlmostEqual(lim6 - abs(starts[1][5]), math.degrees(0.1) + 0.5, delta=0.05)   # (the margin + 0.5; the
         #                                                     message's limit to 1 mrad)
-        self.assertLess(g.max_step(starts[1][[0, 1, 2, 3, 4, 6]], home[[0, 1, 2, 3, 4, 6]]), 1e-6)   # (J6 alone)
+        self.assertLess(float(np.abs(np.delete(np.asarray(starts[1]) - home, 5)).max()), 1e-6)   # (J6 alone)
         self.assertLess(g.max_step(self.arm.q(), goal), 0.1)
         esc = [d for k, d in events if k == "limit_escape"]
         self.assertEqual(len(esc), 1)
