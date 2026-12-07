@@ -333,7 +333,7 @@ answer for the bowl as last read (never moves); `rammp detect` refuses at the fi
 with the arm at or near the user (`deliver.at_user`: the utensil level, pointing the delivery look's way, in front of
 it or within `delivery.retract.near_look_m` of it) it first goes back the way it came (the bite loop's retract:
 straight back to the delivery look, then the planned way to food_detect_start), then puts the fork back; `start_meal`'s
-own put-back does the same. From 0.8.46, with the fork's tip over the bowl and under our free-space floor there (a meal
+own put-back does the same. From 0.8.48, with the fork's tip over the bowl and under our free-space floor there (a meal
 stopped in the poke, the rise, the wiggle or the scoop), it first rises straight up out of the bowl
 (`Feeding._out_of_bowl`). From inside the bowl, every way back over the holder, and the way up to fork_look, took the
 tip under our floor.
@@ -485,7 +485,7 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   run as one path, the step sampled every `check_step_deg`, checked (tip floor, the held object against our boxes,
   the tilt) and guarded as every path is (event `limit_escape`). A step past `max_deg` is refused as before. On
   Snorlax (2026-12-07 20:45) a Stop at the poke's rise end left J6 0.098 rad from its limit, and `finish_feeding`
-  was refused four times with the fork in the hand. Rammp-drinking gets this too. (0.8.47)
+  was refused four times with the fork in the hand. Rammp-drinking gets this too. (0.8.48)
 - `utensil.pick.back_via_look` (true): when every plan of the fork's way back over its holder is refused by our tip
   floor, the arm goes up to `fork_look` first (the pick's own look, as the seat's put-back goes) and then plans that
   move once more (event `fork_way_back`, route `via fork_look`). The planner keeps the arm off its boxes but does not
