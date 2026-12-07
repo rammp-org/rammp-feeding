@@ -3165,5 +3165,30 @@ class CliHomeHeld(unittest.TestCase):
         self.assertEqual(self.run_home(True), [None])
 
 
+
+class WayBackViaLook(unittest.TestCase):
+    def test_the_way_back_refused_by_our_floor_goes_up_to_fork_look_first(self):
+        """2026-12-07 campaign zf05 r0095: every plan of the way back over the holder from food_detect_start took the
+        tip under our floor (the planner does not see the fork), 11 of 20 runs left the fork held. Up to fork_look
+        first, then once more; any other refusal raised as it came."""
+        from unittest import mock
+        from rammp_feeding import fork
+        from rammp_feeding.arm import PlanError
+        floor = PlanError("back over the holder: the path takes the fork tip to z 0.231 at (0.530, -0.177), under the "
+                          "floor there (0.231) -- not moving")
+        arm, calls = mock.Mock(), []
+        arm.q.return_value = [0.0] * 7
+        move = mock.Mock(side_effect=[floor, None])
+        with mock.patch.object(fork.scene, "captured", return_value=[1.0] * 7), \
+                mock.patch("rammp_feeding.cli.home_tilt_cap", return_value=None):
+            fork._or_via_look(arm, move)
+            self.assertEqual(move.call_count, 2)
+            self.assertEqual(arm.travel.call_args[0][1], "up to fork_look first")
+            other = mock.Mock(side_effect=PlanError("back over the holder: IK_FAIL -- not moving"))
+            arm.travel.reset_mock()
+            with self.assertRaisesRegex(PlanError, "IK_FAIL"):
+                fork._or_via_look(arm, other)
+            arm.travel.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
