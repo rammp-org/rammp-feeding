@@ -749,24 +749,33 @@ def start_in_world(e: Exception) -> bool:
     return "INVALID_START_STATE_WORLD_COLLISION" in str(e) and "fork_stand" in str(e)
 
 
-def rise_clear(arm: Arm, label: str = "up, clear of the holder") -> float:
+def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Exception | str | None = None,
+               already_m: float = 0.0) -> float:
     """After a plan refused for a start inside the planner's padded fork stand (start_in_world): straight up in
     acquisition.scoop.extra_lift_step_m steps, each a guarded straight move (our boxes, the arm's links), until the
-    wrist and gripper are planner_margin clear of every box as the planner pads it (Arm.planner_gap), at most
-    acquisition.scoop.extra_lift_max_m in all. Returns the metres risen (event rise_clear); MoveError from a step."""
+    wrist and gripper are planner_margin clear of every box as the planner pads it (Arm.planner_gap) -- and, where the
+    refusal is given (refused), at least its reported depth + planner_margin: the planner's word over our spheres
+    (2026-12-07 campaign, chain c0017: ours 12 mm clear, the planner's "fork_stand (0 mm)", nothing risen, the swing
+    refused with the food on the fork) -- at most acquisition.scoop.extra_lift_max_m in all with already_m risen
+    before. Returns the metres risen (event rise_clear); MoveError from a step."""
+    from rammp_feeding.arm import start_collision
     S = A.scoop
     cap, step = float(S.get("extra_lift_max_m", 0.10) or 0.0), float(S.get("extra_lift_step_m", 0.01) or 0.01)
+    cap = max(0.0, cap - already_m)
     need, up = planner_margin(), 0.0
+    depth = max([mm for k, mm in start_collision(str(refused)) if k.split("/")[-1] == "fork_stand"] or [-1.0])
+    at_least = min(cap, depth / 1000.0 + need) if depth >= 0 else 0.0
     first = arm.planner_gap(arm.q())
     got = first
-    while got is not None and got[0] < need - 1e-6 and up < cap - 1e-6:
+    while (up < at_least - 1e-6 or (got is not None and got[0] < need - 1e-6)) and up < cap - 1e-6:
         T, R = arm.tool()
         dz = min(step, cap - up)
         arm.straight(T + np.array([0.0, 0.0, dz]), R, float(A.stepped.rise_mps), label, inside=("bowl",),
                      carrying=True, links=links_on())
         up += dz
         got = arm.planner_gap(arm.q())
-    record.event("rise_clear", risen_m=round(up, 4), gap_m=None if first is None else round(first[0], 4),
+    record.event("rise_clear", risen_m=round(up, 4), planner_mm=None if depth < 0 else depth,
+                 gap_m=None if first is None else round(first[0], 4),
                  gap_after_m=None if got is None else round(got[0], 4), need_m=need)
     log.info("    %s: %.0f mm up (%s)", label, 1000 * up, "no arm spheres to judge by" if got is None else
              "%.0f mm from %s as the planner pads it" % (1000 * got[0], got[2]))

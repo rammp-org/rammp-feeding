@@ -1036,7 +1036,7 @@ LIMIT_PROBLEM = re.compile(r"^\S+ (velocity|acceleration) [-+0-9.e]+ > limit [-+
 _NUDGE = np.array([1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0])  # (each joint a little, alternately: a new request)
 
 
-_START_HIT = re.compile(r"([\w.-]+/[\w./-]+) \((\d+(?:\.\d+)?) mm\)")
+_START_HIT = re.compile(r"([\w./-]+) \((\d+(?:\.\d+)?) mm\)")
 
 
 def start_collision(message: str) -> list[tuple[str, float]]:

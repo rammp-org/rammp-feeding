@@ -730,6 +730,37 @@ class ClearOfThePlannersPadding(unittest.TestCase):
                 deliver.swing(mock.Mock())
         self.assertEqual((sw.call_count, rc.call_count), (1, 0))
 
+    def test_the_planners_refusal_wins_over_our_spheres(self):
+        """2026-12-07 campaign, chain c0017: ours 12 mm clear of the padded stand at the scoop's end, the planner's
+        "start collides with fork_stand (0 mm)": rise_clear rose nothing and the swing was refused with the food on
+        the fork. Given the refusal, it rises at least the planner's depth + planner_margin_m."""
+        robot, arm, u = at_over()
+        with setting(self.KEYS):
+            box, lift = self.near_the_end(arm, u, 0.012)
+            robot.raw = np.radians(lift[-1])
+            with mock.patch.object(scene, "stand_box", return_value=box):
+                self.assertEqual(acq.rise_clear(arm), 0.0)                 # (our spheres alone: clear, nothing)
+                up = acq.rise_clear(arm, refused="INVALID_START_STATE_WORLD_COLLISION ... [start collides with "
+                                                 "fork_stand (0 mm)] [world: 39 boxes]")
+        self.assertAlmostEqual(up, 0.01, delta=1e-6)
+        ev = [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == "rise_clear"]
+        self.assertEqual(ev[-1]["planner_mm"], 0.0)
+
+    def test_a_swing_refused_again_rises_again_up_to_the_cap(self):
+        from rammp_feeding import deliver
+        from rammp_feeding.arm import PlanError
+        bad = PlanError("swing to the user: cuRobo found no collision-free path: MotionGenStatus."
+                        "INVALID_START_STATE_WORLD_COLLISION: ... [start collides with fork_stand (0 mm)]")
+        with mock.patch.object(deliver, "_swing", side_effect=[bad, bad, None]) as sw, \
+                mock.patch.object(acq, "rise_clear", side_effect=[0.01, 0.01]) as rc:
+            deliver.swing(mock.Mock())
+        self.assertEqual((sw.call_count, rc.call_count), (3, 2))
+        self.assertEqual(rc.call_args_list[1].kwargs["already_m"], 0.01)
+        with mock.patch.object(deliver, "_swing", side_effect=[bad, bad]) as sw, \
+                mock.patch.object(acq, "rise_clear", side_effect=[0.01, 0.0]):
+            with self.assertRaises(PlanError):                             # (at the cap: refused)
+                deliver.swing(mock.Mock())
+
 
 if __name__ == "__main__":
     unittest.main()
