@@ -201,13 +201,14 @@ def stale(arm: Arm, p: dict, now_thumb: np.ndarray | None) -> str | None:
 def _guard(robot, label: str, R) -> force.ForceGuard:
     """The force along the fork (its axis), armed before the move: the zero refused (stale or unsettled: MoveError,
     nothing moved) as every guarded move's is."""
-    return force.ForceGuard(robot, label, axis=axis(R), along_n=float(K("above_food_n", 3.0))).start()
+    return force.ForceGuard(robot, label, axis=axis(R), along_n=float(K("above_food_n", 3.0)),
+                            settle=False).start()                  # (table-side: the food in its bowl)
 
 
 def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
     """OVER, the poke, the rise, as planned (p). {floor_met: bool, stopped_m}. MoveError: stopped (said why)."""
     from rammp_feeding.acquire import over, precheck, links_on
-    force.zero(robot, "poke")                            # (the force estimate fresh before anything moves: else
+    force.fresh(robot, "poke")                           # (the force estimate fresh before anything moves: else
     over(arm, p["target"])                               # REFUSED, nothing moved -- the poke's stop depends on it)
     if bool(K("under_read", False)):                     # (kept by config: logged and saved, the poke unchanged)
         from rammp_feeding.acquire import measure
