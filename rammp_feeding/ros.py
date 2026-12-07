@@ -10,7 +10,8 @@ What it uses:
   arm       kinova-gen3-ros2 2.0: /arm/robot_description (its model, rooted at arm_mount), /joint_states
             (arm_joint_1..7: joints, torques), /control_status (the e-stop, arbitration), /execute_joint_trajectory
             (position or impedance)
-  planner   RAMMP-CuRobo 2.0, shared: /rammp_curobo/plan_to_joints, set_world, and /reset (its own world back) -- it
+  planner   RAMMP-CuRobo 2.1, shared: /rammp_curobo/plan_to_joints, set_world or update_scene (planner.world_via), and
+            /reset (its own world back) -- it
             plans; we execute
   cameras   rammp-suite-software's drivers: colour and depth images, their camera_info, their /tf_static
   detection rammp-perception: SAM3's /perception/sam3/detect (boxes and masks) on either camera
@@ -556,6 +557,38 @@ class Robot:
         r = self._wait(self._world.call_async(self._types["SetWorld"].Request(world=path)), 30.0, "set_world timed out")
         if not r.success:
             raise RobotError("the planner refused the world %s: %s" % (path, r.message))
+
+    def update_scene_client(self):
+        """The planner's UpdateScene client, made on first use (planner.world_via update_scene only: with file, no
+        client and no import of RAMMP-CuRobo 2.1's types)."""
+        if getattr(self, "_update_scene", None) is None:
+            from rammp_curobo_interfaces.srv import UpdateScene
+            self._types["UpdateScene"] = UpdateScene
+            self._update_scene = self._client(UpdateScene, str(cfg.ros.update_scene_service))
+        return self._update_scene
+
+    def set_obstacles(self, boxes: list[dict]) -> None:
+        """Replace our boxes in the planner (UpdateScene, replace: the whole pool of added boxes, [] clears it), in
+        arm.base_frame; the planner's boot world stays beside them (#38's, its rotation as the planner's own:
+        scene.rpy_quat)."""
+        from rammp_arm_interfaces.msg import CollisionBox
+        from rammp_feeding.scene import rpy_quat
+
+        client = self.update_scene_client()
+        if not client.wait_for_service(timeout_sec=3.0):
+            raise RobotError("the planner's %s is not up" % cfg.ros.update_scene_service)
+        request = self._types["UpdateScene"].Request(frame_id=str(cfg.arm.base_frame), replace=True)
+        for b in boxes:
+            box = CollisionBox(name=str(b["name"]))
+            p, q, d = box.pose.position, box.pose.orientation, box.dims
+            p.x, p.y, p.z = map(float, b["position"])
+            q.x, q.y, q.z, q.w = map(float, rpy_quat(b.get("rpy_deg", (0.0, 0.0, 0.0))))
+            d.x, d.y, d.z = map(float, b["dims"])
+            request.boxes.append(box)
+        r = self._wait(client.call_async(request), 30.0, "update_scene timed out")
+        if not r.success:
+            raise RobotError("the planner refused the obstacles: %s" % r.message)
+        log.info("  planner world: %d of ours sent, %d boxes in all (%s)", len(boxes), r.world_boxes, r.message)
 
     def reset_world(self) -> None:
         """The planner's own world back (its boot world, its configured layers), for its other clients."""

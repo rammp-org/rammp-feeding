@@ -62,4 +62,5 @@ else:
            "workspace.table_extent_m.y=[-0.30, 0.80],workspace.bowl_centre_m=[0.290, 0.158],"
            "utensil.pick.use=true,workspace.table_height_m=0.0072,utensil.pick.glass_to_fingertips_m=0.162,"
            "utensil.pick.open_side=[-0.9, 0.44],")
-os.environ.update(RAMMP_NO_LOCAL="1", RAMMP_STATE_DIR=str(STATE), RAMMP_SET=SET + RUNS)
+EXTRA = os.environ.get("RAMMP_TEST_SET", "")       # (keys for one run on top of the site's: planner.world_via=update_scene)
+os.environ.update(RAMMP_NO_LOCAL="1", RAMMP_STATE_DIR=str(STATE), RAMMP_SET=SET + RUNS + ("," + EXTRA if EXTRA else ""))

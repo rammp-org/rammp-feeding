@@ -36,3 +36,6 @@ class CuroboPlanner:
 
     def set_world(self, path):
         self.p.update_world(path)
+
+    def set_obstacles(self, boxes):                     # planner.world_via update_scene, as the node's UpdateScene
+        self.p.update_scene(boxes, replace=True)

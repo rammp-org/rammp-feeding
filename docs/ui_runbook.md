@@ -159,7 +159,7 @@ and what to do. The raw error is not shown on the panel. It is in the node's log
 | --- | --- | --- |
 | Feeding isn't set up on this robot yet | `not_set_up` | A calibration, capture or setting is missing: `rammp check`. |
 | Part of the robot's software didn't respond | `robot_unavailable` | Check the arm driver, the planner and the cameras are up. |
-| The planner couldn't load the feeding area's obstacles | `robot_unavailable` | The planner cannot read feeding's world file: step 2 above. |
+| The planner couldn't load the feeding area's obstacles | `robot_unavailable` | The planner cannot read feeding's world file: step 2 above. With `planner.world_via: update_scene`: the planner refused our boxes (its log says why: a dim of 0, a name its world already has) or runs a RAMMP-CuRobo before 2.1.0 (no `update_scene`). |
 | The bowl wasn't found | `bowl_not_found` | Bowl on the table, in the scene camera's view. Try again. |
 | The bowl is out of the arm's reach from where the chair is | `not_lined_up` | Move the chair as the message says, put the fork back, and start the meal again (above). |
 | The bowl was found, but the arm can't get over it from where the chair is | `bowl_out_of_reach` | Move the chair as the message says, put the fork back, and start the meal again. |

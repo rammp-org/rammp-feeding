@@ -126,7 +126,8 @@ class FakeRobot:
         self.traj: FakeTrajectory | None = None
         self.cameras = {"camera": FakeCamera(self, "camera")}
         self.moves: list[str] = []
-        self.worlds: list = []                          # set_world: a file's content; "reset": the planner's own back
+        self.worlds: list = []                          # set_world: a file's content (set_obstacles: its boxes, via
+                                                        # update_scene); "reset": the planner's own back
         self.grips: list[tuple[float, np.ndarray]] = []   # gripper(): the position, where the fingertips were
         self.fork_slip_px = (0, 0)                       # the fork in the fingers, moved this far in the wrist image
         self.fingers = 0.0                              # where they are: 0 open .. 1 closed (None: not served)
@@ -226,6 +227,12 @@ class FakeRobot:
 
     def set_world(self, path):
         self.worlds.append(yaml.safe_load(open(path)) if os.path.isfile(path) else path)
+
+    def set_obstacles(self, boxes):                     # planner.world_via update_scene: the pool replaced whole
+        if self.inject.get("update_scene"):
+            from rammp_feeding.ros import RobotError
+            raise RobotError(self.inject["update_scene"])
+        self.worlds.append(dict(base_frame="arm_mount", obstacles=[dict(b) for b in boxes], via="update_scene"))
 
     def reset_world(self):
         self.worlds.append("reset")

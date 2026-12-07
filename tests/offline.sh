@@ -37,6 +37,7 @@ echo "== the engine's action results logged as they go back, its fingers' reader
 echo "== food on the fork, from the wrist image against the meal's empty fork (rammp_feeding/food_check.py, real frames)"; $PY -W ignore tests/unit_food_check.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_food_check.py; fail=1; }
 echo "== food on the fork after the pick-up, by a wiggle (rammp_feeding/fork_wiggle.py, real frames, RAMMP_TEST_SITE=snorlax)"; RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_fork_wiggle.py 2>&1 | tail -1 | grep -q OK || { RAMMP_TEST_SITE=snorlax $PY -W ignore tests/unit_fork_wiggle.py; fail=1; }
 echo "== the logged crops' labels from the engine's steps (tools/forkfood/fork_crops_labels.py)"; $PY -W ignore tests/unit_fork_crops_labels.py 2>&1 | grep '^OK$' >/dev/null || { $PY -W ignore tests/unit_fork_crops_labels.py; fail=1; }
+echo "== our boxes into the planner by file or over update_scene, the same boxes (planner.world_via)"; $PY -W ignore tests/unit_world_via.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_world_via.py; fail=1; }
 echo "== the panels' plain words (rammp_feeding/ui_text.py)"; $PY -W ignore tests/unit_ui_text.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_ui_text.py; fail=1; }
 echo "== the action server's replies re-sent until matched (node.reply_retry)"; $PY -W ignore tests/unit_reply_retry.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_reply_retry.py; fail=1; }
 echo "== the blue fjork finder (synthetic renders, three frames)"; $PY -W ignore tests/unit_blue_rim.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_blue_rim.py; fail=1; }
@@ -50,6 +51,10 @@ printf "== the fork picked up, a bite, the fork hung back "        # the level s
 $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== the same with the module's fakes (stand, food, mouth) "   # rammp_feeding/fakes.py in place of the sensing
 $PY tests/test_fork.py --fakes 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== bite, the planner's boxes over update_scene         "   # planner.world_via update_scene
+RAMMP_TEST_SET=planner.world_via=update_scene $PY tests/test_bite.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== the fork's round, the planner's boxes over update_scene "
+RAMMP_TEST_SET=planner.world_via=update_scene $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== bite with the module's fakes (food, mouth)          "
 $PY tests/test_bite.py --fakes 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== bite, every force switch on                     "
