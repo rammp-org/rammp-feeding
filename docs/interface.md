@@ -244,6 +244,12 @@ bite loop (`Feeding._pick_checked`) acts on it:
 | empty | (`retry`, on) back over the bowl, looks again, stabs a **different** piece, no press; up to `max_tries` (3) stabs a bite; then the question: "Couldn't pick a piece up after 3 tries." (code `pickup_empty`), New bite the default |
 | small | (`top_up`, on) one more piece stabbed onto it, once a bite, then on |
 
+From 0.8.45, when the wiggle is unsure at the lift (refused before it moved, or its frames unread) and
+`food_check.nn.use` is on, the learned check's verdict on one wrist frame there is used instead: food goes on to the
+user, empty stabs another piece as the wiggle's empty does, and unsure goes on as before (event
+`food_check_fallback`). On Snorlax (2026-12-07 20:41-20:44) the wiggle was refused at 4 of 6 lifts with a joint
+2.9-4.4 deg from its limit (at least 5.0), and the lift's verdict was unsure with the net never asked.
+
 Each empty stab is a `bite_failed` event with stage `wiggle`, and the panel's step says "That one didn't come up.
 Trying another piece.". Where a stab came up empty is remembered (`perception.avoid_radius_m`, 20 mm): the ranking
 puts pieces there after every other ("tried at hh:mm, skipped" in the pieces-ranked lines) while any other is
