@@ -177,6 +177,9 @@ def _publish_state(
     os.replace(tmp, state_path)
 
 
+_USE_SPLINE = False
+
+
 def _run_segment_list(
     m: mujoco.MjModel,
     d: mujoco.MjData,
@@ -189,28 +192,60 @@ def _run_segment_list(
     perception_text: str,
     mode: str,
     mouth_open: bool = False,
+    use_spline: bool | None = None,
 ) -> np.ndarray:
+    if use_spline is None:
+        use_spline = _USE_SPLINE
     dt = m.opt.timestep
+    from rammp_feeding import spline as sp_mod
     for phase, traj_deg, grip_ctrl, dur_s in segments:
         if not viewer.is_running():
             break
-        print(f"  [{mode}] {phase}", flush=True)
         # Unwrap continuous-joint ±180° crossings BEFORE sub-step interpolation so joints never spin 360°!
-        traj_rad = np.unwrap(np.radians(traj_deg), axis=0)
+        traj_deg_arr = np.asarray(traj_deg, float)
+        traj_rad = np.unwrap(np.radians(traj_deg_arr), axis=0)
         traj_rad = traj_rad + (
             np.arctan2(np.sin(traj_rad[0] - prev_cmd_rad), np.cos(traj_rad[0] - prev_cmd_rad))
             - (traj_rad[0] - prev_cmd_rad)
         )
-        n_sim = max(20, int(round(dur_s / dt)))
+        # Optionally re-time moving segments through C4 quintic B-spline + exact quintic Hermite evaluation
+        is_hold = float(np.abs(np.diff(traj_rad, axis=0)).max()) < 1e-4 if len(traj_rad) > 1 else True
+        q_sp = v_sp = a_sp = t_sp = None
+        actual_dur = dur_s
+        if use_spline and not is_hold:
+            carrying = any(k in phase.lower() for k in ("carry", "swing", "deliver", "hold", "lift", "scoop", "return", "put_down", "approach", "retract"))
+            vmax = 45.0 if carrying else 61.0
+            amax = 30.0 if carrying else 45.0
+            jmax = 120.0 if carrying else 250.0
+            dr = 0.70 if carrying else 0.75
+            got = sp_mod.spline_timing(np.degrees(traj_rad), vmax, amax, jmax=jmax, sample_s=0.02, decel_ratio=dr)
+            Q_d, dts, V_d, A_d = np.asarray(got[0]), np.asarray(got[1]), got[2], got[3]
+            q_sp = np.radians(Q_d)
+            v_sp = np.radians(V_d)
+            a_sp = np.radians(A_d)
+            t_sp = np.concatenate([[0.0], np.cumsum(dts)])
+            actual_dur = float(t_sp[-1])
+            print(f"  [{mode}] {phase}  [C4 spline: {actual_dur:.2f}s{' carrying' if carrying else ''}]", flush=True)
+        else:
+            print(f"  [{mode}] {phase}", flush=True)
+        n_sim = max(20, int(round(actual_dur / dt)))
+        if q_sp is not None:
+            t_eval = np.linspace(0.0, actual_dur, n_sim)
+            q_cmds, _, _, _ = sp_mod.eval_quintic(q_sp, v_sp, a_sp, t_sp, t_eval)
+        else:
+            q_cmds = None
         t_wall0 = time.perf_counter()
         for s in range(n_sim):
             if not viewer.is_running():
                 break
             u = s / max(1, n_sim - 1)
-            fidx = u * (len(traj_rad) - 1)
-            i0 = int(fidx)
-            i1 = min(len(traj_rad) - 1, i0 + 1)
-            cmd_rad = (1.0 - (fidx - i0)) * traj_rad[i0] + (fidx - i0) * traj_rad[i1]
+            if q_cmds is not None:
+                cmd_rad = q_cmds[s]
+            else:
+                fidx = u * (len(traj_rad) - 1)
+                i0 = int(fidx)
+                i1 = min(len(traj_rad) - 1, i0 + 1)
+                cmd_rad = (1.0 - (fidx - i0)) * traj_rad[i0] + (fidx - i0) * traj_rad[i1]
             prev_cmd_rad = cmd_rad
             d.ctrl[:7] = cmd_rad
             if isinstance(grip_ctrl, (tuple, list)):
@@ -838,7 +873,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-wrist-window", action="store_true", help="Disable the separate OAK-D Pro RGB+Depth window")
     ap.add_argument("--sam3-url", default="http://127.0.0.1:18088", help="Jetson SAM3 HTTP bridge URL (auto-detected)")
     ap.add_argument("--no-sam3", action="store_true", help="Disable remote Jetson SAM3 and use MuJoCo segmentation")
+    ap.add_argument("--spline", action="store_true", help="Re-time every motion through rammp_feeding.spline (C4 quintic Hermite)")
     args = ap.parse_args(argv)
+    if args.spline:
+        global _USE_SPLINE
+        _USE_SPLINE = True
 
     from sim.flatbot_wrist_window import sam3_available
     active_sam3 = "" if args.no_sam3 else (args.sam3_url if sam3_available(args.sam3_url) else "")
