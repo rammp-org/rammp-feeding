@@ -41,6 +41,22 @@ DL, G = cfg.delivery, cfg.guards.torque_step_nm
 
 
 def swing(arm: Arm) -> None:
+    """_swing; a plan refused for a start inside the planner's padded fork stand (acquire.start_in_world): straight up
+    until clear (acquire.rise_clear: guarded steps, capped) and planned once more (Snorlax 2026-12-07 15:07: the bite
+    failed there with the food on the fork)."""
+    from rammp_feeding.acquire import rise_clear, start_in_world
+    try:
+        _swing(arm)
+    except PlanError as e:
+        if not start_in_world(e):
+            raise
+        log.info("    swing to the user: the start inside the planner's padded fork stand: up first, then again")
+        if rise_clear(arm) <= 0.0:
+            raise
+        _swing(arm)
+
+
+def _swing(arm: Arm) -> None:
     """One planned path to the delivery look's pose, carrying, round the arm's base the short way: the utensil at most
     swing_max_tilt_deg off vertical (or 5 deg past where it starts). To the pose (the planner's IK picks the arm's shape,
     then a straight settle onto it, Arm.settle_pose: the planner stops within its own tolerance of a pose), or with

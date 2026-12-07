@@ -438,6 +438,10 @@ acquisition:
                                 # over the bowl's top (the fork's block, level, hangs ~44 mm under its tips: 0.05 keeps
                                 # it off the rim), the turn (rot_exp) in the rest of the rise. Refused before the plunge
                                 # if lift_m ends the rise sooner
+    extra_lift_max_m: 0.10      # the most the lift goes past where it would end to clear the planner's padded world
+                                # (acquisition.precheck.planner_margin_m), and the most a rise after a swing refused for
+                                # its start in the fork's stand goes up (acquire.rise_clear) ...
+    extra_lift_step_m: 0.01     # ... in steps of this
     plan_level: false           # OFF by default. true (with turn_after_tip_clears_m): a scoop the arm cannot follow
                                 # from where it starts (joint 6 at its limit), or whose scoop or lift takes a limited
                                 # joint inside precheck.joint_margin_deg, is not refused: its straight part runs, then
@@ -476,6 +480,12 @@ acquisition:
                                 # than its box (utensil.pick.holder_padding_m) along the motion, and from 0.8.17 than
                                 # the planner's padded box (planner.world_padding_m) where it ends: the
                                 # arm's spheres' own error there. 0: the box as it is
+    planner_margin_m: 0.01      # with arm_links, the lift (and a rise after a swing refused for its start in the stand)
+                                # ends the wrist and gripper at least this far off every box as the planner pads it
+                                # (planner.world_padding_m): cuRobo's spheres sit a few mm off ours (Snorlax 2026-12-07
+                                # 15:07: ours 2.6 mm clear, the planner's "start collides with fork_stand (1 mm)"). The
+                                # lift goes straight up past food_detect_start's height until it is, at most
+                                # acquisition.scoop.extra_lift_max_m higher (acquire.lift_top, event lift_clear)
   stepped:                      # the hover route, for aim checks (tip_px: rammp acquire --stop-after hover10, rise)
     hover_m: {hover30: 0.030, hover10: 0.010}
     descend_mps: 0.040          # one straight move down from the OVER pose, starting and stopping smoothly

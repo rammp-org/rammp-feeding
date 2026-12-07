@@ -592,11 +592,55 @@ def links_on() -> bool:
     return precheck_on() and bool(cfg.get("acquisition.precheck.arm_links", False))
 
 
-def lift_path(arm: Arm, q) -> list:
-    """The lift as rise(arm, "lift") will run it from joints q: straight up to food_detect_start's height, the utensil's
-    orientation held."""
+def planner_margin() -> float:
+    """acquisition.precheck.planner_margin_m: how far the wrist and gripper end clear of every box as the planner pads
+    it, for cuRobo's spheres against ours (a few mm apart: Snorlax 2026-12-07 15:07)."""
+    return float(cfg.get("acquisition.precheck.planner_margin_m", 0.01) or 0.0)
+
+
+def lift_top(arm: Arm, q, label: str = "lift") -> float:
+    """The height (tool z) the lift from joints q goes straight up to: food_detect_start's (scene.rise_top), or higher
+    where the arm would end there nearer a box than the planner's padding plus planner_margin (Arm.planner_gap: the
+    swing's plan could not start there) -- up in acquisition.scoop.extra_lift_step_m steps until it clears, at most
+    acquisition.scoop.extra_lift_max_m over where it would end (event lift_clear). Without the pre-check's arm_links (the
+    arm's spheres stand for the fork held), or with no arm spheres: food_detect_start's."""
     T, R = arm.tool(q)
     top = scene.rise_top(arm)
+    if not links_on():
+        return top
+    S = A.scoop
+    cap, step = float(S.get("extra_lift_max_m", 0.10) or 0.0), float(S.get("extra_lift_step_m", 0.01) or 0.01)
+    base, need = max(top, float(T[2])), planner_margin()
+    z, first, best = base, None, None
+    while True:
+        qe = q
+        if z - T[2] > float(cfg.motion.arrived_m):
+            path, _, _ = arm.line(q, np.array([T[0], T[1], z]), R)
+            qe = path[-1] if path is not None else None
+        got = arm.planner_gap(qe) if qe is not None else None
+        if got is None:                                   # (no spheres, or no line this high: as far as it went)
+            z = best if best is not None else (top if first is None else base)
+            break
+        first = first or got
+        best = z
+        if got[0] >= need - 1e-6 or z - base >= cap - 1e-6:
+            break
+        z = min(z + step, base + cap)
+    if first is not None and z > base + 1e-6:
+        end = arm.planner_gap(arm.line(q, np.array([T[0], T[1], z]), R)[0][-1])
+        record.event("lift_clear", label=label, extra_m=round(z - base, 4), gap_m=round(first[0], 4),
+                     gap_after_m=round(end[0], 4), link=first[1], obstacle=first[2], need_m=need)
+        log.info("    %s: the %s would end %.0f mm from %s as the planner pads it (at least %.0f wanted): %.0f mm "
+                 "higher, %.0f mm clear", label, first[1], 1000 * first[0], first[2], 1000 * need,
+                 1000 * (z - base), 1000 * end[0])
+    return z
+
+
+def lift_path(arm: Arm, q) -> list:
+    """The lift as rise(arm, "lift") will run it from joints q: straight up to lift_top (food_detect_start's height, or
+    higher where the planner's padded world needs it), the utensil's orientation held."""
+    T, R = arm.tool(q)
+    top = lift_top(arm, q)
     if top - T[2] <= float(cfg.motion.arrived_m):
         return [list(q)]
     path, why, _ = arm.line(q, np.array([T[0], T[1], top]), R)
@@ -700,6 +744,35 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
                  1000 * ev["link_gap_m"], ev["obstacle"]) if "link_gap_m" in ev else "")
 
 
+def start_in_world(e: Exception) -> bool:
+    """A plan refused because the arm starts inside a box of the planner's padded world -- the fork's stand."""
+    return "INVALID_START_STATE_WORLD_COLLISION" in str(e) and "fork_stand" in str(e)
+
+
+def rise_clear(arm: Arm, label: str = "up, clear of the holder") -> float:
+    """After a plan refused for a start inside the planner's padded fork stand (start_in_world): straight up in
+    acquisition.scoop.extra_lift_step_m steps, each a guarded straight move (our boxes, the arm's links), until the
+    wrist and gripper are planner_margin clear of every box as the planner pads it (Arm.planner_gap), at most
+    acquisition.scoop.extra_lift_max_m in all. Returns the metres risen (event rise_clear); MoveError from a step."""
+    S = A.scoop
+    cap, step = float(S.get("extra_lift_max_m", 0.10) or 0.0), float(S.get("extra_lift_step_m", 0.01) or 0.01)
+    need, up = planner_margin(), 0.0
+    first = arm.planner_gap(arm.q())
+    got = first
+    while got is not None and got[0] < need - 1e-6 and up < cap - 1e-6:
+        T, R = arm.tool()
+        dz = min(step, cap - up)
+        arm.straight(T + np.array([0.0, 0.0, dz]), R, float(A.stepped.rise_mps), label, inside=("bowl",),
+                     carrying=True, links=links_on())
+        up += dz
+        got = arm.planner_gap(arm.q())
+    record.event("rise_clear", risen_m=round(up, 4), gap_m=None if first is None else round(first[0], 4),
+                 gap_after_m=None if got is None else round(got[0], 4), need_m=need)
+    log.info("    %s: %.0f mm up (%s)", label, 1000 * up, "no arm spheres to judge by" if got is None else
+             "%.0f mm from %s as the planner pads it" % (1000 * got[0], got[2]))
+    return up
+
+
 # ------------------------------------------------------------------ the hover route
 def descend(arm: Arm, u: dict, to_above: float) -> None:
     """Straight down, in one move, until the tip is to_above over the piece's top, or over the bowl's own floor where
@@ -732,7 +805,7 @@ def rise(arm: Arm, label: str = "rise") -> None:
     """Straight up to food_detect_start's height, where it is, the utensil's orientation held: vertical after a hover
     or a plunge, level after the scoop."""
     T, R = arm.tool()
-    top = scene.rise_top(arm)
+    top = lift_top(arm, arm.q(), label) if label == "lift" else scene.rise_top(arm)
     if top - T[2] > float(cfg.motion.arrived_m):
         arm.straight(np.array([T[0], T[1], top]), R, float(A.stepped.rise_mps), label, inside=("bowl",),
                      carrying=label == "lift", links=label == "lift" and links_on())
