@@ -171,6 +171,9 @@ reach:                          # the chair lined up with the bowl (rammp_feedin
   steady_m: 0.015               # in reach on two looks in a row within this of each other: the chair has stopped, ask
   search_s: 3.0                 # the search for the chair move that brings the bowl in stops after this (0: no limit); none
                                 # found by then: "out of reach", no move said
+  before_pick_tolerance_m: 0.0  # the tapped bowl (perception.bowl_from_selection) judged before the fork is picked: refused
+                                # where the move into reach is longer than this (0: any miss; the tracker's error is
+                                # perception.bowl_from_selection.error_m, but a pass out of reach ends with the fork held)
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)
@@ -219,10 +222,15 @@ motion:
     timeout_s: 30
     replans: 4                  # a path that fails our check, or that the planner refuses for bending its hold: plan
                                 # again (cuRobo's paths differ), at most this often
-    validation_replans: 0       # the planner's own post-validation refusing its path for a joint's speed or acceleration
+    validation_replans: 2       # the planner's own post-validation refusing its path for a joint's speed or acceleration
                                 # past its limit (LIBRARY_VALIDATION_FAILED, e.g. J2 on Snorlax; the same request then
                                 # planned): asked again at most this often, logged (event replan). Any other refusal
-                                # (collision, the hold, a position limit, a discontinuity): never. 0: none (as before)
+                                # (collision, the hold, a position limit, a discontinuity): never. 0: none
+    validation_nudge_deg: 0.3   # each time asked again a different request (the planner reseeds per request: the same one
+                                # comes back the same): a joint goal every joint +-this x the attempt (settled onto the
+    validation_nudge_m: 0.003   # exact joints after), a pose goal this x the attempt higher (settled onto its pose after)
+    validation_direct_deg: 3.0  # a joint goal this near refused so: a straight joint line onto it, checked as our own
+                                # paths (the planner's resampled timing overshoots on short moves every time)
     short_way_slack_deg: 30     # travel(short_way): the tool's bearing from the base turning within this of the short way
     retrace_onto_deg: 30        # Arm.retrace: from this far off a path's end (joints), a joint line onto it first
     check_step_deg: 0.5         # a planned path is checked as it will run: sampled this finely on the furthest joint

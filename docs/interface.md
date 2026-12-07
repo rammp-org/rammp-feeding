@@ -425,10 +425,21 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   frame and its own depth median): the centres' median, the long sides averaged once turned the notch's way; refused
   where fewer than `back_look.min_found` (null: more than half) find it. Each look recorded (`rim.json`, `rim1.json`,
   ...), their combination in `rim_looks.json` with the time taken (event `rim_looks`).
-- `motion.free_space.validation_replans` (0): a plan the planner's own post-validation refuses for nothing but joints'
-  speeds or accelerations past their limits (`LIBRARY_VALIDATION_FAILED`) is asked for again, at most this often
-  (event `replan`). Never for a collision, the hold (`CONSTRAINT_VIOLATED` has its own, `replans`), a position limit
-  or a discontinuity.
+- `motion.free_space.validation_replans` (2 since 0.8.40, was 0): a plan the planner's own post-validation refuses for
+  nothing but joints' speeds or accelerations past their limits (`LIBRARY_VALIDATION_FAILED`) is asked for again, at
+  most this often (event `replan`), each time a different request: the planner reseeds per request
+  (`reseed_each_plan`), so the same request comes back refused the same. A joint goal is nudged by
+  `validation_nudge_deg` (0.3) x the attempt (the arm settled onto the exact joints after), a pose goal raised by
+  `validation_nudge_m` (0.003) x the attempt. A joint goal within `validation_direct_deg` (3.0) refused so is a straight
+  joint line onto it, checked as our own paths are (event `replan`, `then: direct`). Never for a collision, the hold
+  (`CONSTRAINT_VIOLATED` has its own, `replans`), a position limit or a discontinuity.
+- `reach.before_pick_tolerance_m` (0.0): `start_meal` judges the tapped bowl (`perception.bowl_from_selection`) with
+  the reach chain before the fork is picked, and refuses `bowl_out_of_reach` (nothing moved, nothing held, which way
+  and how far to move) where the move into reach is longer than this.
+- `utensil.pick.reach`: the holder's way in and up must also keep both of its planned ends (over the opening, the
+  lift's end) `planner.joint_limit_margin_rad` + 0.1 deg from every limit, else `fork_out_of_reach` before anything
+  moves (a lift ending inside the planner's margin leaves the next move refused `START_IN_LIMIT_MARGIN`, the fork
+  held).
 
 **On by default:** `utensil.pick.held_check.put_down` (`true`): the put-back (both actions, and `rammp put-fork`) refuses before
 anything moves where the fingers read as not holding the fork, by the same rule (a fork hung on the fingers by hand,
