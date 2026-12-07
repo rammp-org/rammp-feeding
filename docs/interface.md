@@ -239,6 +239,33 @@ pickable, and takes `avoid_penalty` off them after that. A spot is forgotten onc
 `wiggle.json` (verdict, excess px, px moved per pair, late frames, the turn's timing and joints). It also logs one line
 `fork food at <where> (wiggle): ...` and writes the events `fork_wiggle` and `food_check` (after `lift`).
 
+**The poke** (`rammp_feeding/poke.py`, `acquisition.sequence: poke`, `acquisition.poke.*`, from 0.8.28, **classic by
+default**). While the meal's question is on the screen and the arm is at food_detect_start, a thread (`poke.Prepared`)
+finds the piece (perceive: SAM3, the ranking with the wiggle's failed spots), plans OVER, the poke and the rise as joint
+paths, and pre-checks them as one motion (`acquisition.precheck`: the fork's stand, the joints' margins, our tip floor
+and boxes). The wrist view is up with the pieces tinted. Every `redetect_s` (2 s) it compares a 64 x 64 grey thumbnail
+of the wrist frame with the one it planned on (the largest 8 x 8 block's mean difference, `stale_grey` 6) and looks and
+plans again only on a change. Nothing moves. At the press: the plan is taken if the arm's joints are within
+`motion.near_pose_deg` of where it was planned, the frame has not changed and it is under `max_age_s`; else it looks and
+plans on the spot (event `poke_ready`, `ahead` and why). The yellow ring goes on the chosen piece, then:
+
+| segment | motion | what stops it |
+|---|---|---|
+| OVER | straight line at `over_speed_mps`, as classic | the arm's world checks before it starts, the default torque-step guard; the force estimate checked fresh before it starts (stale or unsettled: REFUSED, nothing moved) |
+| poke, fast | straight down at `fast_mps` (0.12 m/s) after a `ramp_m` start | the force along the fork (`/ee_state`, moving baseline where `force.moving` is on) over `above_food_n` (3 N) while above the piece's top: stopped, the bite fails back over the bowl; a torque step over `guards.torque_step_nm.default` |
+| poke, slow | `slow_zone_m` (25 mm) above the floor bound at `slow_mps` (0.03 m/s), a smoothstep between | the force along the fork over `in_food_n` (8 N) once in the piece: the floor met, the poke ends there, kept for the meal (`persist_floor`), the rise from there; a torque step over `plunge_in_food` |
+| rise | straight up to the tips `acquisition.scoop.turn_after_tip_clears_m` over the bowl's top at `rise_mps`, turned `tilt_deg` (the break's -3) about the tips over the first `tilt_up_m` and back to straight down by `tilt_back_frac` | the scoop's torque-step guard, the arm's world checks (carrying) before it starts |
+| wiggle | `food_check.wiggle` with the fork straight down (fork_wiggle's own) | the free-space torque-step guard; refused with nothing moved where its checks fail |
+| level | the scoop's continuation from the rise's top (turn to level over the bowl's centre, the lift), pre-checked | the scoop's guards |
+
+The floor bound is `workspace.table_height_m + bowl.floor_above_table_m + utensil.punch_floor_margin_m` (or this meal's
+touched floor + the margin). No under-tip depth read (`under_read: true` keeps it, logged only), no break, no scoop
+rise. The wiggle's verdicts act as in classic (empty: another piece, never leaving the bowl, never level). With the
+robot's torque-step guards at 1000 the force along the fork is the poke's only contact stop, which is why a stale
+estimate refuses it before OVER. In the 2026-12-06 Snorlax plunges (joint torques through the Jacobian), piercing a
+piece changed the axial force by 2-5 N and pressing the floor at 0.008 m/s by 10-20 N: hence 8 N in the food. At 0.03
+m/s the observer's 25-40 ms lag and two trip samples let the tines run on about 2.5 mm, about 10 mm at 0.12 m/s.
+
 **The chair lined up with the bowl** (`rammp_feeding/reach.py`, `reach.*` in `config/rammp.yaml`, **on by default**,
 from 0.8.4). Between the wrist camera's look at the bowl and the move to food_detect_start, the engine's own chain is
 checked at the bowl's measured centre: food_detect_start by continuous IK from the captured overlook, OVER, the plunge

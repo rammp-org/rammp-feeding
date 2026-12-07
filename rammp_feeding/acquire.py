@@ -229,12 +229,12 @@ def run_after(arm: Arm, brk: dict | None, scoop: dict) -> None:
     rise(arm, "lift")                                     # clear of the planner's world: the swing starts from here
 
 
-def after_plunge(arm: Arm, q, T, R, food: Food) -> tuple[dict | None, dict]:
+def after_plunge(arm: Arm, q, T, R, food: Food, with_break: bool = True) -> tuple[dict | None, dict]:
     """(the break or None, the scoop) planned from where the plunge ends: the scoop from where the break leaves the
     utensil (where the plunge ended, with its back). acquisition.scoop.plan_level: a scoop (or its lift) the
     continuation cannot run, or that takes a limited joint inside precheck.joint_margin_deg, planned instead (event
     scoop_route)."""
-    brk = plan_break(arm, q, T, R, food) if break_on() else None
+    brk = plan_break(arm, q, T, R, food) if with_break and break_on() else None   # (the poke: its rise pries)
     start = brk["end"] if brk is not None else (q, T, R)
     if not bool(A.scoop.get("plan_level", False)):
         return brk, plan_scoop(arm, *start, food)

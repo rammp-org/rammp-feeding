@@ -95,8 +95,9 @@ class WristView:
             self._want_shown = True
         self._wake.set()
 
-    def aim(self, target: dict | None) -> None:
-        """The piece chosen (perceive's target, with its _view when perception.perceive made it): drawn from now."""
+    def aim(self, target: dict | None, ring: bool = True) -> None:
+        """The piece chosen (perceive's target, with its _view when perception.perceive made it): drawn from now.
+        ring False (the poke's plan before the press): the pieces tinted, no ring yet -- the press rings it (aim)."""
         if not target:
             return
         v = target.get("_view")
@@ -111,8 +112,9 @@ class WristView:
                 c, half = np.array([uu.mean(), vv.mean()]), max(np.ptp(uu), np.ptp(vv)) / 2 * (1 + self.margin)
                 _STILL[:] = [list(v.q), (c, half)]
             with self._lock:
-                self._state.update(caption=AIMING, target=pt, q0=getattr(v, "q", None), pieces=pieces, down=False)
-                self._said = AIMING
+                self._state.update(caption=AIMING if ring else LOOKING, target=pt, q0=getattr(v, "q", None),
+                                   pieces=pieces, down=False, ring=bool(ring))
+                self._said = AIMING if ring else LOOKING
                 self._want_shown = True
         except Exception as e:  # noqa: BLE001  (a view that cannot be drawn: never the meal's problem)
             self._fail("aim", e)
@@ -221,7 +223,7 @@ class WristView:
         box = self._frame_box(q, o, Rc, W, H, tgt) if self.crop else (0.0, 0.0, float(W), float(H))
         x0, y0, x1, y1 = box
         out = Image.fromarray(im).resize(SIZE, Image.BILINEAR, box=box)
-        if tgt is not None:                                    # the ring: a circle on the piece's top, projected
+        if tgt is not None and s.get("ring", True):            # the ring: a circle on the piece's top, projected
             a = np.linspace(0.0, 2 * np.pi, 72)
             P = np.stack([tgt[0] + self.ring_m * np.cos(a), tgt[1] + self.ring_m * np.sin(a), np.full_like(a, tgt[2])])
             pc = Rc.T @ (P - o[:, None])
