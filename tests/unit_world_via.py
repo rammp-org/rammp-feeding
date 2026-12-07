@@ -27,6 +27,7 @@ from unit_motion import setting  # noqa: E402
 from planner_world import PAD, from_file, from_update_scene, rotation  # noqa: E402
 from unit_test import site  # noqa: E402
 
+FILE = {"planner.world_via": "file"}
 UPDATE = {"planner.world_via": "update_scene"}
 class Rec:
     """A robot that records what reaches the planner: set_world's file (as the planner reads it), set_obstacles' boxes."""
@@ -70,17 +71,22 @@ class WorldVia(unittest.TestCase):
         scene.measured_mouth(np.array([0.30, 0.55, 0.62]), np.array([math.sin(math.radians(20)), -1.0, 0.0]))
         return scene.world()
 
-    def test_the_default_is_the_file_as_before(self):
-        self.assertEqual(scene.world_via(), "file")
+    def test_the_default_is_update_scene_and_file_fallback_works(self):
+        self.assertEqual(scene.world_via(), "update_scene")
         with setting({"utensil.pick.use": True}):
             w = self.meal()
             rec = Rec()
             scene.write_world(rec, w)
+            self.assertEqual(rec.files, [])             # default update_scene never writes a world file
+            self.assertEqual(len(rec.sent), 1)
+            with setting(FILE):
+                rec_f = Rec()
+                scene.write_world(rec_f, w)
         layers = [str(v) for v in (cfg.planner.get("base_layers", None) or [])]
         want = yaml.safe_dump(dict(w, layers=layers) if layers else w)   # (write_world before planner.world_via)
-        self.assertEqual(rec.texts, [want])
-        self.assertEqual(rec.paths, [str(cfg.planner.world_file_in_planner or Path(str(cfg.planner.world_file)))])
-        self.assertEqual(rec.sent, [])                  # (no UpdateScene, no client made)
+        self.assertEqual(rec_f.texts, [want])
+        self.assertEqual(rec_f.paths, [str(cfg.planner.world_file_in_planner or Path(str(cfg.planner.world_file)))])
+        self.assertEqual(rec_f.sent, [])                # (file fallback: no UpdateScene)
 
     def test_the_meal_reaches_the_planner_the_same_either_way(self):
         with setting({"utensil.pick.use": True}):
@@ -90,7 +96,8 @@ class WorldVia(unittest.TestCase):
                 self.assertIn(k, names)
             for world in (w, fork.stand_world()):       # the meal's, and the stand routine's (no stand, the table low)
                 rec = Rec()
-                scene.write_world(rec, world)
+                with setting(FILE):
+                    scene.write_world(rec, world)
                 with setting(UPDATE):
                     scene.write_world(rec, world)
                 f, u = from_file(rec.files[0]), from_update_scene(rec.sent[0])

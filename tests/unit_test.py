@@ -822,8 +822,12 @@ class World(unittest.TestCase):
         arm = Arm(robot)
         arm.travel(scene.overlook_joints(arm), "to food_detect_start")
         self.assertTrue(robot.world_pushed)
-        self.assertEqual([b["name"] for b in robot.worlds[-1]["obstacles"]], [b["name"] for b in scene.world()["obstacles"]])
-        self.assertEqual(robot.worlds[-1]["base_frame"], "arm_mount")
+        want = scene.planner_boxes(scene.world()["obstacles"]) if scene.world_via() == "update_scene" else scene.world()["obstacles"]
+        self.assertEqual([b["name"] for b in robot.worlds[-1]["obstacles"]], [b["name"] for b in want])
+        if scene.world_via() == "file":
+            self.assertEqual(robot.worlds[-1]["base_frame"], "arm_mount")
+        else:
+            self.assertEqual(robot.worlds[-1]["via"], "update_scene")
         scene.restore_world(robot)                      # the planner's own world back: /reset
         self.assertEqual((robot.worlds[-1], robot.world_pushed), ("reset", False))
 
@@ -3115,13 +3119,16 @@ class PlannerBaseLayers(unittest.TestCase):
     def push(self, layers):
         from rammp_feeding import config
         old = cfg.planner.get("base_layers", None)
+        old_via = cfg.planner.get("world_via", None)
         config._set(cfg, "planner.base_layers", layers)
+        config._set(cfg, "planner.world_via", "file")
         sent = []
         robot = type("R", (), {"set_world": lambda self, path: sent.append(path)})()
         try:
             scene.write_world(robot, {"base_frame": "arm_mount", "obstacles": []})
         finally:
             config._set(cfg, "planner.base_layers", old)
+            config._set(cfg, "planner.world_via", old_via)
         import yaml
         return yaml.safe_load(Path(sent[-1]).read_text())
 
