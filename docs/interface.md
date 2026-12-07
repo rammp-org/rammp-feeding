@@ -285,9 +285,14 @@ default**). food_detect_start is the view in `overlook.json`, posed by hand, whe
 holds `joints_deg` and also `bowl_xy` and `table_z`: where the bowl's centre and the table's top were when the pose was
 taken. The captured tool pose is shifted by the bowl's move (x, y) and the table's (z), so the bowl lands on the same
 pixel every meal. It is reached by continuous IK from the captured joints, in the same arm family, with no search
-(about 0.03 s offline). Where that view does not go (a joint's margin, our tip floor, the wrist or gripper in the
-fork's stand), the view is turned about the bowl's vertical 15° at a time, either way, up to 90°. The nearest turn that
-goes is taken, with a warning and the event `overlook_fallback`. OVER turns the fork straight down by the smallest
+(about 0.03 s offline). With the fork held, the tines may come under our tip floor over the bowl (its top +
+`min_tip_above_bowl_m` + the reading's error: 0.269 m on 2026-12-07 for a reading from fork_look, the posed pose's tines
+at 0.257). The look is then backed off along the camera's line of sight to the bowl just enough to clear it by 5 mm
+(the bowl stays on the same pixel), and the log says by how much. From 0.8.32, where that view does not go (a joint's
+margin, the wrist or gripper in the fork's stand), it is turned 15° about the bowl's vertical either way, by IK alone,
+with a warning and the event `overlook_fallback`. If the reading's look does not go at all, the arm looks from where
+the view was posed (`bowl_xy`), the wrist camera reads the bowl again, and only then does the reach check run (event
+`look_reread`). The reach check's search for a chair move stops after `reach.search_s` (3 s). OVER turns the fork straight down by the smallest
 rotation from the look, keeping its roll, at the straight-down look's height (`overlook_camera_height_m`). The reach
 check and `acquire.precheck` run as before on that one look. `overlook_tilt_deg` is not used while this is on. With it
 off, the tilted search (`overlook_tilt_deg` > 0) behaves as before with three changes:

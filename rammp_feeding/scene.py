@@ -331,32 +331,56 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
 
 
 _CAPTURED: dict[tuple, dict] = {}
-FALLBACK_STEP_DEG = 15.0            # from_capture's fallback: the view turned about the bowl this far at a time ...
-FALLBACK_MAX_DEG = 90.0             # ... either way, out to this
+FALLBACK_STEP_DEG = 15.0            # from_capture's fallback: the view turned about the bowl this far, either way, once
+LIFT_MARGIN_M = 0.005               # a look lifted for our tip floor: this far over it
+MAX_LIFT_M = 0.15                   # ... and lifted at most this far along the camera's axis
+
+
+def lifted(arm, T, R, aim) -> tuple[np.ndarray, float]:
+    """The look (T, R) backed off along the wrist camera's line of sight to aim (the bowl's centre on the table), away
+    from it, just enough that the utensil's tip is LIFT_MARGIN_M over our tip floor there (scene.tip_floor: over the
+    bowl its top + min_tip_above_bowl_m + the reading's error) -- the bowl stays on the same pixel, a little smaller.
+    (T, how far, m; 0: as it was)."""
+    a = np.asarray(aim, float) - (T + R @ cam_in_tool())
+    a = a / np.linalg.norm(a)                                   # (camera -> the bowl)
+    if a[2] > -0.2:
+        return T, 0.0
+    d = 0.0
+    for _ in range(3):                                          # (the floor under the tip moves as it backs off)
+        tip = T - a * d + R @ arm.tip_tool
+        short = tip_floor(tip[0], tip[1]) + LIFT_MARGIN_M - tip[2]
+        if short <= 1e-4:
+            break
+        d += short / -a[2]
+    return T - a * d, d
 
 
 def capture_look(arm, bowl_xy=None) -> dict:
-    """from_capture's food_detect_start for the bowl there: continuous IK from the captured joints along the straight
-    line to captured_goal (the same arm family, no seed search), its joints planner.joint_limit_margin_rad from their
-    limits and the wrist and gripper clear of our boxes; where that view does not go, the view turned about the bowl's
-    vertical, the nearest azimuth that does (FALLBACK_STEP_DEG either way to FALLBACK_MAX_DEG), logged and recorded
-    (event overlook_fallback). Cached per bowl position. -> dict(q, azimuth_deg). MoveError: none goes."""
+    """from_capture's food_detect_start for the bowl there, by IK alone (no chains: under a second on the robot):
+    captured_goal backed off along the camera's line of sight to the bowl just enough for our tip floor with the fork held (lifted), by
+    continuous IK from the captured joints (the same arm family, no seed search), its joints the planner's margin from
+    their limits and the wrist and gripper clear of our boxes. Where that does not go, the view turned
+    FALLBACK_STEP_DEG about the bowl's vertical either way (the nearer that goes), logged (event overlook_fallback).
+    Cached per bowl position and reading. -> dict(q, azimuth_deg, lifted_m). MoveError: none of the three goes."""
     from rammp_feeding import record
     from rammp_feeding.arm import MoveError
     ws = workspace()
     xy = tuple(ws["bowl_xy"]) if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
     seed = captured("overlook")
-    key = (round(xy[0], 4), round(xy[1], 4), round(ws["table_z"], 4), tuple(np.round(seed, 3)), capture_ref())
+    key = (round(xy[0], 4), round(xy[1], 4), round(ws["table_z"], 4), round(ws["bowl_top_z"], 4),
+           round(ws["error_m"], 4), tuple(np.round(seed, 3)), capture_ref())
     if key in _CAPTURED:
         return dict(_CAPTURED[key])
     need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0))
     T0, R0 = arm.tool(seed)
     boxes = arm.world_boxes(("bowl",))
     whys = []
-    turns = [0.0] + [s * k * FALLBACK_STEP_DEG for k in range(1, int(FALLBACK_MAX_DEG // FALLBACK_STEP_DEG) + 1)
-                     for s in (1.0, -1.0)]
-    for az in turns:
+    for az in (0.0, FALLBACK_STEP_DEG, -FALLBACK_STEP_DEG):
         T1, R1 = captured_goal(arm, xy, az)
+        T1, up = lifted(arm, T1, R1, [xy[0], xy[1], ws["table_z"]])
+        if up > MAX_LIFT_M:
+            whys.append("%+.0f deg: the tip under our floor even %.0f mm further from the bowl" % (az, 1000 * up))
+            continue
         n = max(4, int(math.ceil(max(np.linalg.norm(T1 - T0) / 0.015, abs(az) / 3.0))))
         path, why = arm.homotopy(seed, lambda s: (T0 + (T1 - T0) * s, rot("z", az * s) @ R0), n)
         if path is None:
@@ -366,23 +390,22 @@ def capture_look(arm, bowl_xy=None) -> dict:
         if arm.margin(q) < need - 1e-6:
             whys.append("%+.0f deg: joints %.1f deg from their limits" % (az, arm.margin(q)))
             continue
-        tip = arm.tip(q)
-        if tip[2] < tip_floor(tip[0], tip[1]):
-            whys.append("%+.0f deg: the tip under our floor" % az)
-            continue
         gaps = arm.link_gaps([q], boxes)
         if gaps is not None and float(gaps[0].min()) < 0.0:
             whys.append("%+.0f deg: the arm in %s" % (az, boxes[3][int(np.argmin(gaps[0].min(axis=0)))]))
             continue
-        got = dict(q=list(q), azimuth_deg=az)
+        got = dict(q=list(q), azimuth_deg=az, lifted_m=round(up, 4))
+        if up > 0.0005:
+            log.info("  the captured view of the bowl at (%.3f, %.3f): %.0f mm further back from it, the fork's tip "
+                     "%.0f mm over our floor there", *xy, 1000 * up, 1000 * LIFT_MARGIN_M)
         if az:
             log.warning("  the captured view of the bowl at (%.3f, %.3f) does not go (%s): turned %+.0f deg about the "
                         "bowl instead", *xy, "; ".join(whys), az)
             record.event("overlook_fallback", xy=list(xy), turned_deg=az, why=whys)
         _CAPTURED[key] = got
         return dict(got)
-    raise MoveError("no view of the bowl at (%.3f, %.3f) like the captured overlook's, turned up to %.0f deg about it, "
-                    "is reachable from the captured joints (%s)" % (*xy, FALLBACK_MAX_DEG, "; ".join(whys[:3])))
+    raise MoveError("no view of the bowl at (%.3f, %.3f) like the captured overlook's (turned up to %.0f deg about it) "
+                    "is reachable from the captured joints: %s" % (*xy, FALLBACK_STEP_DEG, "; ".join(whys)))
 
 
 _SEARCHED: dict[tuple, dict] = {}

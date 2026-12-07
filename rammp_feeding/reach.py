@@ -173,9 +173,14 @@ def nearest(arm, xy, goes=chain) -> tuple[float, float] | None:
     reach.step_m out to reach.max_m, reach.directions round each; None when none goes."""
     R = cfg.reach
     step, top, dirs = float(R.step_m), float(R.max_m), _directions(int(R.directions))
+    budget, t0 = float(R.get("search_s", 3.0) or 0.0), time.monotonic()
     r = step
     while r <= top + 1e-9:
         for ux, uy in dirs:
+            if budget > 0 and time.monotonic() - t0 > budget:      # (each try is IK: on the Jetson ~10x slower than a
+                log.warning("  reach: no chair move found in %.1f s (reach.search_s), out to %.0f cm -- stopped looking",
+                            budget, 100 * r)                     # laptop; 2026-12-07 this took 60 s to say no)
+                return None
             d = (r * ux, r * uy)
             if goes(arm, (xy[0] + d[0], xy[1] + d[1])) is None:
                 return d
