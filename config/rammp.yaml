@@ -251,7 +251,6 @@ motion:
                                 # site's table edge and the camera's error (its padded box off the arm's own links)
     max_joint_travel_deg: 200.0 # a planned path turning any joint further than this in all (its turns summed): planned
                                 # again -- a sweep round the workspace for a goal nearby
-    max_joint_travel_level_deg: 240.0  # headroom for HOLD_LEVEL carries (e.g. cup) whose wrist turns further to stay upright
     retime:                     # every planned path's timing (arm.optimal_timing). Off (today): cuRobo's own timing (it
       use: false                # plans at 25 rad/s^2) stretched evenly until its single worst point is under dps and
                                 # joint_accel_dps2 (planner_timing). On: the same waypoints re-timed so each stretch of the

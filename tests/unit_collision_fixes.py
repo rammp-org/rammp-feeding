@@ -17,7 +17,7 @@ from unittest import mock
 import fixture  # noqa: F401
 import numpy as np  # noqa: E402
 
-from rammp_feeding import acquire, arm as arm_mod, config, scene  # noqa: E402
+from rammp_feeding import acquire, arm as arm_mod, config, deliver, scene  # noqa: E402
 from rammp_feeding.arm import Arm, Held, MoveError, PlanError  # noqa: E402
 from rammp_feeding.config import cfg  # noqa: E402
 from tests.fake_robot import FakeRobot, Scene  # noqa: E402
@@ -83,14 +83,24 @@ class CollisionFixesTests(unittest.TestCase):
         self.robot.raw = np.radians(q0)
         goal = list(q0 + [10.0, 0, 0, 0, 0, 0, 0])
         self.arm.hold(GoalHeld())
-        self.arm.travel(goal, "to pose", pose=True, go=False)
-        self.assertEqual(len(seen_goals), 1)
-        self.assertEqual(seen_goals[0], goal)
-        # Calling _repush_world re-invokes push_world with the same goal
-        self.assertTrue(callable(getattr(self.robot, "_repush_world", None)))
-        self.robot._repush_world()
+        repush_during_plan = []
+        orig_plan = self.arm._plan
+
+        def spy_plan(*a, **k):
+            fn = getattr(self.robot, "_repush_world", None)
+            repush_during_plan.append(callable(fn))
+            if callable(fn):
+                fn()
+            return orig_plan(*a, **k)
+
+        with mock.patch.object(self.arm, "_plan", side_effect=spy_plan):
+            self.arm.travel(goal, "to pose", pose=True, go=False)
+        self.assertEqual(repush_during_plan, [True])
         self.assertEqual(len(seen_goals), 2)
+        self.assertEqual(seen_goals[0], goal)
         self.assertEqual(seen_goals[1], goal)
+        # Cleared in finally once planning ends so a stale closure is never reused
+        self.assertFalse(hasattr(self.robot, "_repush_world"))
 
         # An internal TypeError inside push_world(robot, goal=None) MUST propagate, never be swallowed
         class BuggyHeld(Held):
@@ -102,6 +112,7 @@ class CollisionFixesTests(unittest.TestCase):
         self.arm.hold(BuggyHeld())
         with self.assertRaisesRegex(TypeError, "real bug inside push_world"):
             self.arm.travel(goal, "to pose", pose=True, go=False)
+        self.assertFalse(hasattr(self.robot, "_repush_world"))
 
     def test_travel_uses_max_joint_travel_level_deg_and_respects_site_override(self):
         class FreeHeld(Held):
@@ -124,19 +135,94 @@ class CollisionFixesTests(unittest.TestCase):
         self.arm.hold(FreeHeld())
 
         with mock.patch.object(self.arm, "_plan", return_value=(pos.copy(), times.copy())):
-            # level=False uses max_joint_travel_deg (200 deg) -> rejects 220 deg sweep
+            # Default feeding config keeps 200 deg for both non-level and level moves
             with self.assertRaisesRegex(PlanError, "turns joint 7 220 deg in all \\(at most 200\\)"):
                 self.arm.travel(goal, "non-level", level=False, go=False)
-            # level=True uses max_joint_travel_level_deg (240 deg) -> accepts 220 deg sweep
-            self.arm.travel(goal, "level-carry", level=True, go=False)
-            # Lower site override (e.g. 180 deg) is respected, never overridden by a hardcoded 240 floor
-            old = cfg.motion.free_space.get("max_joint_travel_level_deg", None)
+            with self.assertRaisesRegex(PlanError, "turns joint 7 220 deg in all \\(at most 200\\)"):
+                self.arm.travel(goal, "level-default", level=True, go=False)
+            # Setting max_joint_travel_level_deg (e.g. drinking's 240 deg) allows level carries up to that cap,
+            # while a lower site override (180 deg) is respected and never overridden by a hardcoded floor
+            fs = cfg.motion.free_space
+            had = "max_joint_travel_level_deg" in fs
+            old = fs.get("max_joint_travel_level_deg", None)
             try:
+                config._set(cfg, "motion.free_space.max_joint_travel_level_deg", 240.0)
+                self.arm.travel(goal, "level-carry", level=True, go=False)
                 config._set(cfg, "motion.free_space.max_joint_travel_level_deg", 180.0)
                 with self.assertRaisesRegex(PlanError, "turns joint 7 220 deg in all \\(at most 180\\)"):
                     self.arm.travel(goal, "level-tight", level=True, go=False)
             finally:
-                config._set(cfg, "motion.free_space.max_joint_travel_level_deg", old)
+                if had:
+                    config._set(cfg, "motion.free_space.max_joint_travel_level_deg", old)
+                else:
+                    fs.pop("max_joint_travel_level_deg", None)
+
+    def test_start_collision_strips_prefix_and_rise_clear_rises_for_fork_stand_and_table(self):
+        # Default feeding_ prefix stripped
+        self.assertEqual(
+            arm_mod.start_collision(
+                "INVALID_START_STATE_WORLD_COLLISION: [start collides with feeding_fork_stand (0 mm)]"),
+            [("fork_stand", 0.0)],
+        )
+        self.assertEqual(
+            arm_mod.start_collision(
+                "INVALID_START_STATE_WORLD_COLLISION: [start collides with feeding_table (5 mm)]"),
+            [("table", 5.0)],
+        )
+        # Custom prefix (e.g. drinking_) stripped too
+        old_prefix = cfg.planner.update_scene.prefix
+        try:
+            config._set(cfg, "planner.update_scene.prefix", "drinking_")
+            self.assertEqual(
+                arm_mod.start_collision(
+                    "INVALID_START_STATE_WORLD_COLLISION: [start collides with drinking_fork_stand (0 mm)]"),
+                [("fork_stand", 0.0)],
+            )
+        finally:
+            config._set(cfg, "planner.update_scene.prefix", old_prefix)
+
+        # rise_clear rises even when arm.planner_gap says clear, for update_scene's feeding_fork_stand (0 mm)
+        rises = []
+        T0, R0 = self.arm.tool()
+        cur_z = [float(T0[2])]
+
+        def fake_tool(q=None):
+            t = T0.copy()
+            t[2] = cur_z[0]
+            return t, R0
+
+        def fake_straight(T, R, mps, label, **kw):
+            dz = float(T[2]) - cur_z[0]
+            rises.append(dz)
+            cur_z[0] = float(T[2])
+
+        with mock.patch.object(self.arm, "planner_gap", return_value=(0.05, "wrist", "fork_stand")), \
+             mock.patch.object(self.arm, "tool", side_effect=fake_tool), \
+             mock.patch.object(self.arm, "straight", side_effect=fake_straight):
+            up = acquire.rise_clear(
+                self.arm,
+                refused=PlanError("INVALID_START_STATE_WORLD_COLLISION: [start collides with feeding_fork_stand (0 mm)]"),
+            )
+        self.assertGreaterEqual(up, acquire.planner_margin() - 1e-6)
+        self.assertGreater(len(rises), 0)
+
+        # deliver.swing with feeding_table (5 mm) rises by at least 5 mm + planner_margin() and retries cleanly
+        rises.clear()
+        cur_z[0] = float(T0[2])
+        calls = [0]
+
+        def fake_swing(a):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise PlanError("INVALID_START_STATE_WORLD_COLLISION: [start collides with feeding_table (5 mm)]")
+
+        with mock.patch.object(deliver, "_swing", side_effect=fake_swing), \
+             mock.patch.object(self.arm, "planner_gap", return_value=(0.05, "wrist", "fork_stand")), \
+             mock.patch.object(self.arm, "tool", side_effect=fake_tool), \
+             mock.patch.object(self.arm, "straight", side_effect=fake_straight):
+            deliver.swing(self.arm)
+        self.assertEqual(calls[0], 2)
+        self.assertGreaterEqual(sum(rises), 0.005 + acquire.planner_margin() - 1e-6)
 
     def test_start_meal_clears_at_stand_before_find_bowl_when_then_home_true(self):
         """Behaviorally run Feeding._start_meal: when _fork leaves arm.held = AtStand and returns home=True,
