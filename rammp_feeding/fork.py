@@ -69,7 +69,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from rammp_feeding import force, record, scene, sensing
-from rammp_feeding.arm import Arm, Held, MoveError
+from rammp_feeding.arm import Arm, Held, MoveError, PlanError
 from rammp_feeding.config import cfg, read_json, state_dir
 from rammp_feeding.geometry import max_step
 from rammp_feeding.reach import OutOfReach
@@ -1480,7 +1480,7 @@ def back_step(r: Run) -> None:
             _back_to_seen_holder(r, s)
             return
         r.step("place", 0.2, "Taking the fork back to its holder")
-        _back(r.arm, s["lifted_joints"], "back over the holder")
+        _or_via_look(r.arm, lambda: _back(r.arm, s["lifted_joints"], "back over the holder"))
         _grip(r.g, float(p.gripper_open))
         return
     if not s.get("seat"):
@@ -1549,7 +1549,7 @@ def _back_to_seen_holder(r: Run, s: dict) -> None:
     if q_over is None:
         raise MoveError("over the holder where it is now is out of the arm's reach -- put the fork back by hand")
     r.step("place", 0.3, "Taking the fork back to its holder")
-    r.arm.travel(q_over, "back over the holder")
+    _or_via_look(r.arm, lambda: r.arm.travel(q_over, "back over the holder"))
     _grip(r.g, float(p.gripper_open))
     log.info("    over the holder: the opening's centre (%.4f %.4f %.4f)", *r.h.centre)
     r.save(lifted_joints=[float(v) for v in r.arm.q()])
@@ -1709,6 +1709,23 @@ def keep_way_home(arm: Arm) -> None:
                                      durations=[round(float(d), 5) for d in durs], tilt_cap=tilt_cap,
                                      carrying=bool(carrying), world=stand_world()["obstacles"])))
     log.info("    the way home kept: %d points, %.1f s (utensil.pick.retrace_put_back)", len(pts), sum(durs))
+
+
+def _or_via_look(arm: Arm, move: Callable[[], None]) -> None:
+    """The way back over the holder (move); every plan of it refused by our tip floor (the planner keeps the arm, not
+    the fork, off its boxes: 2026-12-07 campaign zf05 r0095, from food_detect_start every replan took the tip 2-6 mm
+    under, 11 of 20 runs, the fork left held): up to fork_look first -- the pick's own look, high over the holder, as
+    the seat's put-back goes -- and that move once more (utensil.pick.back_via_look; event fork_way_back)."""
+    try:
+        move()
+    except PlanError as e:
+        if "under the floor" not in str(e) or not P().get("back_via_look", True):
+            raise
+        from rammp_feeding.cli import home_tilt_cap
+        log.info("    every way back over the holder under our tip floor (%s): up to fork_look first", e)
+        record.event("fork_way_back", route="via fork_look", why=str(e)[:300])
+        arm.travel(scene.captured("fork_look"), "up to fork_look first", tilt_cap=home_tilt_cap(arm.q()))
+        move()
 
 
 def _back(arm: Arm, goal, label: str, **kw) -> None:
