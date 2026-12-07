@@ -433,6 +433,14 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   `validation_nudge_m` (0.003) x the attempt. A joint goal within `validation_direct_deg` (3.0) refused so is a straight
   joint line onto it, checked as our own paths are (event `replan`, `then: direct`). Never for a collision, the hold
   (`CONSTRAINT_VIOLATED` has its own, `replans`), a position limit or a discontinuity.
+- `motion.free_space.start_escape` (`use` true, `layers` [seat, person], `max_mm` 10, `max_deg` 2, `poses` [home]):
+  a start the planner refuses as `INVALID_START_STATE_WORLD_COLLISION` only for boxes of those static chair layers
+  ("start collides with seat/armrest (3 mm)"), none deeper than `max_mm`, is planned from the nearest clear pose
+  instead: a captured pose in `poses`, or the last planned move's end, at most `max_deg` away. A straight joint step
+  onto it is put first, and the step and the plan run as one path, checked and guarded as every path is (event
+  `start_escape`). The arm resting 0.3-0.5 deg off home (tracking error) puts it 0-3 mm into the seat's padding at home;
+  without this, the first move of an action is refused with no planned way out. Any deeper start, another layer, or
+  no clear pose that near: refused as before. Rammp-drinking plans through the same `Arm`, so it gets this too.
 - `reach.before_pick_tolerance_m` (0.0): `start_meal` judges the tapped bowl (`perception.bowl_from_selection`) with
   the reach chain before the fork is picked, and refuses `bowl_out_of_reach` (nothing moved, nothing held, which way
   and how far to move) where the move into reach is longer than this.

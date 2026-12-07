@@ -315,6 +315,7 @@ class Arm:
         self.fingers = None     # the gripper's position reader the run reads the fingers by (acquire's fingers): else
         #                         the robot's gripper_position
         self.last_run = None                            # the last travel's timed path (points, durations): retrace
+        self._settled = None                            # the last planned path's end, reached (start_escape)
         self.last_travel = None                         # the same, kept past the settle that ends it (fork.py: the
                                                         # pick's way home, for utensil.pick.retrace_put_back)
         cal_tff = cfg.camera.mount.get("tool_from_flange_m", None)
@@ -817,6 +818,7 @@ class Arm:
                      torque_limit=kw.pop("torque_limit", float(cfg.guards.torque_step_nm.free_space)), **kw)
             self.last_run = self.last_travel = ([[float(v) for v in p] for p in timed], [float(d) for d in durations],
                                                 kw.get("tilt_cap"), carrying)
+            self._settled = [float(v) for v in timed[-1]]
             if level or pose:                         # (a plan to the pose ends there, maybe in other joints: kept)
                 self.settle_pose(goal, label, kw.get("tilt_cap"))
             elif pose_settle and max_step(self.q(), goal) > float(M.settle_max_deg):
@@ -827,6 +829,58 @@ class Arm:
         return path
 
     def _plan(self, q, goal, label: str, level: bool, pose: bool):
+        """_ask, and a start the planner refuses for lying a little inside its static chair layers
+        (INVALID_START_STATE_WORLD_COLLISION, "start collides with seat/armrest (3 mm)": the arm resting a few tenths
+        of a degree off a captured pose, its tracking error) planned from that clear pose instead, a straight joint
+        step from here onto it put first (start_escape: at most motion.free_space.start_escape.max_deg away, only for
+        the layers in .layers, at most .max_mm deep). The step and the plan run as one path, checked and guarded as
+        every path is. Event start_escape; any other refusal, or the plan from the clear pose refused too, raised."""
+        try:
+            return self._ask(q, goal, label, level, pose)
+        except RuntimeError as e:
+            P = self._escape_to(q, str(e))
+            if P is None:
+                raise
+            log.info("    %-28s the planner refused the start (%s): planned from %s, %.2f deg away, a straight step "
+                     "onto it first", label, start_collision(str(e)), P[0], max_step(q, P[1]))
+            record.event("start_escape", label=label, onto=P[0], step_deg=round(float(max_step(q, P[1])), 3),
+                         hits=start_collision(str(e)))
+            if not (level or pose) and max_step(P[1], goal) < 1e-6:
+                return np.array([list(q), list(goal)], float), None
+            pos, times = self._ask(np.asarray(P[1], float), goal, label, level, pose)
+            pos = np.vstack([np.asarray(q, float)[None], np.asarray(pos, float)])
+            if times is None:
+                return pos, None
+            dt = max(0.2, max_step(q, P[1]) / max(1e-3, 0.25 * float(M.free_space.dps)))
+            return pos, np.concatenate([[0.0], np.asarray(times, float) - float(times[0]) + dt])
+
+    def _escape_to(self, q, message: str):
+        """(name, joints) of the clear pose a refused start may step onto (_plan), or None: the start refused only for
+        boxes of start_escape.layers, none deeper than start_escape.max_mm, and a captured pose of start_escape.poses
+        or this arm's last settled goal (planned to and reached: clear as the planner saw it) within
+        start_escape.max_deg of q, the nearest."""
+        E = M.free_space.get("start_escape", None) or {}
+        if not E.get("use", True):
+            return None
+        hits = start_collision(message)
+        layers = tuple(E.get("layers", ("seat", "person")) or ())
+        if not hits or any(k.split("/")[0] not in layers or mm > float(E.get("max_mm", 10.0)) for k, mm in hits):
+            return None
+        poses = []
+        for name in E.get("poses", ("home",)) or ():
+            try:
+                poses.append((str(name), [float(v) for v in config.calibration(str(name))["joints_deg"]]))
+            except (FileNotFoundError, KeyError, TypeError, ValueError):
+                continue
+        if self._settled is not None:
+            poses.append(("the last move's end", list(self._settled)))
+        near = [(max_step(q, p), n, p) for n, p in poses if 1e-6 < max_step(q, p) <= float(E.get("max_deg", 2.0))]
+        if not near:
+            return None
+        _, n, p = min(near, key=lambda t: t[0])
+        return n, p
+
+    def _ask(self, q, goal, label: str, level: bool, pose: bool):
         """One answer from the shared planner (to goal's tool pose with level or pose, else its joints): (positions,
         times). Its post-validation refusing the path only for a joint's speed or acceleration past its limit
         (post_validation_limits): asked again, at most motion.free_space.validation_replans times (0: never), each a
@@ -980,6 +1034,18 @@ LIMIT_PROBLEM = re.compile(r"^\S+ (velocity|acceleration) [-+0-9.e]+ > limit [-+
 
 
 _NUDGE = np.array([1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0])  # (each joint a little, alternately: a new request)
+
+
+_START_HIT = re.compile(r"([\w.-]+/[\w./-]+) \((\d+(?:\.\d+)?) mm\)")
+
+
+def start_collision(message: str) -> list[tuple[str, float]]:
+    """The planner's start-state refusal's boxes and depths (RAMMP-CuRobo's "[start collides with seat/armrest (3 mm),
+    person/lap (1 mm)]"): [(key, mm)], [] for any other refusal or a start refused for no named box."""
+    if "INVALID_START_STATE_WORLD_COLLISION" not in message or "[start collides with " not in message:
+        return []
+    part = message.split("[start collides with ", 1)[1].split("]", 1)[0]
+    return [(k, float(mm)) for k, mm in _START_HIT.findall(part)]
 
 
 def post_validation_limits(message: str) -> bool:

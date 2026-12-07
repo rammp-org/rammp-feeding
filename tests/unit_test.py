@@ -2374,6 +2374,65 @@ class OurPathsChecked(unittest.TestCase):
         self.assertLess(g.max_step(self.arm.q(), near), 0.1)
         self.assertEqual([d.get("then") for k, d in events if k == "replan"], ["direct"])
 
+    START = ("cuRobo found no collision-free path: MotionGenStatus.INVALID_START_STATE_WORLD_COLLISION: the start state "
+             "collides with the world (or exceeds limits) -- check the world config against where the arm actually is. "
+             "[start collides with seat/armrest (3 mm)] [world: 38 boxes]")
+
+    def test_a_start_a_little_inside_the_seat_steps_onto_home_and_plans_from_there(self):
+        """The arm resting 0.5 deg off home on every joint (tracking error), 0-3 mm inside the planner's padded seat:
+        planned from home instead, a straight joint step onto home first, run as one path (event start_escape)."""
+        from unittest import mock
+        from rammp_feeding import record
+        from rammp_feeding.ros import RobotError
+        home = np.array(scene.captured("home"))
+        q0 = home + 0.5 * np.array([1, -1, 1, -1, 1, -1, 1])
+        self.robot.raw = np.radians(q0)
+        goal = list(home + [20.0, -10.0, 0, 15.0, 0, 10.0, 0])
+        real, starts, events = self.robot.plan_joints, [], []
+
+        def plan(q, g, *a, **k):
+            starts.append(np.array(q, float))
+            if g_max(q, home) > 0.1:
+                raise RobotError(self.START)
+            return real(q, g, *a, **k)
+        g_max = g.max_step
+        with mock.patch.object(self.robot, "plan_joints", plan), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            self.arm.travel(goal, "fork_look")
+        self.assertEqual(len(starts), 2)
+        self.assertLess(g.max_step(starts[1], home), 1e-6)                   # (planned from home)
+        self.assertLess(g.max_step(self.arm.q(), goal), 0.1)
+        esc = [d for k, d in events if k == "start_escape"]
+        self.assertEqual(len(esc), 1)
+        self.assertEqual(esc[0]["onto"], "home")
+        self.assertEqual(esc[0]["hits"], [("seat/armrest", 3.0)])
+
+    def test_a_deep_start_another_layer_or_no_clear_pose_near_is_still_refused(self):
+        """Refused as before (PlanError, nothing moved): 12 mm into the seat (past start_escape.max_mm), a start in a
+        box of the scene (the bowl's, not a chair layer), or home 3 deg away (past max_deg)."""
+        from unittest import mock
+        from rammp_feeding.arm import PlanError
+        from rammp_feeding.ros import RobotError
+        home = np.array(scene.captured("home"))
+        for off, msg in ((0.5, self.START.replace("(3 mm)", "(12 mm)")),
+                         (0.5, self.START.replace("seat/armrest", "scene/bowl_0")),
+                         (3.0, self.START)):
+            self.robot.raw = np.radians(home + off * np.array([1, -1, 1, -1, 1, -1, 1]))
+            self.arm._settled = None
+            q_before = self.arm.q()
+            with mock.patch.object(self.robot, "plan_joints",
+                                   lambda *a, **k: (_ for _ in ()).throw(RobotError(msg))):
+                with self.assertRaisesRegex(PlanError, "INVALID_START"):
+                    self.arm.travel(list(home + [20.0, 0, 0, 0, 0, 0, 0]), "fork_look")
+            self.assertLess(g.max_step(self.arm.q(), q_before), 1e-6)       # (nothing moved)
+
+    def test_the_start_refusal_is_read_box_by_box(self):
+        from rammp_feeding.arm import start_collision
+        self.assertEqual(start_collision(self.START), [("seat/armrest", 3.0)])
+        self.assertEqual(start_collision(self.START.replace("(3 mm)]", "(3 mm), person/lap (1 mm)]")),
+                         [("seat/armrest", 3.0), ("person/lap", 1.0)])
+        self.assertEqual(start_collision("MotionGenStatus.IK_FAIL"), [])
+
 
 class Setup(unittest.TestCase):
     def test_setup_captures_each_pose_and_skips_what_it_is_told(self):
