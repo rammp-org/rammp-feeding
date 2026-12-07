@@ -459,7 +459,7 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   run as one path, the step sampled every `check_step_deg`, checked (tip floor, the held object against our boxes,
   the tilt) and guarded as every path is (event `limit_escape`). A step past `max_deg` is refused as before. On
   Snorlax (2026-12-07 20:45) a Stop at the poke's rise end left J6 0.098 rad from its limit, and `finish_feeding`
-  was refused four times with the fork in the hand. Rammp-drinking gets this too.
+  was refused four times with the fork in the hand. Rammp-drinking gets this too. (0.8.47)
 - `utensil.pick.back_via_look` (true): when every plan of the fork's way back over its holder is refused by our tip
   floor, the arm goes up to `fork_look` first (the pick's own look, as the seat's put-back goes) and then plans that
   move once more (event `fork_way_back`, route `via fork_look`). The planner keeps the arm off its boxes but does not
