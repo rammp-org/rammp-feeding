@@ -745,8 +745,9 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
 
 
 def start_in_world(e: Exception) -> bool:
-    """A plan refused because the arm starts inside a box of the planner's padded world -- the fork's stand."""
-    return "INVALID_START_STATE_WORLD_COLLISION" in str(e) and "fork_stand" in str(e)
+    """A plan refused because the arm starts inside a box of the planner's padded world (fork_stand or table)."""
+    msg = str(e)
+    return "INVALID_START_STATE_WORLD_COLLISION" in msg and ("fork_stand" in msg or "table" in msg)
 
 
 def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Exception | str | None = None,

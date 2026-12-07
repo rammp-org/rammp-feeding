@@ -769,16 +769,31 @@ class Arm:
                 self.goto(goal, "settle " + label)
             return [q, list(goal)]
         H = self.held                                 # (none: the fork, and the scene's floor, boxes and world)
-        (push_world if H is None else H.push_world)(self.robot)   # another client may have changed the planner's world
+        def _push_now():
+            if H is None:
+                push_world(self.robot)
+            else:
+                try:
+                    H.push_world(self.robot, goal=goal)
+                except TypeError:
+                    H.push_world(self.robot)
+        self.robot._repush_world = _push_now          # (for planner_wait: re-push our world if another engine ran)
+        _push_now()                                   # another client may have changed the planner's world
         floor, spheres, boxes = self._checks(carrying)
         best, why = None, ""
+        stochastic_retries = 0
         for k in range(int(FS.replans) + 1):
             try:                                      # to goal's tool pose (level: its tilt held on the way, a cup)
                 pos, times = self._plan(q, goal, label, level, pose)
             except RuntimeError as e:
-                if "CONSTRAINT_VIOLATED" not in str(e):
+                msg = str(e)
+                is_stochastic = (level or pose) and ("MOTION_GEN_FAILED" in msg) and (
+                    "INVALID_START_STATE" not in msg and "START_IN_LIMIT_MARGIN" not in msg)
+                if "CONSTRAINT_VIOLATED" not in msg and not (is_stochastic and stochastic_retries < 2):
                     raise PlanError("%s: %s" % (label, e))
-                why = str(e)
+                if is_stochastic:
+                    stochastic_retries += 1
+                why = msg
                 log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
                 continue
             pos[0] = q
@@ -800,9 +815,10 @@ class Arm:
                 continue
             swept = sweep(pos)
             j = int(swept.argmax())
-            if swept[j] > float(FS.max_joint_travel_deg):
-                why = "every path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j],
-                                                                                  float(FS.max_joint_travel_deg))
+            max_travel = float(FS.get("max_joint_travel_level_deg", max(float(FS.max_joint_travel_deg), 240.0))
+                               if level else FS.max_joint_travel_deg)
+            if swept[j] > max_travel:
+                why = "every path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j], max_travel)
                 log.info("    %-28s re-planning (%d): joint %d turns %.0f deg in all", label, k + 1, j + 1, swept[j])
                 continue
             best = (pos, times, path, lo, hi)
@@ -990,11 +1006,16 @@ class Arm:
         self.straight(Tg, Rg, float(M.settle_mps), "settle " + label, tilt_cap=tilt_cap)
 
     def _short_way(self, pos, goal) -> bool:
-        """Whether a path takes the tool round the arm's base the short way (its bearing from the base)."""
-        def bearing(q):
-            return math.atan2(*self.tool(q)[0][1::-1])
-        a = np.unwrap([bearing(p) for p in pos[::4]] + [bearing(goal)])
-        short = (bearing(goal) - bearing(pos[0]) + math.pi) % (2 * math.pi) - math.pi
+        """Whether a path takes the tool round the arm's base the short way (its bearing from the base).
+        Samples every point and skips waypoints within 0.10 m of the base z-axis where atan2(y, x) is singular."""
+        pts = [self.tool(p)[0] for p in pos] + [self.tool(goal)[0]]
+        if math.hypot(pts[0][0], pts[0][1]) < 0.10 or math.hypot(pts[-1][0], pts[-1][1]) < 0.10:
+            return True
+        bearings = [math.atan2(t[1], t[0]) for t in pts if math.hypot(t[0], t[1]) >= 0.10]
+        if len(bearings) < 2:
+            return True
+        a = np.unwrap(bearings)
+        short = (bearings[-1] - bearings[0] + math.pi) % (2 * math.pi) - math.pi
         return abs(a[-1] - a[0] - short) <= math.radians(float(M.free_space.short_way_slack_deg))
 
     def _checks(self, carrying: bool):
