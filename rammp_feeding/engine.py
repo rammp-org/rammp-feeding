@@ -58,50 +58,135 @@ GOT_BUTTON = {"button_id": "got", "label": "Got it"}             # the bite take
 NOT_NOW_BUTTON = {"button_id": "not_now", "label": "Not now"}    # back over the bowl with the food, no bite
 
 
+NO_FOOD_BUTTON = {"button_id": "no_food", "label": "No food"}   # the carry and the mouth: the fork is empty
+CARRY_WORDS = {"swing": "Bringing the food over", "present": "Waiting for an open mouth",   # (the delivery's steps:
+               "bite": "Waiting for the bite", "retract": "Going back to the bowl"}        # Feeding._deliver)
+
+
+class NoFood(BaseException):
+    """No food tapped on the carry's panel: raised once by the engine's check() (polled by every move and wait), so the
+    arm halts as Stop halts it -- the trajectory cancelled where it is -- and the meal goes on (Feeding._feed: back
+    over the bowl, another piece). A BaseException, as Cancelled is: no handler on the way treats it as a failure."""
+
+
 class _BitePress:
-    """The panel at the mouth while the bite is waited for (deliver.pressed calls it every sample): Got it, Not now
-    and Stop, shown on the first call (the Stop watcher quieted: its loop drops every other button), the UI's events
-    polled every 0.05 s from here instead. Returns "got" / "not_now" once pressed (and on every call after), else
-    None; Stop cancels the action as the watcher would. Every press: event bite_choice (the label data for the fork's
-    crops: fork_crops.jsonl)."""
+    """The delivery's one panel, from the swing to the end of the wait at the mouth, updated in place (RunUI.send on
+    the open goal: no new goal, so nothing for the bridge's ~30 ms accept race, #55, to drop). While it is open the
+    Stop watcher is quieted and this is the only reader of the UI's events: a thread polls them every 0.05 s from
+    open() (the carry: Stop and No food), and at the mouth (the first call, deliver.pressed every sample) Got it and
+    Not now join them on the same panel -- one reader throughout, so no press falls between two. Stop cancels the
+    action as the watcher would; No food (delivery.no_food.use) sets no_food, and the engine's check() raises NoFood
+    once (raise_if_no_food). Returns "got" / "not_now" once pressed (and on every call after), else None. Every
+    press: event bite_choice (the engine's belief and the last food check's verdict and score: the label data).
+    Without open() (the mouth only, as before) the events are polled on each call instead."""
 
-    def __init__(self, ui, ctx, belief: dict):
-        self.ui, self.ctx, self.belief = ui, ctx, belief
+    def __init__(self, ui, ctx, belief: dict, no_food: bool = False, unsure: bool = False):
+        self.ui, self.ctx, self.belief, self.with_no_food, self.unsure = ui, ctx, belief, no_food, unsure
         self.shown, self.pressed, self.t_poll = False, None, 0.0
+        self.no_food, self.raised, self.message = threading.Event(), False, None
+        self.quit = threading.Event()
+        self.reader, self.lock = None, threading.Lock()
 
-    def __call__(self):
-        from rammp_feeding import record, ui_text
-        if self.pressed is not None:
-            return self.pressed
-        if not self.shown:
-            self.shown = True
+    def buttons(self, mouth: bool) -> list:
+        try:
+            from capability_ui.panels import STOP
+        except ImportError:                              # (the offline tests' stand-in library)
+            STOP = {"button_id": "stop", "label": "Stop"}
+        return ([GOT_BUTTON, NOT_NOW_BUTTON] if mouth else []) + ([NO_FOOD_BUTTON] if self.with_no_food else []) + [
+            STOP]
+
+    def open(self, message: str) -> None:
+        """The carry's panel (No food beside Stop), its reader started."""
+        self.ui.quiet()
+        self.update(message)
+        self.reader = threading.Thread(target=self.read_loop, name="carry-panel", daemon=True)
+        self.reader.start()
+
+    def update(self, message: str) -> bool:
+        """The same panel, new words (the deliver steps', engine step()); True: taken. At the mouth its words stay.
+        The retract's words end it (closed: False, the caller's Stop panel from there). The wiggle unsure: its sentence
+        kept through the swing and the look."""
+        from rammp_feeding import ui_text
+        if message == CARRY_WORDS["retract"]:
+            self.close()
+            return False
+        if self.unsure and message in (CARRY_WORDS["swing"], CARRY_WORDS["present"]):
+            message = ui_text.UNSURE_CARRY
+        with self.lock:
+            if not self.shown:
+                self.message = message
+                self.ui.send(message, self.buttons(False))
+        return True
+
+    def close(self) -> None:
+        self.quit.set()
+        if self.reader is not None:
+            self.reader.join(timeout=1.0)
+        self.reader = None
+
+    @property
+    def active(self) -> bool:
+        return self.reader is not None and not self.quit.is_set()
+
+    def read_loop(self) -> None:
+        while not self.quit.is_set():
             try:
-                from capability_ui.panels import STOP
-            except ImportError:                              # (the offline tests' stand-in library)
-                STOP = {"button_id": "stop", "label": "Stop"}
-            self.ui.quiet()
-            self.ui.send(ui_text.AT_MOUTH, [GOT_BUTTON, NOT_NOW_BUTTON, STOP])
-        now = time.monotonic()
-        if now - self.t_poll < 0.05:
-            return None
-        self.t_poll = now
-        if self.ctx.cancelled():
-            raise Cancelled()
+                self.poll_once()
+            except Cancelled:
+                return
+            except Exception as e:  # noqa: BLE001          (the panel is never in the way of the arm)
+                log.info("  the carry's panel: %s: %s", type(e).__name__, e)
+            self.quit.wait(0.05)
+
+    def poll_once(self) -> None:
+        from rammp_feeding import food_check, record
         event = self.ctx.poll_ui_event() or {}
         if event.get("type") != "button":
-            return None
+            return
         button = event.get("button_id")
         if button == "stop":
             stop = getattr(self.ui, "_stop", None)
             if stop is not None:
                 stop()
             raise Cancelled()
-        if button in (GOT_BUTTON["button_id"], NOT_NOW_BUTTON["button_id"]):
+        last = dict(verdict=food_check.LAST.get("verdict"), score=food_check.LAST.get("score"),
+                    after=food_check.LAST.get("after"))
+        if button == NO_FOOD_BUTTON["button_id"] and self.with_no_food and not self.no_food.is_set():
+            self.no_food.set()
+            record.event("bite_choice", button=button, at="mouth" if self.shown else "carry", food_check_last=last,
+                         **self.belief)
+            log.info("  [start_meal] pressed %s %s (the food check said %s, %s px)", button,
+                     "at the mouth" if self.shown else "on the way", last["verdict"], last["score"])
+        elif button in (GOT_BUTTON["button_id"], NOT_NOW_BUTTON["button_id"]) and self.shown and self.pressed is None:
             self.pressed = button
-            record.event("bite_choice", button=button, at="mouth", **self.belief)
+            record.event("bite_choice", button=button, at="mouth", food_check_last=last, **self.belief)
             log.info("  [start_meal] pressed at the mouth: %s", button)
-        return self.pressed
 
+    def raise_if_no_food(self) -> None:
+        """NoFood, once, after No food was tapped (the engine's check(): every move and wait polls it)."""
+        if self.no_food.is_set() and not self.raised:
+            self.raised = True
+            raise NoFood()
+
+    def __call__(self):
+        from rammp_feeding import ui_text
+        if self.pressed is not None:
+            return self.pressed
+        if not self.shown:
+            with self.lock:
+                self.shown = True
+                if self.reader is None:
+                    self.ui.quiet()
+                self.ui.send(ui_text.AT_MOUTH, self.buttons(True))
+        if self.ctx.cancelled():
+            raise Cancelled()
+        self.raise_if_no_food()
+        if self.reader is None:                         # (no carry panel: polled from here, as before)
+            now = time.monotonic()
+            if now - self.t_poll >= 0.05:
+                self.t_poll = now
+                self.poll_once()
+        return self.pressed
 
 
 # an UpdateUserInputPanel refused "no active RequestUserInput goal" against the goal just accepted is sent again after
@@ -229,6 +314,9 @@ class Feeding(CapabilityEngine):
         def check():                                         # polled by every wait and every move in flight
             if ctx.cancelled():
                 raise Cancelled()
+            carry = getattr(self, "_carry", None)            # (No food tapped on the carry's panel: halts the move as
+            if carry is not None:                            # a cancel does; the meal goes on, Feeding._feed)
+                carry.raise_if_no_food()
         stage = ["starting"]
         label = self._label(action_id)
         ui = RunUI(ctx, label, cancel=lambda: cancel_own_run(self), logger=log)
@@ -239,7 +327,7 @@ class Feeding(CapabilityEngine):
             ctx.checkpoint()                                 # pause and cancel between steps
             self._sync_fork(ctx)                             # gripper.holding as the fork's state says, as it changes
             ctx.progress(name, pct, message, pausable=False)
-            ui.moving(message, pct, name)
+            self._show_step(ui, message, pct, name)
             log.info("  [%s] %s", action_id, message)
             from rammp_feeding import food_check
             food_check.note_phase(name, message)              # (the tines' crops' lines: food_check.log_crops)
@@ -691,38 +779,94 @@ class Feeding(CapabilityEngine):
             self._recover(robot, arm, to_bowl=False)
             self._find_bowl(robot, arm, step, (0.01, 0.03))
             found_s = time.time() - t0                      # (taken off the wait for an open mouth: within ~105 s still)
-        if self._holding:                                   # the food still on the fork: present it again
-            self._recover(robot, arm, to_bowl=False)
-        else:
+        from rammp_feeding import fork_wiggle
+        tries, say = fork_wiggle.Tries(), None               # (the bite's stabs: the wiggle's and No food's alike)
+        while True:
+            if self._holding:                               # the food still on the fork: present it again
+                self._recover(robot, arm, to_bowl=False)
+                self._wiggle_said = None
+            else:
+                if say is not None:
+                    step("acquire", 0.25, say)
+                try:
+                    if self._pick_checked(robot, arm, step, scene, acquire, back_over, perceive_target, record, fork,
+                                          MoveError, tries):
+                        return {"bite_taken": False, "bowl_empty": True}
+                finally:
+                    self._unprepare()                        # (a plan not used: dropped with its view)
+                if poke.on():                                # the fork straight down over the bowl, food on it: the
+                    try:                                     # turn to level and the lift, as the scoop ends today
+                        poke.level(arm)
+                    except MoveError as e:
+                        self._fell_back("pickup_retry", "level", e, robot, arm)
+                self._holding = True
+            stage_dir = record.stage("deliver")
+            info = {}
+            carry = self._carry_panel(step)                  # (the panel from the swing to the mouth: _BitePress)
+            self._press = arm.bite_press = carry
             try:
-                if self._pick_checked(robot, arm, step, scene, acquire, back_over, perceive_target, record, fork,
-                                      MoveError):
-                    return {"bite_taken": False, "bowl_empty": True}
+                rc = self._deliver(deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork)
+            except PlanError as e:                          # (the swing's plan refused: nothing moved, over the bowl)
+                if info.get("stage", "swing") != "swing":
+                    raise
+                self._fell_back("delivery_retry", "swing", e, robot, arm)
+            except NoFood:                                  # (No food tapped: the arm halted where it was)
+                say = self._no_food(robot, arm, step, tries, info)
+                continue
             finally:
-                self._unprepare()                            # (a plan not used: dropped with its view)
-            if poke.on():                                    # the fork straight down over the bowl, food on it: the
-                try:                                         # turn to level and the lift, as the scoop ends today
-                    poke.level(arm)
-                except MoveError as e:
-                    self._fell_back("pickup_retry", "level", e, robot, arm)
-            self._holding = True
-        stage_dir = record.stage("deliver")
-        info = {}
-        run_ui = getattr(self, "_run_ui", None)              # (the panel at the mouth: Got it / Not now, _BitePress)
-        self._press = arm.bite_press = None if run_ui is None else _BitePress(
-            *run_ui, {"ended": "waiting_for_bite", "holding": self._holding})
-        try:
-            rc = self._deliver(deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork)
-        except PlanError as e:                              # (the swing's plan refused: nothing moved, over the bowl)
-            if info.get("stage", "swing") != "swing":
-                raise
-            self._fell_back("delivery_retry", "swing", e, robot, arm)
-        finally:
-            arm.bite_press = None
-        return self._after_delivery(robot, arm, rc, info)
+                arm.bite_press = None
+                self._carry = None
+                if carry is not None:
+                    carry.close()
+            return self._after_delivery(robot, arm, rc, info)
 
-    def _pick_checked(self, robot, arm, step, scene, acquire, back_over, perceive_target, record, fork, MoveError
-                      ) -> bool:
+    def _show_step(self, ui, message, pct, name) -> None:
+        """A step's words on the panel: the carry's one panel while it is open (updated in place: no Stop-only panel,
+        no second reader of the UI's events), else RunUI's moving panel with Stop."""
+        carry = getattr(self, "_carry", None)
+        if carry is None or not carry.active or not carry.update(message):
+            ui.moving(message, pct, name)
+
+    def _carry_panel(self, step):
+        """The delivery's one panel (_BitePress), open from the swing: No food beside Stop (delivery.no_food.use),
+        the wiggle's unsure said; None with no action's UI."""
+        from rammp_feeding import ui_text
+        from rammp_feeding.config import cfg
+        run_ui = getattr(self, "_run_ui", None)
+        if run_ui is None:
+            return None
+        unsure = getattr(self, "_wiggle_said", None) == "unsure"
+        p = _BitePress(*run_ui, {"ended": "waiting_for_bite", "holding": self._holding, "wiggle": getattr(
+            self, "_wiggle_said", None)}, no_food=bool(cfg.get("delivery.no_food.use", True)), unsure=unsure)
+        if p.with_no_food:
+            self._carry = p
+            p.open(ui_text.UNSURE_CARRY if unsure else CARRY_WORDS["swing"])
+        return p
+
+    def _no_food(self, robot, arm, step, tries, info) -> str:
+        """No food tapped on the way or at the mouth: the arm halted where it was (NoFood); away from the user and back
+        over the bowl (deliver.retract: straight back from in front of the delivery look first -- the back-off, its
+        guards and the person's boxes -- then the planned path), then as a mis-pick (fork_wiggle.Tries: a different
+        piece, the spot remembered, counted against max_tries). Returns the step's words for the next stab, or raises
+        EngineError pickup_empty (the question) when the tries have run out."""
+        from rammp_feeding import deliver as dv, fork_wiggle
+        stage = info.get("stage", "swing")
+        log.warning("  [start_meal] No food tapped during the %s -- the arm stopped; back over the bowl", stage)
+        carry, self._carry = getattr(self, "_carry", None), None
+        if carry is not None:
+            carry.close()                                    # (its reader gone before the Stop watcher's comes back)
+        step("retract", 0.9, "OK, no food on the fork. Going back to the bowl.")
+        dv.retract(robot, arm)
+        self._holding = False
+        xy = ((getattr(self, "_last_target", None) or {}).get("piece") or {}).get("xy")
+        what = tries.decide(fork_wiggle.EMPTY, xy, "No food tapped during the %s" % stage, said="no_food")
+        if what == fork_wiggle.GIVE_UP:
+            self._belief = {"ended": "pickup_empty", "food": False, "stage": "no_food", "message": tries.message}
+            raise EngineError("pickup_empty", "No food tapped, %d stab(s) this bite" % tries.n, recoverable=True)
+        return tries.say
+
+    def _pick_checked(self, robot, arm, step, scene, acquire, back_over, perceive_target, record, fork, MoveError,
+                      tries=None) -> bool:
         """A piece picked up (_pick_up), and with food_check.wiggle on, checked right after the lift (fork_wiggle):
           food or unsure        -> on to the user (as before)
           empty                 -> (wiggle.retry) back over the bowl, a different piece stabbed (perception.avoid: the
@@ -730,9 +874,10 @@ class Feeding(CapabilityEngine):
                                    question, pickup_empty ("Couldn't pick a piece up after 3 tries.")
           small                 -> (wiggle.top_up) one more piece stabbed onto it, once a bite, then on
         Each empty stab is a bite_failed event (stage wiggle) and the panel's step says so. True: the bowl is empty
-        (nothing picked up, or nothing more to add)."""
+        (nothing picked up, or nothing more to add). tries: the bite's (fork_wiggle.Tries; No food counts in it)."""
         from rammp_feeding import fork_wiggle
-        tries, say = fork_wiggle.Tries(), None
+        tries, say = tries or fork_wiggle.Tries(), None
+        self._wiggle_said = None
         while True:
             if say is not None:
                 step("acquire", 0.25, say)
@@ -759,6 +904,7 @@ class Feeding(CapabilityEngine):
                 if isinstance(e, MoveError) and arm.fingers_unfit():
                     raise
                 self._fell_back("pickup_retry", "wiggle", e, robot, arm)
+            self._wiggle_said = verdict                      # (the carry's panel: unsure said)
             record.event("food_check", after="lift", seen={"food": True, "small": True, "empty": False}.get(verdict),
                          verdict=verdict, excess_px=n, tries=tries.n, topped=tries.topped)
             what = tries.decide(verdict, xy, why)
@@ -917,8 +1063,8 @@ class Feeding(CapabilityEngine):
             return None
 
     def _deliver(self, deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork):
-        stages = {"swing": (0.5, "Bringing the food over"), "present": (0.6, "Waiting for an open mouth"),
-                  "bite": (0.8, "Waiting for the bite"), "retract": (0.9, "Going back to the bowl")}
+        stages = {"swing": (0.5, CARRY_WORDS["swing"]), "present": (0.6, CARRY_WORDS["present"]),
+                  "bite": (0.8, CARRY_WORDS["bite"]), "retract": (0.9, CARRY_WORDS["retract"])}
         return deliver(robot, arm, sensing.now().face(arm), stage_dir, info=info,  # noqa: E128
                      open_timeout_s=max(float(N.open_mouth_timeout_s) - found_s, float(N.open_mouth_min_s)),
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),

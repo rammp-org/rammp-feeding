@@ -202,6 +202,19 @@ shows every delivery moment separated. To retrain: `tools/forkfood/fork_crops_la
 --test-meals N` labels the logged crops from the engine's steps, then `tools/forkfood/train.py ... --crops-labels
 labels.json` and `export_onnx.py`.
 
+**No food, on every carry and at the mouth** (`delivery.no_food.use`, from 0.8.29, **on by default**). From the start of
+the swing through the wait at the mouth the delivery keeps one panel open and updates it in place: No food beside
+Stop, and Got it / Not now beside them at the mouth, whatever the food check said. With the wiggle unsure, the carry
+says "Not sure that came up. Bringing it to you: tap No food if the fork is empty." While that panel is open the Stop
+watcher is quieted and one thread reads the UI's events (`engine._BitePress`), so no press falls between the swing's
+panel and the mouth's. A No food tap halts the move as Stop does, but the meal goes on: the engine's `check()`, polled
+by every move and wait, raises `NoFood` once and the trajectory is cancelled where it is. The arm then backs off if it
+is at the user (the retract's back-off, its guards and the person's boxes) and goes back over the bowl. The bite
+continues as a mis-pick through `fork_wiggle.Tries`: a different piece, the spot remembered, counted against
+`food_check.wiggle.max_tries`, then the question. Each tap is a `bite_choice` event (`at`: carry or mouth) with the
+engine's belief and the last food check's verdict and score (`food_check_last`). A No food after a "food" verdict
+labels a wiggle false positive.
+
 **Food on the fork after the pick-up, by a wiggle** (`rammp_feeding/fork_wiggle.py`, `food_check.wiggle.*`, from
 0.8.26, **off by default**: `food_check.wiggle.use: false`; from 0.8.27 at any pose). Right after the pick-up, before
 the swing is planned, the wrist turns `amplitude_deg` (3°) and back about a level axis through the wrist camera's

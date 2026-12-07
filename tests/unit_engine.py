@@ -799,6 +799,173 @@ class WiggleAfterTheLift(unittest.TestCase):
         self.assertEqual((len(r["stabs"]), r["delivered"]), (1, 1))
 
 
+class NoFoodButton(unittest.TestCase):
+    """No food on the delivery's one panel (delivery.no_food), through the real _feed and the real delivery on the fake
+    arm (its samples slowed so the panel's reader, a thread, can tap during a move; the engine's check() polled by every
+    sample, as on the robot): the move halted where it was (its trajectory cancelled, as Stop does), back from the user
+    if at the user (the back-off) and over the bowl, a different piece stabbed (perception's failed spot), the next
+    delivery ended by Got it at the mouth; the press a bite_choice with the food check's verdict and score; counted in
+    max_tries; the wiggle's unsure said on the carry."""
+
+    def carry_meal(self, when, holding=False, verdict=None, max_tries=3):
+        import json
+        import time
+        import numpy as np
+        from fake_robot import FakeFace, FakeRobot, Scene
+        from rammp_feeding import cli, deliver as dv, fork_wiggle, perception, record as rec, scene, sensing
+        from rammp_feeding.arm import Arm
+        from rammp_feeding.config import cfg, state_dir
+        from rammp_feeding.geometry import rot
+        from unit_motion import setting
+        from unit_test import site
+        sc = Scene()
+        site(sc)
+        (state_dir() / "scene_state.json").write_text(json.dumps(dict(
+            bowl_xy=list(sc.bowl_xy), table_z=sc.table_z, bowl_top_z=sc.table_z + sc.rim_height,
+            rim_radius_m=sc.bowl_radius, t=time.time())))
+        robot = FakeRobot(sc, scene.captured("home"))
+        arm = Arm(robot)
+        oj = scene.overlook_joints(arm)
+        T1, R1 = arm.tool(oj)
+        level = arm.ik(T1, rot("x", float(cfg.acquisition.scoop.turn_deg)) @ R1, oj)   # (where the scoop ends)
+        robot.raw = np.radians(level)
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._meal, e._holding = True, holding
+        e._last_target = {"piece": {"xy": [0.60, -0.15]}}
+        sent, stabs, events, trajs, taps = [], [], [], [], []
+        pieces = [[0.60, -0.15], [0.63, -0.15], [0.60, -0.12], [0.57, -0.15]]
+
+        base = {}
+
+        def poll():
+            p = getattr(e, "_press", None)
+            if p is None or not p.active and not p.shown:
+                return None
+            n = len(robot.moves) - base.setdefault(id(p), len(robot.moves))   # (this carry's moves so far)
+            if len(taps) < when.get("presses", 1) and when["at"](robot, n, p):
+                taps.append("no_food")
+                return {"type": "button", "button_id": "no_food"}
+            if p.shown and p.pressed is None and not p.no_food.is_set() and len(taps) >= when.get("presses", 1):
+                return {"type": "button", "button_id": "got"}
+            return None
+        ctx = types.SimpleNamespace(cancelled=lambda: False, poll_ui_event=poll)
+        ui = types.SimpleNamespace(quiet=lambda: None, _stop=lambda: None,
+                                   send=lambda m, b: sent.append((m, [x["button_id"] for x in b])),
+                                   moving=lambda m, pct=None, name="": sent.append((m, ["stop"])))
+        e._run_ui = (ui, ctx)
+        sample = robot.joint_sample
+
+        def joint_sample(*a, **k):                     # (the engine's check(), and the arm at a pace a tap can catch)
+            carry = getattr(e, "_carry", None)
+            if carry is not None:
+                carry.raise_if_no_food()
+            if len(taps) < when.get("presses", 1):
+                time.sleep(0.001)
+            return sample(*a, **k)
+        robot.joint_sample = joint_sample
+        execute = robot.execute
+
+        def run(*a, **k):
+            t = execute(*a, **k)
+            trajs.append(t)
+            return t
+        robot.execute = run
+
+        def target(robot_, arm_):                       # (the ranking's failed spots, on these pieces: perception)
+            ranked = perception._kept_clear([dict(g=dict(xy=xy), score=10.0 - i, wall_m=0.03, why="")
+                                             for i, xy in enumerate(pieces)])
+            return 0, {"piece": {"xy": ranked[0]["g"]["xy"]}, "tool_goal": [0, 0, 0]}
+
+        def acquire(robot_, arm_, tgt, *a, **k):
+            stabs.append(tgt["piece"]["xy"])
+            robot_.raw = np.radians(level)
+        verdicts = list(verdict or [])
+
+        def check(robot_, arm_, where="lift"):
+            from rammp_feeding import food_check
+            v = verdicts.pop(0) if verdicts else "food"
+            food_check.LAST.update(after=where, verdict=v, score=600 if v == "food" else None)
+            return v, (600 if v == "food" else None), "stood in"
+        face = FakeFace(robot)
+        real = rec.event
+        perception.avoid_clear()
+        got = None
+        with setting({"food_check.use": True, "food_check.wiggle.use": verdict is not None,
+                      "food_check.wiggle.max_tries": max_tries}), \
+                mock.patch.object(cli, "perceive_target", target), \
+                mock.patch("rammp_feeding.acquire.acquire", acquire), \
+                mock.patch.object(fork_wiggle, "check", check), \
+                mock.patch.object(sensing, "now", lambda: types.SimpleNamespace(face=lambda arm_: face,
+                                                                                bite=dv.bite)), \
+                mock.patch.object(engine.Feeding, "_recover", lambda *a, **k: None), \
+                mock.patch.object(engine.Feeding, "_gripper", lambda self_: types.SimpleNamespace(position=None)), \
+                mock.patch.object(rec, "event", lambda name, *a, **k: (events.append((name, k)), real(name, *a, **k))):
+            rec.session("meal")
+            rec.bite()
+            try:
+                got = e._feed(robot, arm, lambda name, pct, text: e._show_step(ui, text, pct, name))
+            except _Error as err:
+                got = err.error_code
+        moves = [k["label"] for n, k in events if n == "move"]
+        return dict(got=got, stabs=stabs, sent=sent, trajs=trajs, moves=moves, e=e, taps=taps,
+                    choices=[k for n, k in events if n == "bite_choice"], events=[n for n, _ in events])
+
+    def assert_halted_then_again(self, r, during):
+        self.assertEqual(r["got"], {"bite_taken": True})
+        halted = [t for t in r["trajs"] if t.cancelled]
+        self.assertEqual(len(halted), 1 if during else 0)
+        if during:
+            self.assertLess(halted[0].k, halted[0].n)            # (stopped where it was, not at its end)
+        self.assertIn("back to food_detect_start", r["moves"])
+        self.assertEqual(len(r["stabs"]), 2)
+        self.assertNotEqual(r["stabs"][0], r["stabs"][1])        # (a different piece: the failed spot kept clear)
+        self.assertEqual([c["button"] for c in r["choices"]], ["no_food", "got"])
+        self.assertIn("OK, no food on the fork. Going back to the bowl.", [m for m, _ in r["sent"]])
+
+    def test_pressed_mid_swing(self):
+        r = self.carry_meal({"at": lambda robot, n, p: n == 1 and robot.traj.k > 0.3 * robot.traj.n})
+        self.assert_halted_then_again(r, during=True)
+        self.assertEqual(r["choices"][0]["at"], "carry")
+        first = r["moves"][:r["moves"].index("back to food_detect_start")]
+        self.assertEqual(first[-1], "swing to the user")             # (halted in the swing, then straight back:
+        self.assertNotIn("back to the delivery look", first)        # not at the user yet, no back-off)
+
+    def test_pressed_at_the_mouth_before_any_bite(self):
+        r = self.carry_meal({"at": lambda robot, n, p: p.shown})
+        self.assert_halted_then_again(r, during=False)
+        self.assertEqual(r["choices"][0]["at"], "mouth")
+        self.assertIn("back to the delivery look", r["moves"])     # (the back-off from the mouth first)
+        mouth = [b for m, b in r["sent"] if m.startswith("Take the bite")]
+        self.assertEqual(mouth[0], ["got", "not_now", "no_food", "stop"])
+
+    def test_pressed_during_the_approach(self):
+        r = self.carry_meal({"at": lambda robot, n, p: n == 2 and robot.traj.k > 0.4 * robot.traj.n})
+        self.assert_halted_then_again(r, during=True)
+        i = r["moves"].index("approach")
+        self.assertEqual(r["moves"][i + 1], "back to the delivery look")   # (backed off the approach first)
+
+    def test_one_panel_across_the_carry(self):
+        r = self.carry_meal({"at": lambda robot, n, p: p.shown})
+        carry = r["sent"][r["sent"].index(("Bringing the food over", ["no_food", "stop"])):]
+        upto = next(i for i, (m, b) in enumerate(carry) if b == ["stop"])
+        self.assertTrue(all("no_food" in b for _, b in carry[:upto]))   # (no Stop-only panel from swing to mouth)
+
+    def test_the_unsure_text_and_the_score_logged(self):
+        r = self.carry_meal({"at": lambda robot, n, p: p.shown}, verdict=["unsure", "food"])
+        from rammp_feeding import ui_text
+        self.assertEqual(r["sent"][[b for _, b in r["sent"]].index(["no_food", "stop"])][0], ui_text.UNSURE_CARRY)
+        self.assertEqual(r["choices"][0]["food_check_last"]["verdict"], "unsure")
+        self.assertEqual(r["choices"][0]["wiggle"], "unsure")
+        self.assertEqual(r["choices"][1]["food_check_last"], {"verdict": "food", "score": 600, "after": "lift"})
+
+    def test_counted_against_max_tries(self):
+        r = self.carry_meal({"at": lambda robot, n, p: p.shown, "presses": 2}, max_tries=2)
+        self.assertEqual(r["got"], "pickup_empty")
+        self.assertEqual(len(r["stabs"]), 2)
+        self.assertEqual(r["e"]._belief["message"], "Couldn't pick a piece up after 2 tries.")
+        self.assertFalse(r["e"]._holding)
+
+
 class FreshBowlAtStart(unittest.TestCase):
     """start_meal's first look: the bowl as this meal's own fork pick saw it from fork_look (perception.fork_look_bowl)
     goes to the meal's locate, never another meal's (tests/unit_fresh_bowl.py: the reading and its fallback)."""
