@@ -207,7 +207,7 @@ def _guard(robot, label: str, R) -> force.ForceGuard:
 def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
     """OVER, the poke, the rise, as planned (p). {floor_met: bool, stopped_m}. MoveError: stopped (said why)."""
     from rammp_feeding.acquire import over, precheck, links_on
-    force.zero(robot, "poke")                            # (the force estimate fresh before anything moves: else
+    force.fresh(robot, "poke")                           # (the force estimate fresh before anything moves: else
     over(arm, p["target"])                               # REFUSED, nothing moved -- the poke's stop depends on it)
     if bool(K("under_read", False)):                     # (kept by config: logged and saved, the poke unchanged)
         from rammp_feeding.acquire import measure

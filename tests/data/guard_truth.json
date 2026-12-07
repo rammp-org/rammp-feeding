@@ -1,0 +1,23 @@
+{
+ "_about": "What touched the tool at the guard stops recorded on Snorlax, 2026-11-17 to 2026-12-07 (rammp_feeding.guard_replay). Keys <run>/<label>@<the guard's t0, 0.01 s> (torque stops: @torque<the arm's first sample>). contact: something really met the tool; free: nothing did. Stops not listed are judged by where they happened (a stop within the move's contact zone ends it as meant; elsewhere at the fork's stand, the cup's handle and the set-down: free air) or reported unknown. Sources: the labelling panel (bite_label), the fork check after an early bite, the wrist frames (fork_crops; looked at, never committed), the 0.8.10 PR's table (12-05 run 7), the force estimate rising with a torque step, and PR #77 (the sip).",
+ "20261205_222407_meal/approach@1796509504.13": {"truth": "contact", "why": "12-05 run 7 #1: food taken (0.8.10 PR table)"},
+ "20261205_222407_meal/approach@1796509529.49": {"truth": "contact", "why": "12-05 run 7 #2: fork touched (0.8.10 PR table)"},
+ "20261205_222407_meal/approach@1796509565.83": {"truth": "contact", "why": "12-05 run 7 #3: fork touched (0.8.10 PR table)"},
+ "20261205_224515_meal/approach@1796510761.72": {"truth": "free", "why": "0.8.9 #1: nobody touching, the wrist's turn (0.8.10 PR table)"},
+ "20261205_224515_meal/approach@1796510807.27": {"truth": "free", "why": "0.8.9 #2: nobody touching, the wrist's turn (0.8.10 PR table)"},
+ "20261206_194805_meal/approach@1796586523.93": {"truth": "contact", "why": "a hand on the fork in the wrist frames 0.4 s before and 0.1 s after the stop; the food still on the fork after"},
+ "20261206_194805_meal/approach@1796586557.66": {"truth": "contact", "why": "labelled touched_not_taken"},
+ "20261206_194805_meal/approach@1796586641.67": {"truth": "contact", "why": "labelled touched_not_taken"},
+ "20261206_224934_meal/approach@1796597609.33": {"truth": "contact", "why": "labelled touched (5.1 N across)"},
+ "20261206_224934_meal/approach@1796597699.55": {"truth": "contact", "why": "labelled touched_not_taken"},
+ "20261207_034918_meal/approach@1796615402.44": {"truth": "contact", "why": "an early bite: the fork check after it EMPTY (the food taken 115 mm out)"},
+ "20261207_055645_meal/approach@1796623181.63": {"truth": "contact", "why": "labelled touched (food still on)"},
+ "20261207_062812_drink_sip/approach@1796624900.03": {"truth": "free", "why": "nobody touching: the joint corner 14% along (PR #77; motion.steer_ramp_deg since 0.8.37)"},
+ "20261207_062835_drink_sip/approach@1796624921.85": {"truth": "free", "why": "nobody touching: the same corner (PR #77)"},
+ "20261205_220506_meal/back_to_the_delivery_look@1796508377.39": {"truth": "contact", "why": "held 5.5 N and not let go in 5 s: the user holding the fork"},
+ "20261204_064305_pick-fork/lift_the_fork@torque0.24": {"truth": "contact", "why": "joint 2 +3.8 N.m at the lift's first judged reading, 2.7 mm up: the block held in the stand"},
+ "20261204_065305_pick-fork/lift_the_fork@torque0.24": {"truth": "contact", "why": "joint 2 +4.0 N.m at the lift's first judged reading, 3.0 mm up: the block held in the stand"},
+ "20261207_055326_pick_fork/lift_the_fork@torque1796622868.67": {"truth": "contact", "why": "joint 2 +3.5 N.m at the lift's first judged reading, 3.0 mm up: the block held in the stand (the engine's lift_recovered)"},
+ "20261205_202524_put-fork/into_the_stand@torque1796502333.01": {"truth": "contact", "why": "66 mm above the seat; the force back up the way down rose 1.0 -> 2.4 N with the torque step: the block met the stand"},
+ "20261207_032654_meal/into_the_stand@torque1796614063.25": {"truth": "contact", "why": "66 mm above the seat; the force back up rose 0.7 -> 3.2 N with the torque step: the block met the stand"}
+}

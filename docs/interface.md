@@ -323,7 +323,17 @@ measurement until the retract reaches food_detect_start (from 0.8.6): dropped th
 unless the arm is still at the user. The put-back, home and the next action never plan with them.
 
 **Guards' zeros** (from 0.8.6): readings that spread more than `force.zero_spread_n` are waited on for up to
-`force.zero_wait_s` (3 s) before the move is refused.
+`force.zero_wait_s` (3 s) before the move is refused. From 0.8.38 a guard on a moving baseline (`force.moving.use`)
+takes its zero at once, whatever the spread (fresh readings still needed), unless `force.moving.settle_zero` (`false`)
+is on; the approach and the back-off always wait, and so do guards on a fixed zero (the sip's hold) and the plunge
+(its zero is the payload). The records of 12-04..07 held 49 waits (median 0.2-0.33 s, longest 1.8 s, none refused);
+replayed, the moving baseline judges the same with or without them. The poke checks fresh readings only.
+
+**The fork's floor by torque** (from 0.8.38): the insert into the holder's opening stopped by the joint-torque guard
+within `utensil.pick.torque_bottomed_within_m` (0.008 m; `null`: a failed pick, as before) above `insert_m` is the
+fingers bottomed out and the pick goes on. 12-05..07: the torque stops at the opening sat 38.8-39.7 mm under the rim
+for an `insert_m` of 40 mm and a socket floor at 38 mm. `python3 -m rammp_feeding.guard_replay RUNS --truth
+tests/data/guard_truth.json` replays every guard over run folders and counts false trips, misses and margins.
 
 **The bowl found but out of reach** (from 0.8.6): the reach check holds food_detect_start's joints to the planner's own
 `planner.joint_limit_margin_rad` (0.1 rad), and a refused move over a found bowl fails `bowl_out_of_reach`

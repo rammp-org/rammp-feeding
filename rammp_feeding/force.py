@@ -62,6 +62,9 @@ def _err():
     return MoveError, RobotError
 
 
+SETTLE_ZERO = False          # force.moving.settle_zero's default (an older config file without it)
+
+
 class Unsettled(MoveError):
     """zero's refusal for the readings' spread (someone touching the tool, the arm still settling), not for missing or
     stale ones: the one refusal that waiting may cure."""
@@ -98,7 +101,13 @@ def zero(robot, label: str, wait_s: float | None = None) -> np.ndarray:
         return w
 
 
-def _zero(robot, label: str) -> np.ndarray:
+def fresh(robot, label: str) -> np.ndarray:
+    """The wrench now as zero() takes it, its readings' spread not judged: only that fresh readings come (MoveError,
+    REFUSED, else) -- a check before a move whose own guard judges against a moving baseline (the poke)."""
+    return _zero(robot, label, spread_check=False)
+
+
+def _zero(robot, label: str, spread_check: bool = True) -> np.ndarray:
     MoveError, RobotError = _err()
     F = cfg.force
     n, got, last = int(F.zero_samples), [], None
@@ -118,7 +127,7 @@ def _zero(robot, label: str) -> np.ndarray:
             time.sleep(0.004)
     W = np.array(got)
     spread = float(np.linalg.norm(W[:, :3] - W[:, :3].mean(0), axis=1).max())
-    if spread > float(F.zero_spread_n):
+    if spread_check and spread > float(F.zero_spread_n):
         raise Unsettled("%s REFUSED: the force on the tool varies %.1f N with the arm still (at most %.1f): "
                            "someone touching it, or the arm still moving -- not moving" % (label, spread,
                                                                                            float(F.zero_spread_n)))
@@ -141,8 +150,9 @@ class ForceGuard:
     def __init__(self, robot, label: str, limit_n: float | None = None, axis: Sequence[float] | None = None,
                  along_n: float | None = None, across_n: float | None = None,
                  baseline_s: Sequence[float] | None = None, now_samples: int | None = None,
-                 blank_s: float | None = None, axis_of=None):
+                 blank_s: float | None = None, axis_of=None, settle: bool | None = None):
         self.robot, self.label = robot, label
+        self.settle = settle                          # (start(): see there; None: force.moving.settle_zero's rule)
         self.axis_of = axis_of                        # (q, deg) -> the way the move goes there, where it turns on the way
         MV = cfg.force.get("moving", None) or {}
         if baseline_s is None and bool(MV.get("use", False)):           # (every guard on the moving baseline)
@@ -166,7 +176,19 @@ class ForceGuard:
         self._recent: list[np.ndarray] = []           # force.smooth_samples' window (1, the default: each reading alone)
 
     def start(self, wait_s: float | None = None) -> "ForceGuard":
-        """The zero (zero(): waits up to wait_s, None: force.zero_wait_s, for readings that spread too much)."""
+        """The zero (zero(): waits up to wait_s, None: force.zero_wait_s, for readings that spread too much). A guard
+        on a moving baseline judges each reading against its own recent past, never against the zero (it cancels), so
+        its zero is taken at once whatever the readings' spread (fresh ones still needed) unless settle is true or
+        force.moving.settle_zero is (the moves at a person pass settle=True: the approach, the back-off -- there the
+        wait is the user letting go). Snorlax 12-05..07: 49 zero waits, median 0.2-0.3 s, none refused."""
+        settle = self.settle
+        if settle is None:
+            settle = self.baseline_s is None or bool((cfg.force.get("moving", None) or {}).get(
+                "settle_zero", SETTLE_ZERO))
+        if not settle:
+            self.base = _zero(self.robot, self.label, spread_check=False)
+            self.t0 = time.time()
+            return self
         self.base = zero(self.robot, self.label, wait_s)
         self.t0 = time.time()
         return self

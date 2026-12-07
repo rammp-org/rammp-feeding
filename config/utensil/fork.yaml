@@ -68,6 +68,11 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   rim_above_table_m: null       # rim_above_table_m (a ruler: the block's top above the table) for both finders, not
                                 # from the depth or the opening's size: the mask (SAM3) or the outline (blue) laid on
                                 # it along the camera's rays -- where across the table and which way round as before
+  torque_bottomed_within_m: 0.008  # into the opening: the joint-torque guard's stop (guards.torque_step_nm.fork) this
+                                # close above insert_m is the fingers on the opening's floor -- bottomed out, the pick
+                                # goes on, as force.stand's along stop within bottomed_within_m; higher: a miss, stopped.
+                                # null: every torque stop a failed pick (before 0.8.38). Snorlax 12-05..07: 6 picks
+                                # stopped 0.6-1.5 mm short of insert_m 0.040 (38.8-39.7 mm under the rim: the floor)
   insert_mps: 0.01              # into the opening and out of it (the fork going back into its stand: the same)
   seat_tol_m: 0.02              # going back down, the guard's stop this close above the seat's depth: seated (the holder
                                 # takes the fork's weight); higher: on something else, stopped

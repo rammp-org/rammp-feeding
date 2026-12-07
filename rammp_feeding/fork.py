@@ -77,6 +77,7 @@ from rammp_feeding.reach import OutOfReach
 log = logging.getLogger("rammp")
 Step = Callable[[str, float, str], None]
 DOWN = np.array([0.0, 0.0, -1.0])
+TORQUE_BOTTOMED_WITHIN_M = 0.008   # utensil.pick.torque_bottomed_within_m's default (an older config file without it)
 
 
 def P():
@@ -1162,8 +1163,22 @@ def in_step(r: Run) -> None:
     if bool(cfg.force.stand.get("datum", False)):
         _onto_floor(r, miss)
         return
-    _into(r.arm, tool_at(r.h, r.R, -float(P().insert_m)), r.R, "into the opening", miss,
-          float(cfg.force.stand.bottomed_within_m), "the fingers bottomed out")
+    T = tool_at(r.h, r.R, -float(P().insert_m))
+    try:
+        _into(r.arm, T, r.R, "into the opening", miss, float(cfg.force.stand.bottomed_within_m),
+              "the fingers bottomed out")
+    except MoveError as e:
+        # utensil.pick.torque_bottomed_within_m: the joint-torque guard's stop this close to the depth is the fingers
+        # on the opening's floor, as force.stand's along stop within bottomed_within_m is (and the put-back's seated
+        # by torque). Snorlax 2026-12-05..07: 6 picks stopped 0.6-1.5 mm short of a 40 mm insert, 38.8-39.7 mm under
+        # the rim (the floor), each a failed pick before. Higher up: a miss, as before. null: every torque stop fails.
+        within = P().get("torque_bottomed_within_m", TORQUE_BOTTOMED_WITHIN_M)
+        short = float((r.arm.tool()[0] - np.asarray(T, float)) @ np.array([0.0, 0.0, 1.0]))
+        if within is None or "torque stepped" not in str(e) or short > float(within):
+            raise
+        log.info("    the fingers bottomed out %.1f mm above its depth (the joint torques: %s)", 1000 * short,
+                 str(e).split("STOPPED: ", 1)[-1].split(" -- ")[0])
+        record.event("stop_meant", label="into the opening", done="bottomed (torque)", short_m=short)
 
 
 def _onto_floor(r: Run, miss: str) -> None:

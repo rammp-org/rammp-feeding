@@ -122,11 +122,11 @@ def approach_guard(arm: Arm) -> force.ForceGuard:
     D = cfg.delivery
     along = D.get("approach_along_n", None)
     if along is None:
-        return force.ForceGuard(arm.robot, "approach", limit_n=float(D.approach_n)).start()
+        return force.ForceGuard(arm.robot, "approach", limit_n=float(D.approach_n), settle=True).start()
     across = D.get("approach_across_n", None)
     return force.ForceGuard(arm.robot, "approach", axis=axis(arm.tool()[1]), along_n=float(along),
                             across_n=None if across is None else float(across),
-                            axis_of=lambda q: axis(arm.tool(q)[1])).start()
+                            axis_of=lambda q: axis(arm.tool(q)[1]), settle=True).start()
 
 
 def approach(arm: Arm, mouth: np.ndarray) -> None:
@@ -195,7 +195,7 @@ def _back_off_zero(arm: Arm, label: str, say=None, t_end: float | None = None) -
     t_end = _settle_end() if t_end is None else t_end
     while True:
         try:
-            return force.ForceGuard(arm.robot, label, limit_n=float(cfg.delivery.back_off_n)).start()
+            return force.ForceGuard(arm.robot, label, limit_n=float(cfg.delivery.back_off_n), settle=True).start()
         except force.Unsettled as e:
             if time.monotonic() >= t_end:
                 raise
