@@ -151,6 +151,11 @@ def main() -> int:
     robot.close = lambda: None
     held_at = float(LAYOUT.get("held_at", 0.5))
     fingers = {"at": 0.0}
+    try:                                                      # (a chain's step after a pick: the cup still held)
+        if LAYOUT.get("state_as_is") and json.loads((STATE / "drink_state.json").read_text()).get("holding"):
+            fingers["at"] = held_at
+    except (OSError, ValueError):
+        pass
 
     def grip(position, speed=None, force=None):              # the fingers opened in the handle stop at held_at
         fingers["at"] = held_at if float(position) <= 0.01 and fingers.get("in_handle", True) else float(position)
