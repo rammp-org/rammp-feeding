@@ -283,7 +283,7 @@ class Chain(unittest.TestCase):
         from rammp_feeding import engine
         world = dict(gripper={"holding": None}, objects={"food_container_7": {"perception_class": "food container"}})
         with mock.patch.object(engine, "ActionAvailability", lambda **k: types.SimpleNamespace(**k), create=True):
-            got = engine.Feeding.availability(mock.MagicMock(), "food_container_7", world)
+            got = engine.Feeding.availability(engine.Feeding.__new__(engine.Feeding), "food_container_7", world)
         self.assertEqual([a.action_id for a in got], ["start_meal", "finish_feeding"])
         Feeding = engine.Feeding
         self.assertEqual(selection.kept()["instance_id"], "food_container_7")
