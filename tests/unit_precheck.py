@@ -644,5 +644,92 @@ class Rolled(unittest.TestCase):
                 self.assertEqual((f.k - k0) % 4, 2)                    # (half a turn more)
             k0 = f.k
 
+class ClearOfThePlannersPadding(unittest.TestCase):
+    """Snorlax 2026-12-07 15:07: the pre-check passed the lift's end 2.6 mm off fork_stand as the planner pads it, and
+    the swing's plan from there was refused, "start collides with fork_stand (1 mm)" (cuRobo's spheres a few mm off
+    ours), the bite failed with the food on the fork. The lift now goes higher until the end is
+    acquisition.precheck.planner_margin_m clear (capped at acquisition.scoop.extra_lift_max_m), and a swing refused for
+    its start in the stand rises clear and plans once more."""
+    KEYS = {"acquisition.precheck.arm_links": True, "planner.world_padding_m": 0.02}
+
+    def setUp(self):
+        record.event = mock.MagicMock(wraps=record.event)
+        self.addCleanup(setattr, record, "event", record.event._mock_wraps)
+
+    def stand_gap(self, arm, q):
+        boxes = arm.world_boxes(("bowl",), carrying=True)
+        gap, _, _ = arm.link_gaps([q], boxes, planner=True)
+        return float(gap[0][:, list(boxes[3]).index("fork_stand")].min())
+
+    def near_the_end(self, arm, u, planner_gap_m):
+        """The stand under the wrist where the lift ends, the wrist planner_gap_m off it as the planner pads it."""
+        lift = planned(arm, u)[2]
+        into = -0.02
+        for _ in range(6):                                # (the nearest sphere's own slope: settle in a few rounds)
+            box = stand_at_wrist_end(arm, [lift[-1]], into)
+            with mock.patch.object(scene, "stand_box", return_value=box):
+                into += self.stand_gap(arm, lift[-1]) - planner_gap_m
+        return stand_at_wrist_end(arm, [lift[-1]], into), lift
+
+    def test_the_lift_rises_until_the_end_clears_the_planners_padding(self):
+        robot, arm, u = at_over()
+        with setting(self.KEYS):
+            box, old = self.near_the_end(arm, u, 0.003)
+            with mock.patch.object(scene, "stand_box", return_value=box):
+                self.assertAlmostEqual(self.stand_gap(arm, old[-1]), 0.003, delta=0.001)   # (as on 15:07: 2.6 mm)
+                new = acq.lift_path(arm, planned(arm, u)[1][-1])
+                end = self.stand_gap(arm, new[-1])
+                up = arm.tool(new[-1])[0][2] - arm.tool(old[-1])[0][2]
+        self.assertGreaterEqual(end, 0.01 - 1e-6)
+        self.assertGreater(up, 0.0)
+        self.assertLessEqual(up, 0.10 + 1e-6)
+        ev = [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == "lift_clear"]
+        self.assertTrue(ev and ev[-1]["obstacle"] == "fork_stand", ev)
+
+    def test_clear_already_the_lift_is_as_before(self):
+        robot, arm, u = at_over()
+        with setting(self.KEYS):
+            box, old = self.near_the_end(arm, u, 0.03)
+            with mock.patch.object(scene, "stand_box", return_value=box):
+                new = acq.lift_path(arm, planned(arm, u)[1][-1])
+        np.testing.assert_allclose(new[-1], old[-1], atol=1e-9)
+
+    def test_the_extra_rise_is_capped(self):
+        robot, arm, u = at_over()
+        with setting(dict(self.KEYS, **{"acquisition.scoop.extra_lift_max_m": 0.004})):
+            box, old = self.near_the_end(arm, u, 0.0)
+            with mock.patch.object(scene, "stand_box", return_value=box):
+                new = acq.lift_path(arm, planned(arm, u)[1][-1])
+        self.assertAlmostEqual(arm.tool(new[-1])[0][2] - arm.tool(old[-1])[0][2], 0.004, delta=1e-4)
+
+    def test_rise_clear_goes_up_in_guarded_steps_until_clear(self):
+        robot, arm, u = at_over()
+        with setting(self.KEYS):
+            box, lift = self.near_the_end(arm, u, -0.001)            # (the planner's "collides 1 mm")
+            robot.raw = np.radians(lift[-1])
+            with mock.patch.object(scene, "stand_box", return_value=box):
+                up = acq.rise_clear(arm)
+                end = arm.planner_gap(arm.q())
+        self.assertGreaterEqual(end[0], 0.01 - 1e-6)
+        self.assertTrue(0.01 <= up <= 0.03, up)
+        self.assertEqual(len(robot.moves), round(up / 0.01))       # (one straight move per 10 mm step)
+
+    def test_a_swing_refused_for_its_start_in_the_stand_rises_and_plans_again(self):
+        from rammp_feeding import deliver
+        from rammp_feeding.arm import PlanError
+        bad = PlanError("swing to the user: cuRobo found no collision-free path: MotionGenStatus."
+                        "INVALID_START_STATE_WORLD_COLLISION: ... [start collides with fork_stand (1 mm)]")
+        with mock.patch.object(deliver, "_swing", side_effect=[bad, None]) as sw, \
+                mock.patch.object(acq, "rise_clear", return_value=0.01) as rc:
+            deliver.swing(mock.Mock())
+        self.assertEqual((sw.call_count, rc.call_count), (2, 1))
+        other = PlanError("swing to the user: cuRobo found no collision-free path: MotionGenStatus.IK_FAIL")
+        with mock.patch.object(deliver, "_swing", side_effect=[other, None]) as sw, \
+                mock.patch.object(acq, "rise_clear", return_value=0.01) as rc:
+            with self.assertRaises(PlanError):
+                deliver.swing(mock.Mock())
+        self.assertEqual((sw.call_count, rc.call_count), (1, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -658,6 +658,26 @@ class Arm:
             pad += float(cfg.get("planner.world_padding_m", 0.02) or 0.0) - grown
         return gap - pad * stand, names, qs
 
+    def planner_gap(self, q, carrying: bool = True):
+        """The arm's wrist and gripper (link_spheres) at joints q against every one of our boxes as the planner pads it
+        (planner.world_padding_m per side: our boxes are grown by utensil_padding_m, the fork's stand by
+        utensil.pick.holder_padding_m, the bowl's pieces not at all), less acquisition.precheck.holder_padding_m at the
+        stand: (gap m, link, box) of the nearest, or None (no box or no sphere). Where a planned move starting at q
+        would be refused as INVALID_START_STATE_WORLD_COLLISION when the gap is under 0 (cuRobo's spheres differ from
+        ours by a few mm: Snorlax 2026-12-07 15:07, ours +2.6 mm, the planner's "collides 1 mm")."""
+        boxes = self._checks(carrying)[2]
+        got = self.link_gaps([q], boxes)
+        if got is None:
+            return None
+        gap, names, _ = got
+        hp = cfg.get("utensil.pick.holder_padding_m", None)
+        stand = float(hp if hp is not None else M.free_space.utensil_padding_m)
+        grown = np.array([0.0 if n.startswith("bowl_") else stand if n == "fork_stand" else
+                          float(M.free_space.utensil_padding_m) for n in boxes[3]])
+        g = gap[0] - (float(cfg.get("planner.world_padding_m", 0.02) or 0.0) - grown)
+        s, b = np.unravel_index(int(np.argmin(g)), g.shape)
+        return float(g[s, b]), names[s], boxes[3][b]
+
     def check_links(self, path, boxes) -> None:
         """MoveError if a sphere of the arm's wrist or gripper (link_spheres) comes nearer a box than
         utensil_clearance_m -- or than it already is at the path's start, where that is nearer -- or if the fingers are
