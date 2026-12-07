@@ -707,18 +707,6 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
             j + 1, q[j], m, math.copysign(arm.limits[j], q[j]), want, where(i, k, len(dense[i][1]))),
             joint=j + 1, joint_deg=float(q[j]), margin_deg=float(m), part=dense[i][0])
     ev = dict(joint_margin_deg=round(float(m), 2), joint=j + 1)
-    # where the motion ends, a planned move (the turn to level, the swing, a way back after a Stop) or the wiggle
-    # starts: every limited joint the planner's own margin + end_extra_deg from its limit there (Snorlax 2026-12-07:
-    # the rise ended J6 2.9-4.4 deg from its limit; the wiggle refused it 4 of 6 times and, after Stop, the planner)
-    q_end, need = dense[-1][1][-1], end_margin_deg()
-    m_end = arm.margin(q_end)
-    if m_end < need - 1e-6:
-        j = min(arm.limits, key=lambda i: arm.limits[i] - abs(q_end[i]))
-        refuse("joint %d ends at %.1f deg, %.1f deg from its limit: at least %.1f wanted there (the planner's "
-               "joint-limit margin + acquisition.precheck.end_extra_deg), the %s's end" % (
-                   j + 1, q_end[j], m_end, need, dense[-1][0]),
-               joint=j + 1, joint_deg=float(q_end[j]), margin_deg=float(m_end), part=dense[-1][0], end=True)
-    ev["end_margin_deg"] = round(float(m_end), 2)
     # the checks each part gets when it starts, now (the plunge's own: run by plunge before it moves)
     for name, path in parts:
         if name != "plunge":
@@ -768,6 +756,19 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
                        link=names[s], obstacle="fork_stand", gap_m=round(g, 4), part=name, end=True)
             if "fork_stand" in boxes[3]:
                 ev["end_planner_gap_m"] = round(float(gap[0][:, list(boxes[3]).index("fork_stand")].min()), 4)
+    # where the motion ends, a planned move (the turn to level, the swing, a way back after a Stop) or the wiggle
+    # starts: every limited joint the planner's own margin + end_extra_deg from its limit there (Snorlax 2026-12-07:
+    # the rise ended J6 2.9-4.4 deg from its limit; the wiggle refused it 4 of 6 times and, after Stop, the planner).
+    # Checked last, so what the motion runs into, and which way, is said first.
+    q_end, need = dense[-1][1][-1], end_margin_deg()
+    m_end = arm.margin(q_end)
+    if m_end < need - 1e-6:
+        j = min(arm.limits, key=lambda i: arm.limits[i] - abs(q_end[i]))
+        refuse("joint %d ends at %.1f deg, %.1f deg from its limit: at least %.1f wanted there (the planner's "
+               "joint-limit margin + acquisition.precheck.end_extra_deg), the %s's end" % (
+                   j + 1, q_end[j], m_end, need, dense[-1][0]),
+               joint=j + 1, joint_deg=float(q_end[j]), margin_deg=float(m_end), part=dense[-1][0], end=True)
+    ev["end_margin_deg"] = round(float(m_end), 2)
     record.event("precheck", outcome="clear", before=before, parts=[n for n, _ in parts], **ev)
     log.info("    checked before %s: %s; joints >= %.1f deg from their limits%s", before,
              " + ".join(n for n, _ in parts), m, "; the wrist and gripper %.0f mm from %s" % (
