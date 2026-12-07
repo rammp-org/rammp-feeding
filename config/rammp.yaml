@@ -301,6 +301,18 @@ force:                          # the arm driver's own estimate of the force on 
                                 # across, 70 mm above its depth" in free air at the start of motion. The robot's
                                 # presets turn it on (rammp kit apply force-moving: the stand's along_n 1.5, across_n
                                 # 3 -- its traces that night reached 0.75 along, 2.2 across in free air on this rule)
+    settle_zero: false          # such a guard's zero cancels out of every reading it judges: false, a table-side
+                                # one (its caller's settle=False, or its label in no_settle_labels) is taken at once
+                                # whatever its readings' spread (the arm's shake after the last move; fresh readings
+                                # still needed); every other guard waits (the approach, the hold at the mouth, the
+                                # back-off, any guard not known to be table-side). true: every zero waits
+                                # (force.zero_wait_s, as before 0.8.39). Snorlax 12-05..07: 49 waits ("not steady ...
+                                # waiting up to 3.0 s"), median 0.2-0.3 s, at most 1.8, none refused; 18 of them at
+                                # the poke, the cup's handle and the fork's seat
+    no_settle_labels:           # guards built in other packages (rammp-drinking) whose zero is taken at once: table-
+      - into the handle         # side moves only, never toward or at a person (null: the code's list)
+      - re-seat in the handle
+      - set the cup down
   stand:                        # the fingers into the fork's block (pick) and the fork onto its seat (put-back), straight
     use: false                  # down at insert_mps (10 mm/s): along the way in = bottomed out / seated (within
     along_n: 3.0                # utensil.pick.seat_tol_m of the depth; higher: on the block's top, a miss); across it

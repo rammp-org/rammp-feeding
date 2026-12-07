@@ -1,0 +1,2 @@
+{"label": "lift the fork", "planned_s": 2.69, "seconds": 0.2, "outcome": "joint 2 torque stepped -18.61 -> -22.13 N.m -- something is in contact", "t": 1796622868.876, "kind": "move"}
+{"label": "lift the fork", "planned_s": 2.69, "seconds": 2.72, "outcome": "done", "t": 1796622918.795, "kind": "move"}

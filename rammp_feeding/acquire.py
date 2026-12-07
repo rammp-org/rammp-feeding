@@ -167,7 +167,7 @@ def plunge(arm: Arm, u: dict, out: Path | None, scoop_after: bool = True) -> Foo
     # allowed once the tines are in it; the bowl is kept off by where the plunge ends, not by the guard
     guard, in_food = TorqueGuard(float(G.default)), u["gap_top"] - float(A.plunge.in_food_from_above_m)
     FP = cfg.force.plunge                                # (force.plunge: the force back up the fork, by zone too)
-    fg = force.ForceGuard(arm.robot, "plunge", axis=axis(R0)) if force.on("force.plunge.use") else None
+    fg = force.ForceGuard(arm.robot, "plunge", axis=axis(R0), settle=True) if force.on("force.plunge.use") else None
     zone = [False]
 
     def contact(q, tau, t):
