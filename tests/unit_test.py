@@ -2958,22 +2958,28 @@ class Node(unittest.TestCase):
                 f.unlink()
 
     def test_the_planners_world_file_is_written_only_when_it_changes(self):
+        from rammp_feeding import config
         sc = Scene()
         site(sc)
         robot = FakeRobot(sc, scene.captured("home"))
         p = Path(str(cfg.planner.world_file)).expanduser()
-        scene.push_world(robot)
-        m0 = p.stat().st_mtime_ns
-        time.sleep(0.02)
-        scene.push_world(robot)
-        self.assertEqual(p.stat().st_mtime_ns, m0, "rewritten unchanged")
+        old_via = cfg.planner.get("world_via", None)
+        config._set(cfg, "planner.world_via", "file")
         try:
-            scene.measured_mouth([-0.6, 0.3, 0.4])
             scene.push_world(robot)
-            self.assertNotEqual(p.stat().st_mtime_ns, m0, "not written when it changed")
+            m0 = p.stat().st_mtime_ns
+            time.sleep(0.02)
+            scene.push_world(robot)
+            self.assertEqual(p.stat().st_mtime_ns, m0, "rewritten unchanged")
+            try:
+                scene.measured_mouth([-0.6, 0.3, 0.4])
+                scene.push_world(robot)
+                self.assertNotEqual(p.stat().st_mtime_ns, m0, "not written when it changed")
+            finally:
+                scene.measured_mouth(None)
+            self.assertEqual(len(robot.worlds), 3, "the planner not told every time")
         finally:
-            scene.measured_mouth(None)
-        self.assertEqual(len(robot.worlds), 3, "the planner not told every time")
+            config._set(cfg, "planner.world_via", old_via)
 
     def test_a_camera_keeps_a_few_frames_undecoded_and_sees_a_cancel(self):
         from types import SimpleNamespace

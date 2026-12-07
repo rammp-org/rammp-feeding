@@ -288,8 +288,9 @@ class Held:
         """The lowest its tip may pass at (x, y) on a planned move, as scene.tip_floor."""
         return -math.inf
 
-    def push_world(self, robot) -> None:
-        """Its collision world into the shared planner, before each planned move, as scene.push_world."""
+    def push_world(self, robot, goal=None) -> None:
+        """Its collision world into the shared planner, before each planned move, as scene.push_world.
+        Subclasses that need the move's goal joints (e.g. rammp_drinking.mug.Mug) may accept `goal`."""
 
     def exempt(self, inside: Sequence[str]) -> tuple[list[tuple[float, float, float]], tuple[str, ...]]:
         """Regions exempt from floor and box checks when moving into `inside`: (floor columns [(cx, cy, r)], box name
@@ -769,31 +770,33 @@ class Arm:
                 self.goto(goal, "settle " + label)
             return [q, list(goal)]
         H = self.held                                 # (none: the fork, and the scene's floor, boxes and world)
+        import inspect
+        _push_takes_goal = False
+        if H is not None:
+            sig = inspect.signature(H.push_world)
+            _push_takes_goal = ("goal" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()))
+
         def _push_now():
             if H is None:
                 push_world(self.robot)
+            elif _push_takes_goal:
+                H.push_world(self.robot, goal=goal)
             else:
-                try:
-                    H.push_world(self.robot, goal=goal)
-                except TypeError:
-                    H.push_world(self.robot)
-        self.robot._repush_world = _push_now          # (for planner_wait: re-push our world if another engine ran)
+                H.push_world(self.robot)
+        # Exposed on robot so external planner wrappers (e.g. rammp_drinking.planner_wait) can re-push our world
+        # after waiting out another client's plan on the shared cuRobo node.
+        self.robot._repush_world = _push_now
         _push_now()                                   # another client may have changed the planner's world
         floor, spheres, boxes = self._checks(carrying)
         best, why = None, ""
-        stochastic_retries = 0
         for k in range(int(FS.replans) + 1):
             try:                                      # to goal's tool pose (level: its tilt held on the way, a cup)
                 pos, times = self._plan(q, goal, label, level, pose)
             except RuntimeError as e:
-                msg = str(e)
-                is_stochastic = (level or pose) and ("MOTION_GEN_FAILED" in msg) and (
-                    "INVALID_START_STATE" not in msg and "START_IN_LIMIT_MARGIN" not in msg)
-                if "CONSTRAINT_VIOLATED" not in msg and not (is_stochastic and stochastic_retries < 2):
+                if "CONSTRAINT_VIOLATED" not in str(e):
                     raise PlanError("%s: %s" % (label, e))
-                if is_stochastic:
-                    stochastic_retries += 1
-                why = msg
+                why = str(e)
                 log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
                 continue
             pos[0] = q
@@ -815,7 +818,7 @@ class Arm:
                 continue
             swept = sweep(pos)
             j = int(swept.argmax())
-            max_travel = float(FS.get("max_joint_travel_level_deg", max(float(FS.max_joint_travel_deg), 240.0))
+            max_travel = float(FS.get("max_joint_travel_level_deg", FS.max_joint_travel_deg)
                                if level else FS.max_joint_travel_deg)
             if swept[j] > max_travel:
                 why = "every path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j], max_travel)

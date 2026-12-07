@@ -514,19 +514,10 @@ def retract(robot, arm: Arm, say=None) -> None:
         back_off(arm, Te, Re, float(R_.back_off_mps), "back to the delivery look", say)    # (back the way it came)
     goal = scene.overlook_joints(arm)
     reach = max(math.hypot(*arm.tip()[:2]), math.hypot(*arm.tip(goal)[:2])) + float(R_.reach_margin_m)
-    try:
-        arm.travel(goal, "back to food_detect_start", max_reach_m=reach, carrying=True, short_way=True)
-    except Exception as e:
-        if scene.user_mouth() is not None and any(k in str(e) for k in ("user_head", "user_torso")):
-            log.warning("    back to food_detect_start collided with user boxes (%s): dropping stale user boxes and retrying", e)
-            scene.measured_mouth(None)
-            arm.travel(goal, "back to food_detect_start", max_reach_m=reach, carrying=True, short_way=True)
-        else:
-            raise
-    finally:
-        if scene.user_mouth() is not None:
-            log.info("    back over the bowl: the user's boxes out of the planner's world")
-            scene.measured_mouth(None)
+    arm.travel(goal, "back to food_detect_start", max_reach_m=reach, carrying=True, short_way=True)
+    if scene.user_mouth() is not None:
+        log.info("    back over the bowl: the user's boxes out of the planner's world")
+    scene.measured_mouth(None)
 
 
 def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start_at: str = "swing",
