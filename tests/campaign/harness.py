@@ -125,6 +125,9 @@ def main() -> int:
                hole_size=(0.024, 0.085 * (1.0 - float(LAYOUT.get("held_at", 0.58)))))   # the fingers held at 0.58 (Snorlax)
     q0 = np.asarray(LAYOUT.get("start_q") or scene.captured(LAYOUT.get("start", "home")), float)
     q0 = q0 + np.random.default_rng(int(LAYOUT.get("seed", 0))).normal(0.0, float(LAYOUT.get("start_jitter_deg", 0.0)), 7)
+    if LAYOUT.get("start_offset_deg"):                 # every joint off by exactly this, each its own sign (seeded)
+        sign = np.random.default_rng(int(LAYOUT.get("seed", 0)) + 7).choice([-1.0, 1.0], 7)
+        q0 = q0 + float(LAYOUT["start_offset_deg"]) * sign
     robot = FakeRobot(sc, q0)
     ROBOT.append(robot)
     for k in ("plan_joints", "plan_pose", "set_world", "set_obstacles", "reset_world"):
