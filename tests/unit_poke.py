@@ -146,56 +146,6 @@ class Plan(Site):
         self.assertGreater(poke.changed(poke.thumb(a), poke.thumb(b)), float(cfg.acquisition.poke.stale_grey))
 
 
-class EndMargin(Site):
-    """Snorlax 2026-12-07 20:41-20:44: the rise ended the fork straight down with J6 2.9-4.4 deg from its limit; the
-    wiggle (at least 5.0) was refused at 4 of 6 lifts and, after Stop there, the planner (0.100 rad = 5.7 deg) four
-    times. On this site a piece 30 mm +x, 30 mm -y of the bowl's centre does the same: straight down, J6 3.6 deg."""
-    FAR = (BOWL[0] + 0.03, BOWL[1] - 0.03)
-
-    def test_the_rise_ends_turned_toward_the_scoop_clear_of_the_planners_margin(self):
-        from rammp_feeding import fork_wiggle
-        from rammp_feeding.acquire import end_margin_deg
-        need = end_margin_deg()
-        self.assertAlmostEqual(need, math.degrees(0.1) + 0.5, places=6)        # (the planner's margin, + 0.5)
-        with setting({"food_check.use": True, "food_check.wiggle.use": True}):
-            p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
-            straight, _, _ = poke.rise_path(self.arm, p["poke"][-1], 0.0)
-            self.assertLess(self.arm.margin(straight[-1]), 5.0)                # (as on the robot: inside both)
-            with self.assertRaises(fork_wiggle.Refused):
-                fork_wiggle.plan(self.arm, straight[-1])
-            self.assertLess(p["end_tilt"], 0.0)                                # toward the scoop's -90
-            self.assertGreaterEqual(p["end_tilt"], -float(cfg.acquisition.poke.end_tilt_max_deg))
-            end = p["rise"][-1]
-            self.assertGreaterEqual(self.arm.margin(end), need)
-            fork_wiggle.plan(self.arm, end)                                    # (the wiggle runs there)
-            tilt = math.degrees(math.acos(min(1.0, abs(float(self.arm.tool(end)[1][2, 2])))))
-            self.assertAlmostEqual(tilt, abs(p["end_tilt"]), delta=0.3)
-            self.assertAlmostEqual(float(self.arm.tip(end)[2]), TABLE + RIM_H + 0.09, delta=0.001)
-
-    def test_the_turn_to_level_goes_on_from_the_end_tilt_and_ends_level(self):
-        from rammp_feeding import acquire as acq
-        p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
-        end = p["rise"][-1]
-        T, R = self.arm.tool(end)
-        _, sc = acq.after_plunge(self.arm, end, T, R, acq.Food(0.0, 0.0), with_break=False, pre_deg=p["end_tilt"])
-        _, R_end = self.arm.tool(sc["path"][-1] if "goal" not in sc else sc["goal"])
-        _, R_look = self.arm.tool(self.q)
-        self.assertAlmostEqual(acq.turned_deg(R_end, R_look), -90.0, delta=0.5)   # turn_deg from straight down
-
-    def test_a_motion_ending_inside_the_planners_margin_is_refused(self):
-        from rammp_feeding import acquire as acq
-        p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
-        straight, _, _ = poke.rise_path(self.arm, p["poke"][-1], 0.0)
-        with self.assertRaisesRegex(MoveError, "joint 6 ends at .* from its limit: at least 6.2 wanted"):
-            acq.precheck(self.arm, [("plunge", p["poke"]), ("rise", straight)], "the poke")
-
-    def test_no_end_tilt_within_the_cap_refuses_before_anything_moves(self):
-        with setting({"acquisition.poke.end_tilt_max_deg": 1.0}):
-            with self.assertRaisesRegex(MoveError, "the rise cannot end clear of the joints' limits"):
-                poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
-        self.assertEqual(self.robot.goals, [])
-
-
 class PlanTilted(Plan):
     tilt = 25.0
 
@@ -300,6 +250,56 @@ class Loop(Site):
 
 class LoopTilted(Loop):
     tilt = 25.0
+
+
+class EndMargin(Site):
+    """Snorlax 2026-12-07 20:41-20:44: the rise ended the fork straight down with J6 2.9-4.4 deg from its limit; the
+    wiggle (at least 5.0) was refused at 4 of 6 lifts and, after Stop there, the planner (0.100 rad = 5.7 deg) four
+    times. On this site a piece 30 mm +x, 30 mm -y of the bowl's centre does the same: straight down, J6 3.6 deg."""
+    FAR = (BOWL[0] + 0.03, BOWL[1] - 0.03)
+
+    def test_the_rise_ends_turned_toward_the_scoop_clear_of_the_planners_margin(self):
+        from rammp_feeding import fork_wiggle
+        from rammp_feeding.acquire import end_margin_deg
+        need = end_margin_deg()
+        self.assertAlmostEqual(need, math.degrees(0.1) + 0.5, places=6)        # (the planner's margin, + 0.5)
+        with setting({"food_check.use": True, "food_check.wiggle.use": True}):
+            p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+            straight, _, _ = poke.rise_path(self.arm, p["poke"][-1], 0.0)
+            self.assertLess(self.arm.margin(straight[-1]), 5.0)                # (as on the robot: inside both)
+            with self.assertRaises(fork_wiggle.Refused):
+                fork_wiggle.plan(self.arm, straight[-1])
+            self.assertLess(p["end_tilt"], 0.0)                                # toward the scoop's -90
+            self.assertGreaterEqual(p["end_tilt"], -float(cfg.acquisition.poke.end_tilt_max_deg))
+            end = p["rise"][-1]
+            self.assertGreaterEqual(self.arm.margin(end), need)
+            fork_wiggle.plan(self.arm, end)                                    # (the wiggle runs there)
+            tilt = math.degrees(math.acos(min(1.0, abs(float(self.arm.tool(end)[1][2, 2])))))
+            self.assertAlmostEqual(tilt, abs(p["end_tilt"]), delta=0.3)
+            self.assertAlmostEqual(float(self.arm.tip(end)[2]), TABLE + RIM_H + 0.09, delta=0.001)
+
+    def test_the_turn_to_level_goes_on_from_the_end_tilt_and_ends_level(self):
+        from rammp_feeding import acquire as acq
+        p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+        end = p["rise"][-1]
+        T, R = self.arm.tool(end)
+        _, sc = acq.after_plunge(self.arm, end, T, R, acq.Food(0.0, 0.0), with_break=False, pre_deg=p["end_tilt"])
+        _, R_end = self.arm.tool(sc["path"][-1] if "goal" not in sc else sc["goal"])
+        _, R_look = self.arm.tool(self.q)
+        self.assertAlmostEqual(acq.turned_deg(R_end, R_look), -90.0, delta=0.5)   # turn_deg from straight down
+
+    def test_a_motion_ending_inside_the_planners_margin_is_refused(self):
+        from rammp_feeding import acquire as acq
+        p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+        straight, _, _ = poke.rise_path(self.arm, p["poke"][-1], 0.0)
+        with self.assertRaisesRegex(MoveError, "joint 6 ends at .* from its limit: at least 6.2 wanted"):
+            acq.precheck(self.arm, [("plunge", p["poke"]), ("rise", straight)], "the poke")
+
+    def test_no_end_tilt_within_the_cap_refuses_before_anything_moves(self):
+        with setting({"acquisition.poke.end_tilt_max_deg": 1.0}):
+            with self.assertRaisesRegex(MoveError, "the rise cannot end clear of the joints' limits"):
+                poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+        self.assertEqual(self.robot.goals, [])
 
 
 if __name__ == "__main__":
