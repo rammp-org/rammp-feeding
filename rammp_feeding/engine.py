@@ -420,7 +420,10 @@ class Feeding(CapabilityEngine):
                                                 self._belief.get("repeat", 0))
             buttons = [FEED_BUTTON, FINISH_BUTTON] if first else [NEW_BUTTON, SAME_BUTTON, FINISH_BUTTON]
             buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
+            self._prepare(robot, arm)                            # (acquisition.sequence poke: planned meanwhile)
             tapped = ui.ask(text, buttons, timeout_s=poll_s)
+            if tapped in (FINISH_BUTTON["button_id"], SAME_BUTTON["button_id"]):
+                self._unprepare()                                # (no new piece: the plan and its view dropped)
             if tapped in {b["button_id"] for b in buttons}:          # (the label data: what was pressed, believing)
                 record.event("bite_choice", button=tapped, default=default, ended=ended, food_check=food,
                              holding=getattr(self, "_holding", None), bites=bites)
@@ -680,6 +683,7 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.deliver import deliver
         from rammp_feeding import food_check, fork, record, sensing
         from rammp_feeding.arm import MoveError, PlanError
+        from rammp_feeding import poke
         N = cfg.node
         found_s = 0.0
         if not self._meal:                                  # the meal's first bite: its bowl found first (never the
@@ -690,9 +694,17 @@ class Feeding(CapabilityEngine):
         if self._holding:                                   # the food still on the fork: present it again
             self._recover(robot, arm, to_bowl=False)
         else:
-            if self._pick_checked(robot, arm, step, scene, acquire, back_over, perceive_target, record, fork,
-                                  MoveError):
-                return {"bite_taken": False, "bowl_empty": True}
+            try:
+                if self._pick_checked(robot, arm, step, scene, acquire, back_over, perceive_target, record, fork,
+                                      MoveError):
+                    return {"bite_taken": False, "bowl_empty": True}
+            finally:
+                self._unprepare()                            # (a plan not used: dropped with its view)
+            if poke.on():                                    # the fork straight down over the bowl, food on it: the
+                try:                                         # turn to level and the lift, as the scoop ends today
+                    poke.level(arm)
+                except MoveError as e:
+                    self._fell_back("pickup_retry", "level", e, robot, arm)
             self._holding = True
         stage_dir = record.stage("deliver")
         info = {}
@@ -767,9 +779,89 @@ class Feeding(CapabilityEngine):
                 raise EngineError("pickup_failed", "the fork came up empty and the arm could not get back over the "
                                   "bowl", recoverable=False)
 
+    def _prepare(self, robot, arm) -> None:
+        """acquisition.sequence poke: while the question is on the screen, the next piece found and its poke planned
+        (poke.Prepared: its own thread, nothing moved), the wrist view up showing the pieces -- where the next press
+        picks a new piece (the fork not believed to hold one) and the arm is at food_detect_start. Kept across
+        re-asks; dropped (_unprepare) at Finish or Same, or once the bite's pick-up is done."""
+        from rammp_feeding import poke, record, scene
+        if not poke.on() or getattr(self, "_prep", None) is not None or getattr(self, "_holding", False):
+            return
+        try:
+            if not scene.is_at_food_detect_start(arm):
+                return
+            record.bite()
+            self._prep_view = self._new_wrist_view(robot, arm)
+            if self._prep_view is not None:
+                self._prep_view.look()
+            self._prep = poke.Prepared(robot, arm, self._prep_view, out_of=lambda: record.stage("perceive"))
+        except Exception as e:  # noqa: BLE001                (planned at the press instead)
+            log.warning("  poke: not prepared before the press (%s: %s)", type(e).__name__, e)
+
+    def _unprepare(self) -> None:
+        prep, view = getattr(self, "_prep", None), getattr(self, "_prep_view", None)
+        self._prep = self._prep_view = None
+        if prep is not None:
+            prep.stop()
+        if view is not None:
+            view.close()
+
+    def _poke_up(self, robot, arm, step, view, perceive_target, record, fork, MoveError) -> bool:
+        """acquisition.sequence poke's pick-up: the plan made before the press where it still holds (poke.Prepared;
+        the first pick-up after a press only), else the piece found and planned now; the ring on it, OVER, the poke,
+        the rise with the tilt -- ending with the fork straight down, the tips over the bowl, for the wiggle
+        (_pick_checked) and then the turn to level (_feed). True: the bowl is empty."""
+        from rammp_feeding import poke, scene, wrist_view
+        prep = getattr(self, "_prep", None)
+        self._prep = None
+        p, why = prep.take() if prep is not None else (None, "not planned ahead")
+        record.event("poke_ready", ahead=p is not None, why=why)
+        if p is not None:
+            log.info("  [start_meal] poke: planned before the press, %.1f s ago", time.time() - p["t"])
+            target = p["target"]
+        else:
+            log.info("  [start_meal] poke: looked and planned at the press (%s)", why)
+            if not scene.is_at_food_detect_start(arm):
+                step("over", 0.05, "Moving over the bowl")
+                self._recover(robot, arm)
+                if not self._back_over_bowl(robot, arm):
+                    raise MoveError("not over the bowl -- not poking")
+            step("perceive", 0.1, "Finding the food" if view is None else wrist_view.LOOKING)
+            if view is not None:
+                view.look()
+            try:
+                rc, target = perceive_target(robot, arm)
+            except (MoveError, RuntimeError, ValueError) as e:
+                self._fell_back("pickup_retry", "perceive", e, robot, arm)
+            if rc == 3:
+                return True
+            if rc != 0:
+                self._belief = {"ended": "no_pickable_piece", "food": None}
+                raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
+        self._last_target = target                               # (where it aimed: fork_wiggle's retries)
+        if view is not None:
+            view.aim(target)                                     # (the yellow ring, at once)
+        step("acquire", 0.25, "Picking up the food" if view is None else wrist_view.AIMING)
+        try:
+            fork.check_held(self._gripper().position, "before the plunge", then="stopped, nothing moved toward the food")
+            arm.fingers = self._gripper().position
+            if p is None:
+                p = poke.plan(robot, arm, target)
+            poke.run(robot, arm, p, record.stage("acquire"))
+        except (fork.ForkLost, fork.LiftRecovered):
+            raise
+        except (MoveError, RuntimeError, ValueError) as e:           # (refused before moving, or a guard's stop)
+            if isinstance(e, MoveError) and arm.fingers_unfit():
+                raise
+            self._fell_back("pickup_retry", "acquire", e, robot, arm)
+        return False
+
     def _pick_up(self, robot, arm, step, view, scene, acquire, back_over, perceive_target, record, fork, MoveError):
         """A new piece found and picked up (the bite's first half), the wrist view told what it shows as it goes.
-        True: the bowl is empty (nothing picked up)."""
+        True: the bowl is empty (nothing picked up). acquisition.sequence poke: _poke_up."""
+        from rammp_feeding import poke
+        if poke.on():
+            return self._poke_up(robot, arm, step, view, perceive_target, record, fork, MoveError)
         if not scene.is_at_food_detect_start(arm):
             step("over", 0.05, "Moving over the bowl")
             self._recover(robot, arm)
@@ -805,7 +897,15 @@ class Feeding(CapabilityEngine):
 
     def _wrist_view(self, robot, arm):
         """This bite's wrist view (rammp_feeding/wrist_view.py), or None: node.wrist_view.use off, no action's UI, or
-        it could not start (logged; the bite goes on without it)."""
+        it could not start (logged; the bite goes on without it). The one up since the question (poke's _prepare):
+        that one, once."""
+        view = getattr(self, "_prep_view", None)
+        if view is not None:
+            self._prep_view = None
+            return view
+        return self._new_wrist_view(robot, arm)
+
+    def _new_wrist_view(self, robot, arm):
         from rammp_feeding import wrist_view
         run_ui = getattr(self, "_run_ui", None)
         if run_ui is None or not wrist_view.on():

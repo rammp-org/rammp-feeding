@@ -335,6 +335,33 @@ force:                          # the arm driver's own estimate of the force on 
                                 # this was before (force.touch.along_n) stopped it 9-10 mm above the table
 
 acquisition:
+  sequence: classic             # classic: OVER, the under-tip depth read, the two-speed plunge, (the break,) the scoop, as
+                                # before. poke (rammp_feeding/poke.py): the bite found and planned while the question is
+                                # on the screen; at the press OVER, one quick straight poke to the floor bound, the
+                                # rise with the break's tilt in it, the food check at its top, then the turn to level
+  poke:                         # acquisition.sequence poke
+    fast_mps: 0.12              # down at this ...
+    slow_mps: 0.03              # ... to slow_zone_m above the floor bound, this from there: the force along the fork
+    slow_zone_m: 0.025          # stops it within ~2.5 mm at 0.03 (the observer's 25-40 ms and trip_samples' 40 ms),
+                                # ~10 mm at 0.12 -- a table 15 mm higher than the site's still met slowly
+    ease_m: 0.010               # the change of speed, a smoothstep this long
+    ramp_m: 0.030               # from ramp_start_frac of the speed up to it (and the rise's in and out)
+    ramp_start_frac: 0.25
+    above_food_n: 3.0           # the force back up the fork (moving baseline, force.moving): stopped above the
+                                # piece's top as perceive read it (the rim, a wrong reading) ...
+    in_food_n: 8.0              # ... under it: the floor met (ends there). Snorlax 2026-12-06 plunges (joint torques):
+                                # a piece pierced moved it 2-5 N, the floor met at 0.008 m/s 10-20 N
+    persist_floor: true         # the floor met kept for the meal (scene_state.json bowl_floor_touched): later pokes
+                                # end over it
+    rise_mps: 0.10              # the rise to the tips acquisition.scoop.turn_after_tip_clears_m over the bowl's top
+    top_clear_m: 0.03           # (where that is null: this) ...
+    tilt_deg: null              # ... the fork turned this about its tips on the way (null: acquisition.break.turn_deg)
+    tilt_up_m: 0.015            # over the first this of the rise (the pry) ...
+    tilt_back_frac: 0.6         # ... and back to straight down by this fraction of it
+    redetect_s: 2.0             # before the press: the view over the bowl compared this often, planned again on a change
+    stale_grey: 6.0             # ... the mean grey difference (0-255, a 64 x 64 thumbnail) that is a change
+    max_age_s: 120.0            # a plan older than this planned again at the press
+    under_read: false           # true: the under-tip depth read at OVER kept (the poke still to the floor bound)
   over_speed_mps: 0.15
   plunge:
     fast_mps: 0.050
