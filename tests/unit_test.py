@@ -2374,6 +2374,91 @@ class OurPathsChecked(unittest.TestCase):
         self.assertLess(g.max_step(self.arm.q(), near), 0.1)
         self.assertEqual([d.get("then") for k, d in events if k == "replan"], ["direct"])
 
+    START = ("cuRobo found no collision-free path: MotionGenStatus.INVALID_START_STATE_WORLD_COLLISION: the start state "
+             "collides with the world (or exceeds limits) -- check the world config against where the arm actually is. "
+             "[start collides with seat/armrest (3 mm)] [world: 38 boxes]")
+
+    def test_a_start_a_little_inside_the_seat_steps_onto_home_and_plans_from_there(self):
+        """The arm resting 0.5 deg off home on every joint (tracking error), 0-3 mm inside the planner's padded seat:
+        planned from home instead, a straight joint step onto home first, run as one path (event start_escape)."""
+        from unittest import mock
+        from rammp_feeding import record
+        from rammp_feeding.ros import RobotError
+        home = np.array(scene.captured("home"))
+        q0 = home + 0.5 * np.array([1, -1, 1, -1, 1, -1, 1])
+        self.robot.raw = np.radians(q0)
+        goal = list(home + [20.0, -10.0, 0, 15.0, 0, 10.0, 0])
+        real, starts, events = self.robot.plan_joints, [], []
+
+        def plan(q, g, *a, **k):
+            starts.append(np.array(q, float))
+            if g_max(q, home) > 0.1:
+                raise RobotError(self.START)
+            return real(q, g, *a, **k)
+        g_max = g.max_step
+        with mock.patch.object(self.robot, "plan_joints", plan), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            self.arm.travel(goal, "fork_look")
+        self.assertEqual(len(starts), 2)
+        self.assertLess(g.max_step(starts[1], home), 1e-6)                   # (planned from home)
+        self.assertLess(g.max_step(self.arm.q(), goal), 0.1)
+        esc = [d for k, d in events if k == "start_escape"]
+        self.assertEqual(len(esc), 1)
+        self.assertEqual(esc[0]["onto"], "home")
+        self.assertEqual(esc[0]["hits"], [("seat/armrest", 3.0)])
+
+    def test_every_nudged_ask_refused_by_post_validation_plans_from_home(self):
+        """2026-12-07 campaign, home + 1 deg on every joint: the move to fork_look refused by post-validation (J2 25.8 >
+        25 rad/s^2) on all three asks -- the same start, the same answer. From home, 1 deg away, it plans: a straight
+        step onto home first (start_escape.on_validation)."""
+        from unittest import mock
+        from rammp_feeding import arm as arm_module, record
+        from rammp_feeding.ros import RobotError
+        FS = arm_module.M["free_space"]
+        home = np.array(scene.captured("home"))
+        self.robot.raw = np.radians(home + 1.0 * np.array([1, -1, 1, -1, 1, -1, 1]))
+        self.arm._settled = None
+        goal = list(home + [20.0, -10.0, 0, 15.0, 0, 10.0, 0])
+        real, starts, events = self.robot.plan_joints, [], []
+
+        def plan(q, g_, *a, **k):
+            starts.append(np.array(q, float))
+            if g.max_step(q, home) > 0.1:
+                raise RobotError(self.ACCEL)
+            return real(q, g_, *a, **k)
+        with mock.patch.dict(FS, {"validation_replans": 2}), mock.patch.object(self.robot, "plan_joints", plan), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            self.arm.travel(goal, "fork_look")
+        self.assertEqual(len(starts), 4)                                     # (3 asks from here, 1 from home)
+        self.assertLess(g.max_step(self.arm.q(), goal), 0.1)
+        self.assertEqual([d["why"] for k, d in events if k == "start_escape"], ["post_validation"])
+
+    def test_a_deep_start_another_layer_or_no_clear_pose_near_is_still_refused(self):
+        """Refused as before (PlanError, nothing moved): 12 mm into the seat (past start_escape.max_mm), a start in a
+        box of the scene (the bowl's, not a chair layer), or home 3 deg away (past max_deg)."""
+        from unittest import mock
+        from rammp_feeding.arm import PlanError
+        from rammp_feeding.ros import RobotError
+        home = np.array(scene.captured("home"))
+        for off, msg in ((0.5, self.START.replace("(3 mm)", "(12 mm)")),
+                         (0.5, self.START.replace("seat/armrest", "scene/bowl_0")),
+                         (3.0, self.START)):
+            self.robot.raw = np.radians(home + off * np.array([1, -1, 1, -1, 1, -1, 1]))
+            self.arm._settled = None
+            q_before = self.arm.q()
+            with mock.patch.object(self.robot, "plan_joints",
+                                   lambda *a, **k: (_ for _ in ()).throw(RobotError(msg))):
+                with self.assertRaisesRegex(PlanError, "INVALID_START"):
+                    self.arm.travel(list(home + [20.0, 0, 0, 0, 0, 0, 0]), "fork_look")
+            self.assertLess(g.max_step(self.arm.q(), q_before), 1e-6)       # (nothing moved)
+
+    def test_the_start_refusal_is_read_box_by_box(self):
+        from rammp_feeding.arm import start_collision
+        self.assertEqual(start_collision(self.START), [("seat/armrest", 3.0)])
+        self.assertEqual(start_collision(self.START.replace("(3 mm)]", "(3 mm), person/lap (1 mm)]")),
+                         [("seat/armrest", 3.0), ("person/lap", 1.0)])
+        self.assertEqual(start_collision("MotionGenStatus.IK_FAIL"), [])
+
 
 class Setup(unittest.TestCase):
     def test_setup_captures_each_pose_and_skips_what_it_is_told(self):
@@ -3079,6 +3164,31 @@ class CliHomeHeld(unittest.TestCase):
     def test_home_holding_the_fork_is_the_meals_fork(self):
         self.assertEqual(self.run_home(True), [None])
 
+
+
+class WayBackViaLook(unittest.TestCase):
+    def test_the_way_back_refused_by_our_floor_goes_up_to_fork_look_first(self):
+        """2026-12-07 campaign zf05 r0095: every plan of the way back over the holder from food_detect_start took the
+        tip under our floor (the planner does not see the fork), 11 of 20 runs left the fork held. Up to fork_look
+        first, then once more; any other refusal raised as it came."""
+        from unittest import mock
+        from rammp_feeding import fork
+        from rammp_feeding.arm import PlanError
+        floor = PlanError("back over the holder: the path takes the fork tip to z 0.231 at (0.530, -0.177), under the "
+                          "floor there (0.231) -- not moving")
+        arm, calls = mock.Mock(), []
+        arm.q.return_value = [0.0] * 7
+        move = mock.Mock(side_effect=[floor, None])
+        with mock.patch.object(fork.scene, "captured", return_value=[1.0] * 7), \
+                mock.patch("rammp_feeding.cli.home_tilt_cap", return_value=None):
+            fork._or_via_look(arm, move)
+            self.assertEqual(move.call_count, 2)
+            self.assertEqual(arm.travel.call_args[0][1], "up to fork_look first")
+            other = mock.Mock(side_effect=PlanError("back over the holder: IK_FAIL -- not moving"))
+            arm.travel.reset_mock()
+            with self.assertRaisesRegex(PlanError, "IK_FAIL"):
+                fork._or_via_look(arm, other)
+            arm.travel.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

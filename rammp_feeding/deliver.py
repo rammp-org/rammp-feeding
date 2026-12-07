@@ -45,15 +45,18 @@ def swing(arm: Arm) -> None:
     until clear (acquire.rise_clear: guarded steps, capped) and planned once more (Snorlax 2026-12-07 15:07: the bite
     failed there with the food on the fork)."""
     from rammp_feeding.acquire import rise_clear, start_in_world
-    try:
-        _swing(arm)
-    except PlanError as e:
-        if not start_in_world(e):
-            raise
-        log.info("    swing to the user: the start inside the planner's padded fork stand: up first, then again")
-        if rise_clear(arm) <= 0.0:
-            raise
-        _swing(arm)
+    risen = 0.0
+    while True:
+        try:
+            return _swing(arm)
+        except PlanError as e:
+            if not start_in_world(e):
+                raise
+            log.info("    swing to the user: the start inside the planner's padded fork stand: up first, then again")
+            up = rise_clear(arm, refused=e, already_m=risen)
+            if up <= 0.0:                            # (at acquisition.scoop.extra_lift_max_m in all: refused)
+                raise
+            risen += up
 
 
 def _swing(arm: Arm) -> None:

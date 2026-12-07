@@ -231,6 +231,14 @@ motion:
     validation_nudge_m: 0.003   # exact joints after), a pose goal this x the attempt higher (settled onto its pose after)
     validation_direct_deg: 3.0  # a joint goal this near refused so: a straight joint line onto it, checked as our own
                                 # paths (the planner's resampled timing overshoots on short moves every time)
+    start_escape:               # a start the planner refuses for lying a little inside its static chair layers
+      use: true                 # (INVALID_START_STATE_WORLD_COLLISION "start collides with seat/armrest (3 mm)": the
+      layers: [seat, person]    # arm resting off home by its tracking error, 0.3-0.5 deg is normal): planned from the
+      max_mm: 10.0              # nearest clear pose instead -- a captured pose in poses, or the last planned move's end
+      max_deg: 2.0              # -- at most max_deg away, a straight joint step onto it first (one path, checked and
+      poses: [home]             # guarded as every path). Only these layers, none deeper than max_mm (event start_escape)
+      on_validation: true       # also a plan the planner's post-validation refuses for speed/acceleration on every
+                                # nudged ask (validation_replans) from here: planned from the pose the same way
     short_way_slack_deg: 30     # travel(short_way): the tool's bearing from the base turning within this of the short way
     retrace_onto_deg: 30        # Arm.retrace: from this far off a path's end (joints), a joint line onto it first
     check_step_deg: 0.5         # a planned path is checked as it will run: sampled this finely on the furthest joint
@@ -454,7 +462,8 @@ acquisition:
                                 # if lift_m ends the rise sooner
     extra_lift_max_m: 0.10      # the most the lift goes past where it would end to clear the planner's padded world
                                 # (acquisition.precheck.planner_margin_m), and the most a rise after a swing refused for
-                                # its start in the fork's stand goes up (acquire.rise_clear) ...
+                                # its start in the fork's stand goes up (acquire.rise_clear: at least the planner's
+                                # reported depth + planner_margin_m, again if refused again, this in all) ...
     extra_lift_step_m: 0.01     # ... in steps of this
     plan_level: false           # OFF by default. true (with turn_after_tip_clears_m): a scoop the arm cannot follow
                                 # from where it starts (joint 6 at its limit), or whose scoop or lift takes a limited

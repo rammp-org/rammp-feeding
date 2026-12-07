@@ -433,6 +433,26 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   `validation_nudge_m` (0.003) x the attempt. A joint goal within `validation_direct_deg` (3.0) refused so is a straight
   joint line onto it, checked as our own paths are (event `replan`, `then: direct`). Never for a collision, the hold
   (`CONSTRAINT_VIOLATED` has its own, `replans`), a position limit or a discontinuity.
+- `motion.free_space.start_escape` (`use` true, `layers` [seat, person], `max_mm` 10, `max_deg` 2, `poses` [home]):
+  a start the planner refuses as `INVALID_START_STATE_WORLD_COLLISION` only for boxes of those static chair layers
+  ("start collides with seat/armrest (3 mm)"), none deeper than `max_mm`, is planned from the nearest clear pose
+  instead: a captured pose in `poses`, or the last planned move's end, at most `max_deg` away. A straight joint step
+  onto it is put first, and the step and the plan run as one path, checked and guarded as every path is (event
+  `start_escape`). The arm resting 0.3-0.5 deg off home (tracking error) puts it 0-3 mm into the seat's padding at home;
+  without this, the first move of an action is refused with no planned way out. Any deeper start, another layer, or
+  no clear pose that near: refused as before. With `on_validation` (true) the same goes for a plan the planner's
+  post-validation refuses for speed or acceleration on every nudged ask (`validation_replans`) from here: from home
+  + 1 deg on every joint, the move to fork_look was refused three times (J2 25.8 > 25 rad/s^2), and from home it
+  plans. Rammp-drinking plans through the same `Arm`, so it gets this too.
+- `utensil.pick.back_via_look` (true): when every plan of the fork's way back over its holder is refused by our tip
+  floor, the arm goes up to `fork_look` first (the pick's own look, as the seat's put-back goes) and then plans that
+  move once more (event `fork_way_back`, route `via fork_look`). The planner keeps the arm off its boxes but does not
+  see the fork (RAMMP-CuRobo has no held-object attach, rammp-org/RAMMP-CuRobo#88): from `food_detect_start` its paths
+  took the tip 2-6 mm under our floor on every replan in 11 of 20 runs of one layout, and the fork stayed held.
+- A swing refused because its start is in the padded fork stand rises at least the planner's reported depth +
+  `acquisition.precheck.planner_margin_m` (`acquire.rise_clear`), and rises again if refused again, up to
+  `acquisition.scoop.extra_lift_max_m`. Our own spheres had read 12 mm clear where the planner said 0 mm, so nothing
+  rose and the bite failed with food on the fork.
 - `reach.before_pick_tolerance_m` (0.0): `start_meal` judges the tapped bowl (`perception.bowl_from_selection`) with
   the reach chain before the fork is picked, and refuses `bowl_out_of_reach` (nothing moved, nothing held, which way
   and how far to move) where the move into reach is longer than this.

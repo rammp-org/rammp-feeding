@@ -1172,7 +1172,7 @@ class Feeding(CapabilityEngine):
             try:
                 arm.travel(scene.overlook_joints(arm), "back to food_detect_start")
             except PlanError as e:                      # (a start inside the planner's padded stand: up, once more)
-                if not start_in_world(e) or rise_clear(arm) <= 0.0:
+                if not start_in_world(e) or rise_clear(arm, refused=e) <= 0.0:
                     raise
                 arm.travel(scene.overlook_joints(arm), "back to food_detect_start")
             return True
