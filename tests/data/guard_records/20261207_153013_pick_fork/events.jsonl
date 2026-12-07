@@ -1,0 +1,3 @@
+{"label": "into the opening", "planned_s": 3.21, "seconds": 3.29, "outcome": "joint 4 torque stepped 8.43 -> 4.78 N.m -- something is in contact", "t": 1796657429.597, "kind": "move"}
+{"label": "into the opening", "planned_s": 3.21, "seconds": 3.28, "outcome": "joint 4 torque stepped 8.44 -> 5.22 N.m -- something is in contact", "t": 1796657451.157, "kind": "move"}
+{"label": "into the opening", "planned_s": 3.21, "seconds": 3.23, "outcome": "done", "t": 1796657475.763, "kind": "move"}
