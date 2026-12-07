@@ -4,7 +4,7 @@ why: |
   limit) and the action failed. motion.free_space.validation_replans asks again only for that refusal (never
   collision, the hold, a position limit or a discontinuity), each an event replan, each a different request (the
   goal nudged: the planner reseeds per request, so the same request comes back refused the same). On by default
-  since 0.8.39; this preset is the default.
+  since 0.8.40; this preset is the default.
 set:
   record.enabled: true
   motion.free_space.validation_replans: 2

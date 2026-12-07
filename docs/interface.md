@@ -425,7 +425,7 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   frame and its own depth median): the centres' median, the long sides averaged once turned the notch's way; refused
   where fewer than `back_look.min_found` (null: more than half) find it. Each look recorded (`rim.json`, `rim1.json`,
   ...), their combination in `rim_looks.json` with the time taken (event `rim_looks`).
-- `motion.free_space.validation_replans` (2 since 0.8.39, was 0): a plan the planner's own post-validation refuses for
+- `motion.free_space.validation_replans` (2 since 0.8.40, was 0): a plan the planner's own post-validation refuses for
   nothing but joints' speeds or accelerations past their limits (`LIBRARY_VALIDATION_FAILED`) is asked for again, at
   most this often (event `replan`), each time a different request: the planner reseeds per request
   (`reseed_each_plan`), so the same request comes back refused the same. A joint goal is nudged by
