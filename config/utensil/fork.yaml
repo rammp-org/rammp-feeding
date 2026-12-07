@@ -105,7 +105,9 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # acquisition.precheck.arm_links; the planner pads its own): null, as every box of ours
                                 # (motion.free_space.utensil_padding_m, 0.01) -- with the holder's own outline, its wall
                                 # is in the box and the padding stands in for nothing but the outline's own error
-  gripper_closed: 1.0           # the fingers closed to go into the opening, and to let go of the fork (0 open .. 1 closed)
+  gripper_closed: 0.9           # the fingers closed to go into the opening, and to let go of the fork (0 open .. 1 closed).
+                                # 0.9: the foam grip pads just meet without loading the gripper fingers; 1.0 squeezes the
+                                # pads into the fingers and a finger broke in testing (the arm panel's 90% slider is this)
   gripper_open: 0.0             # the fingers opened inside the opening: the hold
   gripper_speed: 0.2            # the fingers' speed, a fraction of the 2F-85's fastest ...
   gripper_force: 0.1            # ... and its current ceiling, a fraction (the lowest that still holds the block from
