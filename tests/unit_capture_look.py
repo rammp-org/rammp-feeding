@@ -149,6 +149,73 @@ class Captured(unittest.TestCase):
         self.assertRegex("\n".join(logs.output), r"turned [+-]15 deg about the bowl instead")
         self.assertEqual([k for k, _ in events], ["overlook_fallback"])
 
+    def test_the_fork_held_and_a_fork_look_reading_each_look_lifted_and_found_fast(self):
+        """2026-12-07 02:16 on the robot: the bowl read from fork_look (its error 0.03 m: the floor over the bowl 0.269)
+        with the fork held put the tines at 0.257, "the tip under our floor" at every azimuth, and the sweep and the
+        reach search took 60 s to refuse. Now: backed off along the camera's line of sight to the bowl, each in well under a second."""
+        o0, R0 = scene.camera_pose(self.arm, ALEX)
+        px0 = np.array(self.arm.cam.pixel(R0.T @ (np.array([*BOWL, TABLE]) - o0)), float)
+        for xy in ((0.545, -0.077), BOWL, (0.48, -0.18)):
+            (state_dir() / "scene_state.json").write_text(json.dumps(dict(
+                bowl_xy=list(xy), table_z=TABLE, bowl_top_z=TABLE + 0.056, rim_radius_m=0.055, t=time.time(),
+                source="fork_look")))
+            self.assertAlmostEqual(scene.workspace()["error_m"], 0.03)
+            scene._CAPTURED.clear()
+            T, R = scene.captured_goal(self.arm, xy)
+            tip = T + R @ self.arm.tip_tool
+            self.assertLess(tip[2], scene.tip_floor(tip[0], tip[1]))                # (as posed: under our floor)
+            t0 = time.monotonic()
+            with self.assertLogs("rammp", "INFO") as logs:
+                got = scene.capture_look(self.arm, xy)
+            self.assertLess(time.monotonic() - t0, 0.3)
+            self.assertEqual(got["azimuth_deg"], 0.0)
+            self.assertGreater(got["lifted_m"], 0.005)
+            self.assertLess(got["lifted_m"], 0.03)
+            self.assertRegex("\n".join(logs.output), r"\d+ mm further back from it")
+            tip = self.arm.tip(got["q"])
+            self.assertGreaterEqual(tip[2], scene.tip_floor(tip[0], tip[1]))
+            o, Rc = scene.camera_pose(self.arm, got["q"])
+            px = np.array(self.arm.cam.pixel(Rc.T @ (np.array([*xy, TABLE]) - o)), float)
+            self.assertLess(float(np.linalg.norm(px - px0)), 1.0)                   # (backed off along its sight line)
+            t0 = time.monotonic()
+            self.assertIsNone(reach.chain(self.arm, xy))
+            self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_the_offset_is_the_bowls_and_the_tables_move(self):
+        T0, R0 = self.arm.tool(ALEX)
+        for xy, tz in (((0.545, -0.077), TABLE), ((0.48, -0.18), TABLE), ((0.60, -0.10), TABLE + 0.015)):
+            with setting({"workspace.table_height_m": tz}):
+                T, R = scene.captured_goal(self.arm, xy)
+            np.testing.assert_allclose(T - T0, [xy[0] - BOWL[0], xy[1] - BOWL[1], tz - TABLE], atol=1e-12)
+            np.testing.assert_allclose(R, R0, atol=1e-12)
+
+    def test_the_reach_search_stops_within_its_budget(self):
+        def slow(arm, xy):
+            time.sleep(0.05)
+            return "no"
+        t0 = time.monotonic()
+        with setting({"reach.search_s": 0.5}), self.assertLogs("rammp", "WARNING") as logs:
+            self.assertIsNone(reach.nearest(self.arm, BOWL, goes=slow))
+        self.assertLess(time.monotonic() - t0, 0.8)
+        self.assertRegex("\n".join(logs.output), "stopped looking")
+
+    def test_a_reading_whose_look_does_not_go_is_read_again_from_where_the_view_was_posed(self):
+        from rammp_feeding import cli
+        far = (0.95, -0.40)
+        bowl_at(far)
+        goals = []
+        self.arm.travel = lambda goal, label, **k: goals.append((label, list(goal)))
+
+        def refine(robot, arm):                                    # (the wrist camera: the bowl where it really is)
+            bowl_at(BOWL)
+        with mock.patch("rammp_feeding.scene_camera.refine", refine), \
+                mock.patch("rammp_feeding.scene_camera.skip_wrist_look", lambda: None), \
+                self.assertLogs("rammp", "WARNING") as logs:
+            cli.detect(self.robot, self.arm)
+        self.assertRegex("\n".join(logs.output), r"looking from where the view was posed")
+        self.assertEqual([g[0] for g in goals], ["to look at the bowl", "to food_detect_start"])
+        np.testing.assert_allclose(goals[0][1], scene.overlook_joints(self.arm, BOWL), atol=1e-9)
+
     def test_no_reference_in_the_capture_is_said(self):
         (state_dir() / "overlook.json").write_text(json.dumps(dict(joints_deg=ALEX)))
         with self.assertRaisesRegex(RuntimeError, "overlook.json has no bowl_xy and table_z"):
