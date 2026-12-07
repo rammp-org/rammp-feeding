@@ -139,6 +139,8 @@ def planner_timing(pos, times, vmax: float, amax: float) -> tuple[list[np.ndarra
     """The planner's own timed path (smooth by construction), stretched evenly until no joint passes vmax (deg/s) or amax
     (deg/s^2): (points, durations); None without usable times. (smooth_timing through a planned path's waypoints stops
     a joint at every small turn back: whole moves slowed to minutes.)"""
+    if times is None:                                      # (a straight joint line of ours: no planner timing)
+        return None
     P = [np.asarray(pos[0], float)]
     for q in pos[1:]:                                      # unwrapped
         P.append(P[-1] + joint_delta(P[-1], q))
@@ -827,19 +829,40 @@ class Arm:
     def _plan(self, q, goal, label: str, level: bool, pose: bool):
         """One answer from the shared planner (to goal's tool pose with level or pose, else its joints): (positions,
         times). Its post-validation refusing the path only for a joint's speed or acceleration past its limit
-        (post_validation_limits): asked again, at most motion.free_space.validation_replans times (0: never), each logged
-        and recorded (replan); any other refusal raised as it came."""
+        (post_validation_limits): asked again, at most motion.free_space.validation_replans times (0: never), each a
+        DIFFERENT request -- the same one gets the same plan back (the planner reseeds per request, reseed_each_plan:
+        2026-12-07 campaign, 6 of 6 refusals repeated exactly) -- the goal nudged by validation_nudge_deg (a joint goal;
+        travel settles onto the exact joints after) or validation_nudge_m (a pose goal, along its vertical; settle_pose
+        after). A move within validation_direct_deg of a joint goal the planner refuses so: a straight joint line
+        onto it, checked as our own paths are (short moves: the planner's resampled timing overshoots its acceleration
+        limit on every try, 1-3 deg moves home 0 of 20 in the campaign). Each logged and recorded (replan); any other
+        refusal raised as it came."""
         FS = M.free_space
         n = int(FS.get("validation_replans", 0) or 0)
+        nudge_deg = float(FS.get("validation_nudge_deg", 0.3) or 0.0)
+        nudge_m = float(FS.get("validation_nudge_m", 0.003) or 0.0)
         for k in range(n + 1):
             try:
-                return (self.robot.plan_pose(q, *self.tool(goal), float(FS.timeout_s), hold=1 if level else 0)
-                        if level or pose else self.robot.plan_joints(q, goal, float(FS.timeout_s)))
+                if level or pose:
+                    T, R = self.tool(goal)
+                    T = np.asarray(T, float) + np.array([0.0, 0.0, nudge_m * k])
+                    return self.robot.plan_pose(q, T, R, float(FS.timeout_s), hold=1 if level else 0)
+                g = np.asarray(goal, float) + nudge_deg * k * _NUDGE
+                return self.robot.plan_joints(q, list(g), float(FS.timeout_s))
             except RuntimeError as e:
-                if k >= n or not post_validation_limits(str(e)):
+                if not post_validation_limits(str(e)):
                     raise
-                log.info("    %-28s asked again (%d of %d): the planner's post-validation refused its path (%s)",
-                         label, k + 1, n, e)
+                direct = float(FS.get("validation_direct_deg", 0.0) or 0.0)
+                if not (level or pose) and max_step(q, goal) <= direct:
+                    log.info("    %-28s the planner's post-validation refused a %.1f deg move (%s): a straight joint "
+                             "line onto it instead", label, max_step(q, goal), e)
+                    record.event("replan", label=label, why="post_validation", attempt=k + 1, of=n, message=str(e),
+                                 then="direct")
+                    return np.array([list(q), list(goal)], float), None
+                if k >= n:
+                    raise
+                log.info("    %-28s asked again (%d of %d), the goal nudged: the planner's post-validation refused its "
+                         "path (%s)", label, k + 1, n, e)
                 record.event("replan", label=label, why="post_validation", attempt=k + 1, of=n, message=str(e))
         raise AssertionError("unreachable")
 
@@ -954,6 +977,9 @@ class Arm:
 
 
 LIMIT_PROBLEM = re.compile(r"^\S+ (velocity|acceleration) [-+0-9.e]+ > limit [-+0-9.e]+ rad/s(\^2)?$")
+
+
+_NUDGE = np.array([1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0])  # (each joint a little, alternately: a new request)
 
 
 def post_validation_limits(message: str) -> bool:

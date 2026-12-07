@@ -2291,7 +2291,7 @@ class OurPathsChecked(unittest.TestCase):
         self.assertFalse(ok("joint_2 acceleration 13.512 > limit 12.000 rad/s^2"))     # (not the planner's refusal)
 
     def test_a_plan_refused_by_post_validation_is_asked_again_only_when_set(self):
-        """motion.free_space.validation_replans 0 (the default): the refusal is the move's, as before. 2: asked again
+        """motion.free_space.validation_replans 0: the refusal is the move's, as before. 2 (the default): asked again
         (logged, the event replan), and the second answer runs; never for another refusal; at most that often."""
         from unittest import mock
         from rammp_feeding import record
@@ -2310,10 +2310,10 @@ class OurPathsChecked(unittest.TestCase):
             return plan
         from rammp_feeding import arm as arm_module
         FS = arm_module.M["free_space"]                              # (what Arm.travel reads: a reload aside)
-        with mock.patch.object(self.robot, "plan_joints", planner(1)):
+        with mock.patch.dict(FS, {"validation_replans": 0}), mock.patch.object(self.robot, "plan_joints", planner(1)):
             with self.assertRaisesRegex(MoveError, "post-validation"):
                 self.arm.travel(goal, "home", go=False)
-        self.assertEqual(len(calls), 1)                              # (default 0: not asked again)
+        self.assertEqual(len(calls), 1)                              # (0: not asked again)
         calls.clear()
         events = []
         with mock.patch.dict(FS, {"validation_replans": 2}), mock.patch.object(self.robot, "plan_joints", planner(1)), \
@@ -2335,6 +2335,44 @@ class OurPathsChecked(unittest.TestCase):
             with self.assertRaisesRegex(MoveError, "WORLD_COLLISION"):
                 self.arm.travel(goal, "home", go=False)
         self.assertEqual(len(calls), 1)                              # (a collision: never asked again)
+
+    def test_each_ask_again_is_a_different_request_and_a_short_move_goes_direct(self):
+        """The planner reseeds per request (RAMMP-CuRobo reseed_each_plan): the same request gets the same refused
+        path back (2026-12-07 campaign: 6 of 6). Each ask again nudges the joint goal by validation_nudge_deg (the
+        arm settled onto the exact goal after); a move within validation_direct_deg refused so is a straight joint
+        line onto its goal, not asked again (1-3 deg moves home: 0 of 20 planned in the campaign)."""
+        from unittest import mock
+        from rammp_feeding import arm as arm_module, record
+        from rammp_feeding.ros import RobotError
+        FS = arm_module.M["free_space"]
+        q0 = np.array(scene.captured("home"))
+        self.robot.raw = np.radians(q0)
+        goal = list(q0 + [10.0, 0, 0, 0, 0, 0, 0])
+        real, asked = self.robot.plan_joints, []
+
+        def plan(q, g, *a, **k):
+            asked.append(np.array(g, float))
+            if len(asked) <= 2:
+                raise RobotError(self.ACCEL)
+            return real(q, g, *a, **k)
+        with mock.patch.dict(FS, {"validation_replans": 2, "validation_nudge_deg": 0.3}), \
+                mock.patch.object(self.robot, "plan_joints", plan):
+            self.arm.travel(goal, "home")
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(len({tuple(np.round(a, 6)) for a in asked}), 3)      # (three different requests)
+        self.assertAlmostEqual(g.max_step(asked[1], goal), 0.3, places=6)
+        self.assertLess(g.max_step(self.arm.q(), goal), 0.1)                  # (settled onto the exact goal)
+        self.robot.raw = np.radians(q0)
+        near, asked[:] = list(q0 + [2.5, 0, 0, 0, 0, 0, 0]), []
+        events = []
+        with mock.patch.dict(FS, {"validation_replans": 2, "validation_direct_deg": 3.0}), \
+                mock.patch.object(self.robot, "plan_joints", lambda *a, **k: (asked.append(1), (_ for _ in ()).throw(
+                    RobotError(self.ACCEL)))), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            self.arm.travel(near, "home")
+        self.assertEqual(len(asked), 1)
+        self.assertLess(g.max_step(self.arm.q(), near), 0.1)
+        self.assertEqual([d.get("then") for k, d in events if k == "replan"], ["direct"])
 
 
 class Setup(unittest.TestCase):
