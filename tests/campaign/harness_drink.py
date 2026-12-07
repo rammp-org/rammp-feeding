@@ -77,7 +77,7 @@ _kit.write_text(yaml.safe_dump(_layer))
 os.environ.update(RAMMP_STATE_DIR=str(STATE), RAMMP_SET=LAYOUT.get("set", ""))
 os.environ.pop("RAMMP_NO_LOCAL", None)
 
-from harness_stubs import Cancelled, Ctx, install, screen  # noqa: E402
+from harness_stubs import Cancelled, Ctx, install, install_stop, screen  # noqa: E402,F401
 
 ASKED: list = []
 PLAN = [s for s in LAYOUT.get("flow", "pick+sip+down").split("+")]
@@ -207,7 +207,8 @@ def main() -> int:
     e._said_holding = False
     e.arm = types.SimpleNamespace(gripper=lambda *a, **k: True, last_error=None)
     record.setup_logging()
-    ctx = Ctx()
+    STOP = LAYOUT.get("stop")                             # (Stop pressed mid-pick or mid-sip, then put_down_drink)
+    ctx = install_stop(robot, STOP, held=lambda: bool(config.session().get("holding")))
     out = dict(layout=LAYOUT, actions=[], carried=carried)
     # the flow: actions, give_sip's answers queued per action
     seq, k = [], 0
@@ -233,7 +234,11 @@ def main() -> int:
     if "sipfail" in PLAN:                                    # the mouth beyond reach for the first sip
         e._face = FakeFace(robot)
         sc.mouth = tuple(np.array(MOUTH) + np.array([-0.6, 0.0, 0.0]))
+    stopped = False
     for action_id, answers in seq:
+        if stopped and action_id != "put_down_drink":
+            continue                                          # (after a Stop: only the put-down)
+        ctx.armed = bool(STOP) and not stopped and action_id != "put_down_drink"
         PLAN_SIPS[:] = answers
         t0 = time.time()
         n_calls, n_events = len(planner.calls), len(EVENTS)
@@ -249,7 +254,9 @@ def main() -> int:
         out["actions"].append(dict(action=action_id, result=result, error=err, seconds=round(time.time() - t0, 1),
                                    end_joints=[round(v, 2) for v in q_end], end_valid=bool(valid), end_why=why,
                                    held=bool(config.session().get("holding")), planner_calls=planner.calls[n_calls:],
-                                   events=EVENTS[n_events:]))
+                                   events=EVENTS[n_events:], stop=ctx.fired if ctx.armed else None))
+        stopped = stopped or (ctx.armed and ctx.fired is not None)
+        ctx.armed = False
     put = [e_ for e_ in EVENTS if e_.get("kind") == "put_down" and e_.get("handle")]
     if put:                                                  # (chain.py: the cup where it was put down)
         (STATE / "last_put_down.json").write_text(json.dumps(put[-1]["handle"]))

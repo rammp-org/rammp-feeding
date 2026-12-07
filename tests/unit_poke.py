@@ -146,6 +146,27 @@ class Plan(Site):
         self.assertGreater(poke.changed(poke.thumb(a), poke.thumb(b)), float(cfg.acquisition.poke.stale_grey))
 
 
+class OutOfBowl(Site):
+    """finish_feeding after Stop mid-poke (the 2026-12-07 Stop campaign): the tines in the bowl, every way back over
+    the holder planned from there took the tip under our floor and the fork stayed held. The put-back now rises
+    straight out of the bowl first (Feeding._out_of_bowl)."""
+
+    def test_stopped_mid_poke_the_put_back_rises_out_of_the_bowl_first(self):
+        p = poke.plan(self.robot, self.arm, target(self.arm, self.q))
+        self.robot.raw = np.radians(p["poke"][2 * len(p["poke"]) // 3])
+        tip0 = self.arm.tip()
+        self.assertLess(float(tip0[2]), scene.tip_floor(float(tip0[0]), float(tip0[1])))
+        engine.Feeding._out_of_bowl(self.arm)
+        tip = self.arm.tip()
+        self.assertGreaterEqual(float(tip[2]), scene.tip_floor(float(tip[0]), float(tip[1])) - 1e-3)
+        self.assertLess(float(np.hypot(*(tip[:2] - tip0[:2]))), 0.003)        # (straight up)
+
+    def test_clear_of_the_bowl_nothing_moves(self):
+        n = len(self.robot.goals)
+        engine.Feeding._out_of_bowl(self.arm)                                  # (at food_detect_start)
+        self.assertEqual(len(self.robot.goals), n)
+
+
 class PlanTilted(Plan):
     tilt = 25.0
 
