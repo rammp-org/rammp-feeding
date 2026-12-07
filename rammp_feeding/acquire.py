@@ -229,17 +229,18 @@ def run_after(arm: Arm, brk: dict | None, scoop: dict) -> None:
     rise(arm, "lift")                                     # clear of the planner's world: the swing starts from here
 
 
-def after_plunge(arm: Arm, q, T, R, food: Food, with_break: bool = True) -> tuple[dict | None, dict]:
+def after_plunge(arm: Arm, q, T, R, food: Food, with_break: bool = True,
+                 pre_deg: float = 0.0) -> tuple[dict | None, dict]:
     """(the break or None, the scoop) planned from where the plunge ends: the scoop from where the break leaves the
     utensil (where the plunge ended, with its back). acquisition.scoop.plan_level: a scoop (or its lift) the
     continuation cannot run, or that takes a limited joint inside precheck.joint_margin_deg, planned instead (event
-    scoop_route)."""
+    scoop_route). pre_deg: the utensil already turned that far toward the scoop's turn (the poke's rise end tilt)."""
     brk = plan_break(arm, q, T, R, food) if with_break and break_on() else None   # (the poke: its rise pries)
     start = brk["end"] if brk is not None else (q, T, R)
     if not bool(A.scoop.get("plan_level", False)):
-        return brk, plan_scoop(arm, *start, food)
+        return brk, plan_scoop(arm, *start, food, pre_deg=pre_deg)
     try:
-        scoop = plan_scoop(arm, *start, food)
+        scoop = plan_scoop(arm, *start, food, pre_deg=pre_deg)
         want = min(float(A.precheck.joint_margin_deg), arm.margin(start[0])) if precheck_on() else 0.0
         least = min(arm.margin(q_) for _, p in after_parts(arm, None, scoop) for q_ in p)
         if least < want - 1e-6:
@@ -249,7 +250,7 @@ def after_plunge(arm: Arm, q, T, R, food: Food, with_break: bool = True) -> tupl
     except MoveError as e:
         log.info("    scoop: the continuation will not do (%s): the turn to level planned", e)
         record.event("scoop_route", route="planned", why=str(e))
-        return brk, plan_scoop(arm, *start, food, planned=True)
+        return brk, plan_scoop(arm, *start, food, planned=True, pre_deg=pre_deg)
 
 
 def after_parts(arm: Arm, brk: dict | None, scoop: dict) -> list:
@@ -327,7 +328,7 @@ def compliant(arm: Arm, path, R0, tip0, fg) -> Compliant | None:
 
 
 # ------------------------------------------------------------------ the scoop
-def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False) -> dict:
+def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False, pre_deg: float = 0.0) -> dict:
     """From a given state (here, or where the plunge will end): the food point -- the piece's centre on the tines --
     rises while the utensil turns turn_deg about it (the turn = turn_deg * s**rot_exp), to lift_m over the
     free-space tip floor above the bowl's centre (scene.tip_floor: the bowl's top + min_tip_above_bowl_m + the scene
@@ -335,7 +336,9 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False) -> dict:
     where the tines went in; the arm's shape follows on from where it starts. turn_after_tip_clears_m: straight up,
     the utensil as it starts, until the tines' tips are that far over the bowl's top; the turn from there. planned:
     only that straight part, and the turn to the same end pose left to the planner (another arm shape, if it needs one):
-    goal (joints at that pose) and level (the planner's path as it plans it now, for the pre-check)."""
+    goal (joints at that pose) and level (the planner's path as it plans it now, for the pre-check). pre_deg: R0 already
+    turned that far about the base's x axis toward turn_deg (the poke's rise end tilt): the turn is the rest of it, so
+    the utensil ends turned turn_deg from where it started straight down."""
     S = A.scoop
     tip = arm.tip_tool
     o_piv = tip - np.array([0, 0, max(0.0, food.height / 2.0 - food.floor_m)])
@@ -354,8 +357,7 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False) -> dict:
         x = min(1.0, max(0.0, (s - frm) / (1 - frm)))
         return piv0 + np.array([0, 0, rise * s]) + x * x * (3 - 2 * x) * back
 
-    td = S.get("turn_deg", None)
-    turn_deg = float(90.0 * (scene.user_y_sign() or 1.0) if td is None else td)
+    turn_deg = scoop_turn_deg()
     s0 = turn_from(S, float((T0 + R0 @ tip)[2]), ws, rise, int(S.waypoints))
     roll = float(S.get("roll_deg", 0.0) or 0.0)
     if roll and s0 is None:
@@ -365,7 +367,7 @@ def plan_scoop(arm: Arm, q0, T0, R0, food: Food, planned: bool = False) -> dict:
     def at(s, r=None):
         """The pose at s; rolled r deg about the utensil's own axis through the food point (None: roll once past s0)."""
         x = s if s0 is None else max(0.0, (s - s0) / (1.0 - s0))
-        R = rot("x", turn_deg * x ** float(S.rot_exp)) @ R0
+        R = rot("x", (turn_deg - pre_deg) * x ** float(S.rot_exp)) @ R0
         r = (roll if s0 is not None and s > s0 + 1e-9 else 0.0) if r is None else r
         if r:
             R = R @ rot("z", r)
@@ -587,6 +589,21 @@ def precheck_on() -> bool:
     return bool(cfg.get("acquisition.precheck.use", True))
 
 
+def end_margin_deg() -> float:
+    """How far from its limit every limited joint must be where a straight motion ends that a planned move or the
+    wiggle starts from: the planner's own joint-limit margin (planner.joint_limit_margin_rad: a start inside it is
+    refused, START_IN_LIMIT_MARGIN) + acquisition.precheck.end_extra_deg."""
+    from rammp_feeding.reach import planner_margin_deg
+    return planner_margin_deg() + float(cfg.get("acquisition.precheck.end_extra_deg", 0.5) or 0.0)
+
+
+def scoop_turn_deg() -> float:
+    """The scoop's turn to level about the base's x axis (deg): acquisition.scoop.turn_deg, or 90 toward the user's
+    side."""
+    td = A.scoop.get("turn_deg", None)
+    return float(90.0 * (scene.user_y_sign() or 1.0) if td is None else td)
+
+
 def links_on() -> bool:
     """acquisition.precheck.arm_links: the arm's own wrist and gripper checked on acquisition's paths."""
     return precheck_on() and bool(cfg.get("acquisition.precheck.arm_links", False))
@@ -653,9 +670,10 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
     """parts [(name, joint path)], one motion in order (the plunge, the scoop, the lift), checked as it will run before
     `before` starts: MoveError naming the part, the joint or link, the limit or box, and how far along; nothing moved.
     Every limited joint acquisition.precheck.joint_margin_deg from its limit (or no nearer than the motion's start
-    already is); the scoop and the lift against our tip floor and the utensil against our boxes, as each gets when it
-    starts (Arm.check_world); with arm_links, the arm's wrist and gripper against our boxes on each part. The event
-    precheck: what was checked and the nearest each came."""
+    already is), and where the motion ends at least end_margin_deg (the planner's own joint-limit margin + end_extra_deg:
+    a planned move or the wiggle starts there); the scoop and the lift against our tip floor and the utensil against
+    our boxes, as each gets when it starts (Arm.check_world); with arm_links, the arm's wrist and gripper against our
+    boxes on each part. The event precheck: what was checked and the nearest each came."""
     if not precheck_on():
         return
     P = A.precheck
@@ -738,6 +756,19 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
                        link=names[s], obstacle="fork_stand", gap_m=round(g, 4), part=name, end=True)
             if "fork_stand" in boxes[3]:
                 ev["end_planner_gap_m"] = round(float(gap[0][:, list(boxes[3]).index("fork_stand")].min()), 4)
+    # where the motion ends, a planned move (the turn to level, the swing, a way back after a Stop) or the wiggle
+    # starts: every limited joint the planner's own margin + end_extra_deg from its limit there (Snorlax 2026-12-07:
+    # the rise ended J6 2.9-4.4 deg from its limit; the wiggle refused it 4 of 6 times and, after Stop, the planner).
+    # Checked last, so what the motion runs into, and which way, is said first.
+    q_end, need = dense[-1][1][-1], end_margin_deg()
+    m_end = arm.margin(q_end)
+    if m_end < need - 1e-6:
+        j = min(arm.limits, key=lambda i: arm.limits[i] - abs(q_end[i]))
+        refuse("joint %d ends at %.1f deg, %.1f deg from its limit: at least %.1f wanted there (the planner's "
+               "joint-limit margin + acquisition.precheck.end_extra_deg), the %s's end" % (
+                   j + 1, q_end[j], m_end, need, dense[-1][0]),
+               joint=j + 1, joint_deg=float(q_end[j]), margin_deg=float(m_end), part=dense[-1][0], end=True)
+    ev["end_margin_deg"] = round(float(m_end), 2)
     record.event("precheck", outcome="clear", before=before, parts=[n for n, _ in parts], **ev)
     log.info("    checked before %s: %s; joints >= %.1f deg from their limits%s", before,
              " + ".join(n for n, _ in parts), m, "; the wrist and gripper %.0f mm from %s" % (
