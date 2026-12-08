@@ -288,8 +288,9 @@ class Held:
         """The lowest its tip may pass at (x, y) on a planned move, as scene.tip_floor."""
         return -math.inf
 
-    def push_world(self, robot) -> None:
-        """Its collision world into the shared planner, before each planned move, as scene.push_world."""
+    def push_world(self, robot, goal=None) -> None:
+        """Its collision world into the shared planner, before each planned move, as scene.push_world.
+        Subclasses that need the move's goal joints (e.g. rammp_drinking.mug.Mug) may accept `goal`."""
 
     def exempt(self, inside: Sequence[str]) -> tuple[list[tuple[float, float, float]], tuple[str, ...]]:
         """Regions exempt from floor and box checks when moving into `inside`: (floor columns [(cx, cy, r)], box name
@@ -769,44 +770,66 @@ class Arm:
                 self.goto(goal, "settle " + label)
             return [q, list(goal)]
         H = self.held                                 # (none: the fork, and the scene's floor, boxes and world)
-        (push_world if H is None else H.push_world)(self.robot)   # another client may have changed the planner's world
-        floor, spheres, boxes = self._checks(carrying)
-        best, why = None, ""
-        for k in range(int(FS.replans) + 1):
-            try:                                      # to goal's tool pose (level: its tilt held on the way, a cup)
-                pos, times = self._plan(q, goal, label, level, pose)
-            except RuntimeError as e:
-                if "CONSTRAINT_VIOLATED" not in str(e):
-                    raise PlanError("%s: %s" % (label, e))
-                why = str(e)
-                log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
-                continue
-            pos[0] = q
-            keep = [0]
-            for i in range(1, len(pos) - 1):
-                if max_step(pos[i], pos[keep[-1]]) >= float(FS.path_step_deg):
-                    keep.append(i)
-            path = [list(map(float, pos[i])) for i in keep + [len(pos) - 1]]
-            try:                                      # (the dense path: the one that runs)
-                lo, hi = self.check_path([list(map(float, p)) for p in pos], floor, max_reach_m, spheres, boxes,
-                                         kw.get("tilt_cap"))
-            except MoveError as e:
-                why = str(e)
-                log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
-                continue
-            if short_way and not self._short_way(pos, goal):
-                why = "every path round the far side"
-                log.info("    %-28s re-planning (%d): round the far side", label, k + 1)
-                continue
-            swept = sweep(pos)
-            j = int(swept.argmax())
-            if swept[j] > float(FS.max_joint_travel_deg):
-                why = "every path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j],
-                                                                                  float(FS.max_joint_travel_deg))
-                log.info("    %-28s re-planning (%d): joint %d turns %.0f deg in all", label, k + 1, j + 1, swept[j])
-                continue
-            best = (pos, times, path, lo, hi)
-            break
+        import inspect
+        _push_takes_goal = False
+        if H is not None:
+            sig = inspect.signature(H.push_world)
+            _push_takes_goal = ("goal" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()))
+
+        def _push_now():
+            if H is None:
+                push_world(self.robot)
+            elif _push_takes_goal:
+                H.push_world(self.robot, goal=goal)
+            else:
+                H.push_world(self.robot)
+        # Exposed on robot during planning so external planner wrappers (e.g. rammp_drinking.planner_wait) can re-push
+        # our world after waiting out another client's plan on the shared cuRobo node; cleared in finally.
+        self.robot._repush_world = _push_now
+        try:
+            _push_now()                               # another client may have changed the planner's world
+            floor, spheres, boxes = self._checks(carrying)
+            best, why = None, ""
+            for k in range(int(FS.replans) + 1):
+                try:                                  # to goal's tool pose (level: its tilt held on the way, a cup)
+                    pos, times = self._plan(q, goal, label, level, pose)
+                except RuntimeError as e:
+                    if "CONSTRAINT_VIOLATED" not in str(e):
+                        raise PlanError("%s: %s" % (label, e))
+                    why = str(e)
+                    log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
+                    continue
+                pos[0] = q
+                keep = [0]
+                for i in range(1, len(pos) - 1):
+                    if max_step(pos[i], pos[keep[-1]]) >= float(FS.path_step_deg):
+                        keep.append(i)
+                path = [list(map(float, pos[i])) for i in keep + [len(pos) - 1]]
+                try:                                  # (the dense path: the one that runs)
+                    lo, hi = self.check_path([list(map(float, p)) for p in pos], floor, max_reach_m, spheres, boxes,
+                                             kw.get("tilt_cap"))
+                except MoveError as e:
+                    why = str(e)
+                    log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
+                    continue
+                if short_way and not self._short_way(pos, goal):
+                    why = "every path round the far side"
+                    log.info("    %-28s re-planning (%d): round the far side", label, k + 1)
+                    continue
+                swept = sweep(pos)
+                j = int(swept.argmax())
+                max_travel = float(FS.get("max_joint_travel_level_deg", FS.max_joint_travel_deg)
+                                   if level else FS.max_joint_travel_deg)
+                if swept[j] > max_travel:
+                    why = "every path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j], max_travel)
+                    log.info("    %-28s re-planning (%d): joint %d turns %.0f deg in all", label, k + 1, j + 1, swept[j])
+                    continue
+                best = (pos, times, path, lo, hi)
+                break
+        finally:
+            if getattr(self.robot, "_repush_world", None) is _push_now:
+                delattr(self.robot, "_repush_world")
         if best is None:
             raise PlanError("%s: %s -- not moving" % (label, why))
         pos, times, path, lo, hi = best
@@ -1045,11 +1068,16 @@ class Arm:
         self.straight(Tg, Rg, float(M.settle_mps), "settle " + label, tilt_cap=tilt_cap)
 
     def _short_way(self, pos, goal) -> bool:
-        """Whether a path takes the tool round the arm's base the short way (its bearing from the base)."""
-        def bearing(q):
-            return math.atan2(*self.tool(q)[0][1::-1])
-        a = np.unwrap([bearing(p) for p in pos[::4]] + [bearing(goal)])
-        short = (bearing(goal) - bearing(pos[0]) + math.pi) % (2 * math.pi) - math.pi
+        """Whether a path takes the tool round the arm's base the short way (its bearing from the base).
+        Samples every point and skips waypoints within 0.10 m of the base z-axis where atan2(y, x) is singular."""
+        pts = [self.tool(p)[0] for p in pos] + [self.tool(goal)[0]]
+        if math.hypot(pts[0][0], pts[0][1]) < 0.10 or math.hypot(pts[-1][0], pts[-1][1]) < 0.10:
+            return True
+        bearings = [math.atan2(t[1], t[0]) for t in pts if math.hypot(t[0], t[1]) >= 0.10]
+        if len(bearings) < 2:
+            return True
+        a = np.unwrap(bearings)
+        short = (bearings[-1] - bearings[0] + math.pi) % (2 * math.pi) - math.pi
         return abs(a[-1] - a[0] - short) <= math.radians(float(M.free_space.short_way_slack_deg))
 
     def _checks(self, carrying: bool):
@@ -1104,11 +1132,20 @@ _START_HIT = re.compile(r"([\w./-]+) \((\d+(?:\.\d+)?) mm\)")
 
 def start_collision(message: str) -> list[tuple[str, float]]:
     """The planner's start-state refusal's boxes and depths (RAMMP-CuRobo's "[start collides with seat/armrest (3 mm),
-    person/lap (1 mm)]"): [(key, mm)], [] for any other refusal or a start refused for no named box."""
+    person/lap (1 mm)]"): [(key, mm)], [] for any other refusal or a start refused for no named box. Strips
+    planner.update_scene.prefix (e.g. feeding_fork_stand -> fork_stand) so callers match box names uniformly across
+    file and update_scene worlds."""
     if "INVALID_START_STATE_WORLD_COLLISION" not in message or "[start collides with " not in message:
         return []
     part = message.split("[start collides with ", 1)[1].split("]", 1)[0]
-    return [(k, float(mm)) for k, mm in _START_HIT.findall(part)]
+    U = cfg.planner.get("update_scene", None) or {}
+    prefix = str(U.get("prefix", "feeding_") or "")
+    out = []
+    for k, mm in _START_HIT.findall(part):
+        if prefix and k.startswith(prefix):
+            k = k[len(prefix):]
+        out.append((k, float(mm)))
+    return out
 
 
 _LIMIT_MARGIN = re.compile(r"START_IN_LIMIT_MARGIN.*?\b\w*?joint_(\d+) is [-+0-9.e]+ rad from its position limit "

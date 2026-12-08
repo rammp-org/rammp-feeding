@@ -20,6 +20,7 @@ cd "$(dirname "$0")/.."
 PY=${PY:-python3}
 fail=0
 echo "== unit tests"; $PY -W ignore tests/unit_test.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_test.py; fail=1; }
+echo "== collision injection fixes"; $PY -W ignore tests/unit_collision_fixes.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_collision_fixes.py; fail=1; }
 echo "== the force switches (rammp_feeding/force.py)"; $PY -W ignore tests/unit_force.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_force.py; fail=1; }
 echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -W ignore tests/unit_motion.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_motion.py; fail=1; }
 echo "== off the opening's floor before the fingers open, the lift's recovery seated by torque (utensil.pick.bottomed_rise_m, recorded lifts)"; $PY -W ignore tests/unit_fork_floor.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_floor.py; fail=1; }
@@ -56,10 +57,10 @@ printf "== the fork picked up, a bite, the fork hung back "        # the level s
 $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== the same with the module's fakes (stand, food, mouth) "   # rammp_feeding/fakes.py in place of the sensing
 $PY tests/test_fork.py --fakes 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
-printf "== bite, the planner's boxes over update_scene         "   # planner.world_via update_scene
-RAMMP_TEST_SET=planner.world_via=update_scene $PY tests/test_bite.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
-printf "== the fork's round, the planner's boxes over update_scene "
-RAMMP_TEST_SET=planner.world_via=update_scene $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== bite, the planner's boxes over file (fallback)       "   # planner.world_via file fallback (default: update_scene)
+RAMMP_TEST_SET=planner.world_via=file $PY tests/test_bite.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== the fork's round, the planner's boxes over file (fallback) "
+RAMMP_TEST_SET=planner.world_via=file $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== bite with the module's fakes (food, mouth)          "
 $PY tests/test_bite.py --fakes 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== bite, every force switch on                     "

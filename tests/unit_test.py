@@ -822,8 +822,12 @@ class World(unittest.TestCase):
         arm = Arm(robot)
         arm.travel(scene.overlook_joints(arm), "to food_detect_start")
         self.assertTrue(robot.world_pushed)
-        self.assertEqual([b["name"] for b in robot.worlds[-1]["obstacles"]], [b["name"] for b in scene.world()["obstacles"]])
-        self.assertEqual(robot.worlds[-1]["base_frame"], "arm_mount")
+        want = scene.planner_boxes(scene.world()["obstacles"]) if scene.world_via() == "update_scene" else scene.world()["obstacles"]
+        self.assertEqual([b["name"] for b in robot.worlds[-1]["obstacles"]], [b["name"] for b in want])
+        if scene.world_via() == "file":
+            self.assertEqual(robot.worlds[-1]["base_frame"], "arm_mount")
+        else:
+            self.assertEqual(robot.worlds[-1]["via"], "update_scene")
         scene.restore_world(robot)                      # the planner's own world back: /reset
         self.assertEqual((robot.worlds[-1], robot.world_pushed), ("reset", False))
 
@@ -3024,22 +3028,28 @@ class Node(unittest.TestCase):
                 f.unlink()
 
     def test_the_planners_world_file_is_written_only_when_it_changes(self):
+        from rammp_feeding import config
         sc = Scene()
         site(sc)
         robot = FakeRobot(sc, scene.captured("home"))
         p = Path(str(cfg.planner.world_file)).expanduser()
-        scene.push_world(robot)
-        m0 = p.stat().st_mtime_ns
-        time.sleep(0.02)
-        scene.push_world(robot)
-        self.assertEqual(p.stat().st_mtime_ns, m0, "rewritten unchanged")
+        old_via = cfg.planner.get("world_via", None)
+        config._set(cfg, "planner.world_via", "file")
         try:
-            scene.measured_mouth([-0.6, 0.3, 0.4])
             scene.push_world(robot)
-            self.assertNotEqual(p.stat().st_mtime_ns, m0, "not written when it changed")
+            m0 = p.stat().st_mtime_ns
+            time.sleep(0.02)
+            scene.push_world(robot)
+            self.assertEqual(p.stat().st_mtime_ns, m0, "rewritten unchanged")
+            try:
+                scene.measured_mouth([-0.6, 0.3, 0.4])
+                scene.push_world(robot)
+                self.assertNotEqual(p.stat().st_mtime_ns, m0, "not written when it changed")
+            finally:
+                scene.measured_mouth(None)
+            self.assertEqual(len(robot.worlds), 3, "the planner not told every time")
         finally:
-            scene.measured_mouth(None)
-        self.assertEqual(len(robot.worlds), 3, "the planner not told every time")
+            config._set(cfg, "planner.world_via", old_via)
 
     def test_a_camera_keeps_a_few_frames_undecoded_and_sees_a_cancel(self):
         from types import SimpleNamespace
@@ -3185,13 +3195,16 @@ class PlannerBaseLayers(unittest.TestCase):
     def push(self, layers):
         from rammp_feeding import config
         old = cfg.planner.get("base_layers", None)
+        old_via = cfg.planner.get("world_via", None)
         config._set(cfg, "planner.base_layers", layers)
+        config._set(cfg, "planner.world_via", "file")
         sent = []
         robot = type("R", (), {"set_world": lambda self, path: sent.append(path)})()
         try:
             scene.write_world(robot, {"base_frame": "arm_mount", "obstacles": []})
         finally:
             config._set(cfg, "planner.base_layers", old)
+            config._set(cfg, "planner.world_via", old_via)
         import yaml
         return yaml.safe_load(Path(sent[-1]).read_text())
 

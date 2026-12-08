@@ -79,10 +79,10 @@ Edit rammp-deployments' `december_2026/sheppy-manifest.yaml`:
   `world.yaml` and the floor layer it lists, so ours lists that layer again (`planner.base_layers`, from 0.8.2; the
   seat and the person are `planner.yaml` layers, in every world). On a robot with no
   `curobo/layer_mebot_floor.yaml`, set `planner.base_layers=[]`.
-  With `planner.world_via=update_scene` (from 0.8.33; a planner at RAMMP-CuRobo 2.1.0 or later) the same boxes go over
-  `/rammp_curobo/update_scene` instead: no `task_worlds` mount, no `RAMMP_SET` world paths, no `base_layers` (the
+  `planner.world_via=update_scene` is the default (from 0.8.44; requires RAMMP-CuRobo 2.1.0 or later): our boxes go over
+  `/rammp_curobo/update_scene` with no `task_worlds` mount, no `RAMMP_SET` world paths, and no `base_layers` (the
   planner's own `world.yaml` and its floor stay loaded beside our boxes, so it must hold nothing our world does not
-  allow: Snorlax's is the floor layer alone). The default stays `file` until a robot run has compared both
+  allow: Snorlax's is the floor layer alone). Set `planner.world_via=file` to fall back to the legacy world file
   (rammp-deployments #271).
 - **arm:** the driver's own contact stop (`contact_detection`, `enforce` by default) stops and latches the arm until
   `/clear_faults`. Set it to `observe` in the profile's overrides if it should not stop the plunge or the scoop.
