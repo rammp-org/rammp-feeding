@@ -24,6 +24,7 @@ echo "== collision injection fixes"; $PY -W ignore tests/unit_collision_fixes.py
 echo "== the force switches (rammp_feeding/force.py)"; $PY -W ignore tests/unit_force.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_force.py; fail=1; }
 echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -W ignore tests/unit_motion.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_motion.py; fail=1; }
 echo "== off the opening's floor before the fingers open, the lift's recovery seated by torque (utensil.pick.bottomed_rise_m, recorded lifts)"; $PY -W ignore tests/unit_fork_floor.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_floor.py; fail=1; }
+echo "== C4 quintic B-spline trajectories (rammp_feeding/spline.py)"; $PY -W ignore tests/unit_spline.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_spline.py; fail=1; }
 echo "== the guards replayed on Snorlax's records, the floor stop by torque, the zero at once on a moving baseline (rammp_feeding/guard_replay.py)"; $PY -W ignore tests/unit_guard_replay.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_guard_replay.py; fail=1; }
 echo "== the session kit (presets, evaluators, calculators, the dev overlay, certify)"; $PY -W ignore tests/unit_kit.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_kit.py; fail=1; }
 echo "== the check before the plunge (acquisition.precheck)"; $PY -W ignore tests/unit_precheck.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_precheck.py; fail=1; }
@@ -71,6 +72,10 @@ printf "== bite, both motion switches on                    "
 $PY tests/test_bite.py --motion 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== the fork's round, both motion switches on         "
 $PY tests/test_fork.py --motion 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== bite, C4 quintic B-spline trajectories on         "
+RAMMP_TEST_SET=motion.spline.use=true $PY tests/test_bite.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
+printf "== the fork's round, C4 quintic B-spline on          "
+RAMMP_TEST_SET=motion.spline.use=true $PY tests/test_fork.py 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== the fork's round, its hold checked, a rise before home " # utensil.pick.held_check, home_rise_m
 $PY tests/test_fork.py --held --rise 0.05 2>&1 | tail -1 | tee /dev/stderr | grep -q "GOES THROUGH" || fail=1
 printf "== the fork slid off the fingers in the scoop: stopped   "

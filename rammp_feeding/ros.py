@@ -465,18 +465,29 @@ class Robot:
     # ------------------------------------------------------------------ the arm
     def execute(self, positions_rad: np.ndarray, times_s: list[float], impedance: dict | None = None,
                 path_tolerance_rad: float | None = None, goal_tolerance_rad: float | None = None,
-                replace: bool = False) -> Trajectory:
-        """Start a joint trajectory (raw radians, continuous from the arm's own reading; times from now). replace: it
-        replaces the goal in flight (the driver's LATEST_WINS: leaving a compliant hold), else queued behind it."""
+                replace: bool = False, velocities_rad_s: np.ndarray | None = None,
+                accelerations_rad_s2: np.ndarray | None = None) -> Trajectory:
+        """Start a joint trajectory (raw radians, continuous from the arm's own reading; times from now).
+        When velocities_rad_s (and optionally accelerations_rad_s2) are supplied for every point,
+        kinova-gen3-ros2 uses cubic or quintic Hermite spline interpolation instead of piecewise linear.
+        replace: it replaces the goal in flight (the driver's LATEST_WINS: leaving a compliant hold),
+        else queued behind it."""
         from builtin_interfaces.msg import Duration
         from control_msgs.msg import JointTolerance
         from trajectory_msgs.msg import JointTrajectoryPoint
         g = self._types["Execute"].Goal()
         g.trajectory.joint_names = JOINTS
-        for p, t in zip(positions_rad, times_s):
+        has_v = velocities_rad_s is not None and len(velocities_rad_s) == len(positions_rad)
+        has_a = has_v and accelerations_rad_s2 is not None and len(accelerations_rad_s2) == len(positions_rad)
+        for idx, (p, t) in enumerate(zip(positions_rad, times_s)):
             ns = int(round(t * 1e9))
-            g.trajectory.points.append(JointTrajectoryPoint(positions=[float(v) for v in p],
-                                                            time_from_start=Duration(sec=ns // 10**9, nanosec=ns % 10**9)))
+            pt_kw = dict(positions=[float(v) for v in p],
+                         time_from_start=Duration(sec=ns // 10**9, nanosec=ns % 10**9))
+            if has_v:
+                pt_kw["velocities"] = [float(v) for v in velocities_rad_s[idx]]
+            if has_a:
+                pt_kw["accelerations"] = [float(v) for v in accelerations_rad_s2[idx]]
+            g.trajectory.points.append(JointTrajectoryPoint(**pt_kw))
         if path_tolerance_rad is not None:
             g.path_tolerance = [JointTolerance(name=j, position=float(path_tolerance_rad)) for j in JOINTS]
         if goal_tolerance_rad is not None:

@@ -1,0 +1,10 @@
+description: >
+  C4 quintic B-spline trajectories tuned for carrying a full cup (extra-low jerk 80 deg/s^3 and
+  gentle deceleration 0.65 to prevent liquid slosh).
+test: retime
+set:
+  motion.spline.use: true
+  motion.spline.carrying_dps: 32.0
+  motion.spline.carrying_accel_dps2: 18.0
+  motion.spline.carrying_decel_ratio: 0.65
+  motion.spline.carrying_jerk_dps3: 80.0

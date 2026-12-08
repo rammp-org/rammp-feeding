@@ -1,0 +1,13 @@
+description: >
+  C4 quintic B-spline trajectories with (positions, velocities, accelerations) for kinova-gen3-ros2's
+  quintic Hermite interpolator. ~39% faster than stretched planner_timing with >20x lower peak jerk
+  and gentler precision arrival (decel_ratio 0.75).
+test: retime
+set:
+  motion.spline.use: true
+  motion.spline.decel_ratio: 0.75
+  motion.spline.jerk_dps3: 250.0
+  motion.spline.carrying_dps: 45.0
+  motion.spline.carrying_accel_dps2: 30.0
+  motion.spline.carrying_decel_ratio: 0.70
+  motion.spline.carrying_jerk_dps3: 120.0
