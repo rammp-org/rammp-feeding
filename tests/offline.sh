@@ -20,6 +20,7 @@ cd "$(dirname "$0")/.."
 PY=${PY:-python3}
 fail=0
 echo "== unit tests"; $PY -W ignore tests/unit_test.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_test.py; fail=1; }
+echo "== collision injection fixes"; $PY -W ignore tests/unit_collision_fixes.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_collision_fixes.py; fail=1; }
 echo "== the force switches (rammp_feeding/force.py)"; $PY -W ignore tests/unit_force.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_force.py; fail=1; }
 echo "== the motion switches (re-timing, the swing to the look's joints)"; $PY -W ignore tests/unit_motion.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_motion.py; fail=1; }
 echo "== off the opening's floor before the fingers open, the lift's recovery seated by torque (utensil.pick.bottomed_rise_m, recorded lifts)"; $PY -W ignore tests/unit_fork_floor.py 2>&1 | tail -1 | grep -q OK || { $PY -W ignore tests/unit_fork_floor.py; fail=1; }

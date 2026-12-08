@@ -507,6 +507,8 @@ class Feeding(CapabilityEngine):
         self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
                                                      # its way home, the steps after the grip: a no-op then)
         fork_id = self._fork_id
+        if picked.get("home") is not False:
+            arm.hold(None)                           # already left the holder (then_home true): restore full world for detect
         st = self._find_bowl(robot, arm, step, (0.2, 0.4),   # (then_home off: its first move from over the holder,
                              over=picked.get("home") is False,  # planned as the move home is, AtStand's checks)
                              seen=picked.get("bowl"))           # (the bowl as this pick's fork_look saw it)
