@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from rammp_feeding import contact_stop
 from rammp_feeding.camera import CameraModel, Intrinsics
 from rammp_feeding.config import cfg
 from rammp_feeding.geometry import fold, joint_delta, matrix_quat, quat_matrix
@@ -391,7 +392,7 @@ class Robot:
         driver's contact stop too (contact_stop.ContactStop, while /diagnostics reads it latched): nothing moves, nothing
         is planned and no wait at the user goes on with the arm floating."""
         self.check()
-        self.contact.check("the arm")
+        contact_stop.check(self, "the arm")             # (a Robot made without __init__, as in tests: none)
         t0 = time.time()
         with self._lock:
             first = self._joint is None
