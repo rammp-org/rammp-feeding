@@ -741,6 +741,18 @@ delivery:
                                 # "Waiting for the fork to be let go before the arm moves back" and progress sent each
                                 # try -- not refused at the user's face (Snorlax 12-05: "varies 1.4 N ... not moving");
                                 # past it: refused as before
+  back_off_rebase_m: 0.10       # held, but the tip already this far back from where the back-off started (the fork out
+                                # of the mouth): zeroed again where it stopped and on with the same guard, at most
+                                # back_off_rebase_max times (each zero steady, as every zero). The zero from the mouth
+                                # does not hold there: the observer's bias moves with the pose and with the arm's own
+                                # motion (Snorlax 2026-12-08 00:40: stopped 261 mm back on a 6.0 N change as it slowed,
+                                # then 6.6 N from the mouth's zero with the arm still and nobody near -- never under the
+                                # 2.5 N let-go, held 44 s until Stop; 16 of 19 earlier back-offs ended 2.5-8.2 N from
+                                # it). Nearer the mouth only the let-go above, or the question below. null: off
+  back_off_rebase_max: 2
+  back_off_ask_s: 15.0          # held this long: the panel asks "Is the fork free of your mouth?" (Fork is free /
+                                # Stop) each try, the force still watched between; Fork is free goes on from a fresh
+                                # zero, the same guard, at no more than approach_mps. null: never asked (as before)
   no_food:                      # No food beside Stop on the delivery's one panel, from the swing through the wait at the
                                 # mouth (with Got it / Not now there), whatever the food check said (engine._BitePress):
                                 # a tap halts the move as Stop does (the engine's check()), the meal going on -- back

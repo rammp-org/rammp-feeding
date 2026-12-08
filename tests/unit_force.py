@@ -401,6 +401,106 @@ class BackOff(unittest.TestCase):
         self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
         self.assertIn(LET_GO, said)
 
+    # Snorlax 2026-12-08 00:40 (meal 20261208_003934, bite_01/deliver): the zero at the mouth read [1.26, 2.08, -0.24];
+    # the back-off stopped as it slowed, 261 mm back of 290; with the arm still there the estimate read
+    # [0.05, -3.43, 3.24] (the next action's zero at the same place, steady), 6.6 N from the mouth's zero -- never
+    # under the let-go's 2.5 N; held 44 s until Stop (delivery.back_off_settle_s 300).
+    MOUTH_ZERO = np.array([1.26, 2.08, -0.24, 0.25, -1.17, 0.69])
+    STOPPED_AT = np.array([0.05, -3.43, 3.24, 0.12, -1.23, -0.59])
+
+    def _recorded_stop(self, robot, stop_at: float, held_n: float = 0.0):
+        """/ee_state as recorded: the mouth's zero until the first back-off reaches stop_at of its way, then the stopped
+        pose's reading for good (the bias of where it stands, nobody touching); held_n: a hand on the fork from then on,
+        felt as soon as each later attempt moves (pulled harder the further it goes)."""
+        before, first, start = robot.traj, [None], [None]
+
+        def fn(r):
+            if first[0] is None and r.traj is not before and r.traj.k / max(1, r.traj.n) >= stop_at:
+                first[0] = r.traj
+            if first[0] is None:
+                return self.MOUTH_ZERO + observer_noise()
+            w = self.STOPPED_AT + observer_noise()
+            if held_n and r.traj is not first[0] and r.traj.k > 2:
+                w = w + np.r_[0, held_n, 0, 0, 0, 0]
+            return w
+        robot.wrench_fn = fn
+
+    def test_the_recorded_stop_far_from_the_mouth_is_zeroed_again_and_goes_on(self):
+        from rammp_feeding.deliver import back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        T0 = arm.tool()[0]
+        self._recorded_stop(robot, 0.9)
+        n = len(robot.moves)
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
+                      "delivery.back_off_settle_s": 5.0, "delivery.back_off_rebase_m": 0.10}):
+            back_off(arm, Te, Re, 0.2, "back to the delivery look")
+        self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
+        self.assertEqual(len(robot.moves) - n, 2)                      # stopped once, zeroed again, on
+        self.assertGreater(np.linalg.norm(Te - T0), 0.12)              # (the stop well past back_off_rebase_m)
+
+    def test_the_recorded_stop_never_lets_go_by_the_mouths_zero(self):
+        """Without the re-zero (back_off_rebase_m null, back_off_ask_s null: as before), the same records hold the arm
+        until back_off_settle_s -- what the trial did until Stop."""
+        from rammp_feeding.deliver import back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        self._recorded_stop(robot, 0.9)
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
+                      "delivery.back_off_settle_s": 1.0, "delivery.back_off_rebase_m": None,
+                      "delivery.back_off_ask_s": None}):
+            with self.assertRaisesRegex(MoveError, "not let go in 1 s"):
+                back_off(arm, Te, Re, 0.2, "back to the delivery look")
+        self.assertGreater(np.linalg.norm(arm.tool()[0] - Te), 0.01)
+
+    def test_near_the_mouth_it_asks_and_goes_on_slowly_at_fork_is_free(self):
+        from rammp_feeding.deliver import FORK_FREE_BUTTON, LET_GO_ASK, back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        self._recorded_stop(robot, 0.05)                               # stopped a few mm back: maybe still in the mouth
+        asked, speeds, straight = [], [], arm.straight
+
+        def ask(text, buttons, timeout_s):
+            asked.append((text, [b["button_id"] for b in buttons]))
+            return FORK_FREE_BUTTON["button_id"]
+
+        def spy(T, R, mps, label, **k):
+            speeds.append(mps)
+            return straight(T, R, mps, label, **k)
+        arm.straight = spy
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
+                      "delivery.back_off_settle_s": 10.0, "delivery.back_off_rebase_m": 0.10,
+                      "delivery.back_off_ask_s": 0.5}):
+            back_off(arm, Te, Re, 0.2, "back to the delivery look", ask=ask)
+        self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
+        self.assertEqual(asked[0], (LET_GO_ASK, ["fork_free"]))
+        self.assertEqual(speeds[0], 0.2)
+        self.assertAlmostEqual(speeds[-1], min(0.2, float(cfg.delivery.approach_mps)))   # (slow once asked)
+
+    def test_near_the_mouth_unanswered_it_stays_until_back_off_settle_s(self):
+        from rammp_feeding.deliver import back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        self._recorded_stop(robot, 0.05)
+        asked = []
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
+                      "delivery.back_off_settle_s": 1.5, "delivery.back_off_rebase_m": 0.10,
+                      "delivery.back_off_ask_s": 0.5}):
+            with self.assertRaisesRegex(MoveError, "not let go"):
+                back_off(arm, Te, Re, 0.2, "back to the delivery look", ask=lambda *a: asked.append(a))
+        self.assertTrue(asked)
+        self.assertGreater(np.linalg.norm(arm.tool()[0] - Te), 0.01)
+
+    def test_a_hand_holding_it_far_out_is_zeroed_again_at_most_back_off_rebase_max_times(self):
+        """Held on every attempt (a hand on the fork, 7 N more each time it moves): re-zeroed twice, then no more --
+        the let-go or the question only, and past back_off_settle_s stopped there."""
+        from rammp_feeding.deliver import back_off
+        sc, robot, arm, (Te, Re) = self._at_mouth()
+        self._recorded_stop(robot, 0.6, held_n=7.0)
+        n = len(robot.moves)
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
+                      "delivery.back_off_settle_s": 2.0, "delivery.back_off_rebase_m": 0.10,
+                      "delivery.back_off_rebase_max": 2, "delivery.back_off_ask_s": None}):
+            with self.assertRaisesRegex(MoveError, "not let go"):
+                back_off(arm, Te, Re, 0.2, "back to the delivery look")
+        self.assertEqual(len(robot.moves) - n, 3)                      # the first stop, then two re-zeroed tries
+
     def test_never_settled_is_refused_after_back_off_settle_s(self):
         from rammp_feeding.deliver import back_off
         sc, robot, arm, (Te, Re) = self._at_mouth()

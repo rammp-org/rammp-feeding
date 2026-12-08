@@ -2025,6 +2025,70 @@ class ForkPick(unittest.TestCase):
         self.assertAlmostEqual(fork.AtStand().floor(at[0] + 0.02, at[1]), floor)
 
 
+class ClosedByStall(unittest.TestCase):
+    """utensil.pick.closed_by_stall (off by default): the fingers' closed position taken once a process from where the
+    pads stall the empty fingers at a low current ceiling, less the site's squeeze (back_off), held to a band. The
+    numbers are Snorlax's: closed to 1.0 at force 0.1, the fingers stalled at 1.00 (12-04/05), 0.98-0.99 (12-06), 0.97
+    (12-07 03:49), the pads met at 0.90 by eye on 12-07; at 0.90 on 12-08 they stood ~2.5 mm apart."""
+
+    def setUp(self):
+        from rammp_feeding import config, fork
+        self.fork, self.config = fork, config
+        fork._CLOSED.clear()
+        self.old = {k: cfg.get(k, None) for k in ("utensil.pick.closed_by_stall.use",
+                                                    "utensil.pick.closed_by_stall.back_off")}
+
+    def tearDown(self):
+        for k, v in self.old.items():
+            self.config._set(cfg, k, v)
+        self.fork._CLOSED.clear()
+
+    def gripper(self, stall):
+        moves = []
+        return moves, self.fork.Gripper(lambda p, s, f: moves.append((p, s, f)), lambda: stall)
+
+    def on(self, back_off=0.07):
+        self.config._set(cfg, "utensil.pick.closed_by_stall.use", True)
+        self.config._set(cfg, "utensil.pick.closed_by_stall.back_off", back_off)
+
+    def test_off_by_default_closed_is_gripper_closed_and_nothing_moves(self):
+        moves, g = self.gripper(0.97)
+        self.assertFalse(cfg.utensil.pick.closed_by_stall.use)
+        self.assertIsNone(self.fork.measure_closed(g))
+        self.assertEqual(moves, [])
+        self.assertEqual(self.fork.closed(), float(cfg.utensil.pick.gripper_closed))
+
+    def test_the_12_07_stall_gives_the_12_07_meet_once_a_process(self):
+        self.on()
+        moves, g = self.gripper(0.97)
+        self.assertAlmostEqual(self.fork.measure_closed(g), 0.90)
+        S = cfg.utensil.pick.closed_by_stall
+        self.assertEqual(moves, [(1.0, float(S.speed), float(S.force))])     # (the least ceiling, slow)
+        self.assertAlmostEqual(self.fork.closed(), 0.90)
+        self.fork.measure_closed(g)
+        self.assertEqual(len(moves), 1)                                       # (once a process)
+
+    def test_pads_worn_flat_refused_at_the_travels_end(self):
+        self.on()
+        _, g = self.gripper(1.00)                                             # (12-04/05's reading: no push back)
+        with self.assertRaisesRegex(MoveError, "end of their travel.*pads never pushed back"):
+            self.fork.measure_closed(g)
+        self.assertEqual(self.fork.closed(), float(cfg.utensil.pick.gripper_closed))
+
+    def test_outside_the_band_refused(self):
+        self.on()
+        _, g = self.gripper(0.90)                                             # (something between the fingers)
+        with self.assertRaisesRegex(MoveError, r"measured 0.83 .*outside 0.85..0.97"):
+            self.fork.measure_closed(g)
+
+    def test_no_back_off_measured_refused(self):
+        self.on(None)
+        moves, g = self.gripper(0.97)
+        with self.assertRaisesRegex(MoveError, "back_off is not set"):
+            self.fork.measure_closed(g)
+        self.assertEqual(moves, [])
+
+
 class Fakes(unittest.TestCase):
     """The stand-ins (rammp_feeding/fakes.py), chosen in config, through sensing: the arm moves to them as to the real
     things."""

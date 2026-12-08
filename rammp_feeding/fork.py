@@ -208,6 +208,59 @@ def settled_fingers(read: Callable[[], Optional[float]], window_s: float, band: 
         time.sleep(poll_s)
 
 
+_CLOSED: dict = {}    # utensil.pick.closed_by_stall's measurement for this process (in memory only, never a file)
+
+
+def closed() -> float:
+    """The fingers' closed position (into the opening, letting go): this process's measured one
+    (utensil.pick.closed_by_stall, measure_closed) where on and taken, else utensil.pick.gripper_closed."""
+    S = P().get("closed_by_stall", None) or {}
+    if bool(S.get("use", False)) and "at" in _CLOSED:
+        return float(_CLOSED["at"])
+    return float(P().gripper_closed)
+
+
+def measure_closed(g: Gripper) -> Optional[float]:
+    """utensil.pick.closed_by_stall (off by default): the fingers empty, in free air, closed toward 1.0 at the least
+    current ceiling (force) and slow (speed) until the foam pads stop them (the driver has no contact flag: they stall
+    where the pads push back at the ceiling, past where they first meet), and closed = that stall less back_off (the
+    site's measured squeeze), for every close of this process. Taken once a process (a restart takes it again).
+    MoveError where it reads no pads (the stall at the travel's end, at_end) or closed would fall outside band: the
+    pads worn, missing or something between the fingers -- said, nothing else moved. None where off or no position is
+    served (gripper_closed, as before)."""
+    S = P().get("closed_by_stall", None) or {}
+    if not bool(S.get("use", False)):
+        return None
+    if "at" in _CLOSED:
+        return float(_CLOSED["at"])
+    if S.get("back_off", None) is None:
+        raise MoveError("utensil.pick.closed_by_stall.back_off is not set: measure it once (the stall reading less "
+                        "where the pads just meet, by eye) or turn closed_by_stall off")
+    g.move(1.0, float(S.get("speed", 0.1)), float(S.get("force", 0.0)))
+    p, still = settled_fingers(g.position, 0.3, 0.01, 3.0)
+    if p is None:
+        log.info("    the fingers' closed position not measured (no position served): utensil.pick.gripper_closed %.2f",
+                 float(P().gripper_closed))
+        return None
+    lo, hi = (float(v) for v in S.get("band", (0.85, 0.97)))
+    at = p - float(S.get("back_off"))
+    record.event("closed_by_stall", stall=float(p), still=bool(still), closed=float(at), band=[lo, hi],
+                 configured=float(P().gripper_closed))
+    if p >= float(S.get("at_end", 0.99)):
+        raise MoveError("the fingers closed to %.2f, the end of their travel, at the %.2f current ceiling: the pads "
+                        "never pushed back -- worn, missing or off a finger? Check them; meanwhile set "
+                        "utensil.pick.gripper_closed by eye with closed_by_stall off" % (p, float(S.get("force", 0.0))))
+    if not lo <= at <= hi or not still:
+        raise MoveError("the fingers' closed position measured %.2f (the pads stalled them at %.2f, less %.2f): "
+                        "outside %.2f..%.2f%s -- the pads worn or something between the fingers? Check them; "
+                        "nothing else moved" % (at, p, float(S.get("back_off")), lo, hi, "" if still else ", still moving"))
+    _CLOSED["at"] = at
+    log.info("    the fingers' closed position: %.2f (the pads stalled them at %.2f at the %.2f ceiling, less %.2f; "
+             "utensil.pick.gripper_closed %.2f)", at, p, float(S.get("force", 0.0)), float(S.get("back_off")),
+             float(P().gripper_closed))
+    return at
+
+
 def _grip(g: Gripper, position: float, force: float | None = None) -> Optional[float]:
     """The fingers to position, slow and soft (gripper_speed, gripper_force: the stand is light; force: another
     ceiling), settle_s for the block to settle round them; where they stopped (None: not served)."""
@@ -1040,7 +1093,7 @@ def by_hand(g: Gripper, hold: bool) -> None:
     a pick or put-back stopped there) a step taken by hand, its place kept (pick-fork / put-fork --start-at go on from
     it); elsewhere, for setting up (the block hung on the closed fingers by hand, or taken off), where it stood is not
     known: put-fork refuses it."""
-    at = _grip(g, float(P().gripper_open if hold else P().gripper_closed))
+    at = _grip(g, float(P().gripper_open) if hold else closed())
     log.info("    the fingers %s: at %s", "opened" if hold else "closed", "?" if at is None else "%.2f" % at)
     s = state()
     if s.get("in_holder"):
@@ -1106,10 +1159,11 @@ def bowl_look_started(robot, arm: Arm, out: Path | None = None):
 
 
 def look_step(r: Run) -> None:
-    """The fingers closed (they go into the opening closed); a planned path to fork_look."""
+    """The fingers closed (they go into the opening closed: closed()); a planned path to fork_look."""
     r.arm.hold(AtStand())
     r.step("look", 0.05, "Looking for the fork")
-    _grip(r.g, float(P().gripper_closed))
+    measure_closed(r.g)                                # (utensil.pick.closed_by_stall: once a process, off by default)
+    _grip(r.g, closed())
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
 
 
@@ -1292,13 +1346,13 @@ def hold_step(r: Run) -> None:
         at, still = settled_fingers(r.g.position, float(S.window_s), float(S.band), float(S.timeout_s))
         at = first if at is None else at                     # (no re-read served: the one reading, as before)
         if not still:
-            _grip(r.g, float(p.gripper_closed))
+            _grip(r.g, closed())
             raise MoveError("the fingers still moving %.1f s after they first stopped (%.2f, now %.2f): not held by the "
                             "opening's walls; closed again, the arm where it is" % (float(S.timeout_s), first, at))
     if at is None:
         log.info("    the arm node serves no gripper position: the hold is not checked")
     elif at < float(p.gripper_open) + float(p.lock_margin):
-        _grip(r.g, float(p.gripper_closed))
+        _grip(r.g, closed())
         raise MoveError("the fingers opened fully (%.2f): nothing held them -- not in the opening; closed again, the "
                         "arm where it is (the next pick or put comes straight back up first)" % at)
     else:
@@ -1613,7 +1667,7 @@ def release_step(r: Run) -> None:
     """The fingers closed: they let go -- refused unless they closed at least lock_margin from where the walls held
     them (held_at; or from open): in some blocks the fork's handle between them stops them short of closed."""
     p = P()
-    at = _grip(r.g, float(p.gripper_closed))
+    at = _grip(r.g, closed())
     S = p.get("hold_settle", None)
     if at is not None and S is not None and float(S.window_s) > 0:   # (closed and still before the arm rises: closing
         first = at                                                   # yet, the tips' ridge lifts the block with them)
