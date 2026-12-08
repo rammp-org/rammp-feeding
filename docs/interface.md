@@ -150,7 +150,7 @@ Served under `/feeding/`, types from `rammp_orchestrator_interfaces`: `activate`
 | Action | Label | Params | Result payload |
 | --- | --- | --- | --- |
 | `start_meal` | Start the meal | — | `bowl_xy_m`, `fork_instance_id`, `bites`, `bowl_empty` (the bowl ran out), `put_down`; `stopped_after` when the pick stopped part way |
-| `finish_feeding` | Put the fork back | — | `put_down`; `already_on_stand` when the fork's state says it is in its holder (nothing moved) |
+| `finish_feeding` | Put the fork back | — | `put_down`; `not_in_gripper` when the fingers read empty (nothing moved: the user told to put the fork in its holder); `already_on_stand` when this process put it back already (nothing moved) |
 
 Both need a stand to pick the fork from (`utensil.pick.use`). The orchestrator's current build labels each button
 with the action id, not the label.
@@ -375,12 +375,24 @@ put-back does, and lets go.
 `planner.joint_limit_margin_rad` (0.1 rad), and a refused move over a found bowl fails `bowl_out_of_reach`
 (recoverable) with which way to move the chair, not `bowl_not_found`.
 
-**World state.** As the fingers take the fork (the fork's state, `utensil_state.json`, read at each step) the engine
-creates an object (a fresh `instance_id` `fork_<hex>`, `perception_class` `fork`) and sets `gripper.holding` to it;
-as they let it go, `gripper.holding` is cleared. It is written as it changes, and as a failed action ends, never after
-a cancel (the engine library takes none then). With the gripper holding, the orchestrator surfaces the held fork's
-actions when nothing is selected. Availability: `start_meal` only with `gripper.holding` empty, whatever
-`world_state_checking_bypass` says (box opening's `open_box` is gated the same way); with the bypass off,
+**World state.** What the gripper holds is the orchestrator's `gripper.holding`, checked against the fingers
+(`rammp_feeding/held_state.py`, `held_state.*`): before `start_meal` and `finish_feeding`, and read-only at activate.
+Nothing is written outside an action (never at activate or at registration), and never from the fingers alone: the
+orchestrator auto-selects whatever `gripper.holding` names, and other engines hold things at arbitrary openings. An
+object of another engine's in `gripper.holding` is kept, whatever the fingers read. The fingers closed (at or past
+`closed_min`) or fully open (`open_max`) where the orchestrator says our fork or cup: the action writes "holds nothing"
+and says on the screen that the fork is not in the gripper and goes in its holder; `start_meal` then goes on and looks
+for it there, `finish_feeding` moves nothing (`not_in_gripper`). The fingers at the fork's stop (`held_meal_at`/
+`held_at` +- `fork_tol`) where the orchestrator says nothing (its world state is empty after a restart): re-reported
+once, the fork's object and `gripper.holding`, only where this process itself picked the fork and has not let it go;
+otherwise refused, nothing written (`gripper_unclear`: something may be in the gripper; `finish_feeding`:
+`no_held_record`). The orchestrator and the fingers disagreeing: refused, nothing moved (`gripper_unclear`). The
+fingers not read: the orchestrator's word. `utensil_state.json`'s `holding` is a breadcrumb, never read. As the fingers
+take the fork the engine creates an object (a fresh `instance_id` `fork_<hex>`, `perception_class` `fork`) and sets
+`gripper.holding` to it; as they let it go, `gripper.holding` is cleared. It is written as it changes, and as a failed
+action ends, never after a cancel (the engine library takes none then). With the gripper holding, the orchestrator
+surfaces the held fork's actions when nothing is selected. Availability: `start_meal` only with `gripper.holding` empty,
+whatever `world_state_checking_bypass` says (box opening's `open_box` is gated the same way); with the bypass off,
 `finish_feeding` only with the gripper holding a `fork` object.
 
 **UI.** Every panel is the engine library's `RunUI` (Stop on every one). Failures and Done notices are in plain words
@@ -435,14 +447,14 @@ block's rows at the image's bottom (`back_look.occluded_rows`) clear of it. Each
 
 Four more, each **off by default and not yet tried on the robot** (off: as before):
 - `utensil.pick.held_check.use`: each bite checks the fork is still in the fingers before the plunge (nothing has moved
-  toward the food), before the swing, before the approach and after the bite: the gripper's position against where
-  the firm hold (`hold_force`) put it after the pick (`utensil_state.json` `held_meal_at`), at most `held_check.tol`
-  (0.05; the `fork-held-check` preset: 0.02, two of the robot's 1/114 counts) off and not open within `lock_margin`.
-  Not held: the bite stops there (before the approach and after the bite: retracted first), never taken to the face,
-  and the bite fails saying so (event `fork_held`; `utensil_state.json` keeps `lost`, and still says holding: a false
-  alarm must not have the next pick close the fingers on the fork). No position served, or the fork put in by hand:
-  not checked. On Snorlax the hold reads flat to one count for 24 s; the reading with the block gone was never
-  recorded there (inferred: the fingers run to the commanded open).
+  toward the food), before the swing, before the approach and after the bite: the gripper's position against where the
+  firm hold (`hold_force`) put it after the pick (`utensil_state.json` `held_meal_at`), at most `held_check.tol` (0.05;
+  the `fork-held-check` preset: 0.02, two of the robot's 1/114 counts) off and not open within `lock_margin`. Not held:
+  the bite stops there (before the approach and after the bite: retracted first), never taken to the face, and the bite
+  fails saying so (event `fork_held`; `utensil_state.json` keeps `lost`; the next action's held-state check reads the
+  fingers again, so a false alarm never has the next pick close them on the fork). No position served, or the fork put
+  in by hand: not checked. On Snorlax the hold reads flat to one count for 24 s; the reading with the block gone was
+  never recorded there (inferred: the fingers run to the commanded open).
 - `utensil.pick.home_rise_m` (0): held and clear of the holder (a side holder: after the slide out), straight up this
   much more at `home_rise_mps` (null: `lift_mps`) before the first planned move (event `home_rise`). Unlike `lift_m` it
   leaves the put-back's way down, from where the lift ended, and the way-in check alone.
@@ -581,7 +593,7 @@ goals.
 | --- | --- |
 | `/config/local.yaml` | The site's settings |
 | `/config/{home,overlook,deliver,fork_look}.json` | Captured poses (and `utensil.pick.back_look.pose`'s, where set) |
-| `/config/utensil_state.json` | Whether the gripper holds the fork, its seat on the stand, (`retrace_put_back`) the pick's path home, (`back_look`) the opening in the empty holder's lip's frame, where the firm hold put the fingers (`held_meal_at`) and (`held_check`) a fork found gone (`lost`) |
+| `/config/utensil_state.json` | `holding`, a breadcrumb only (never read: what the gripper holds is the orchestrator's, checked against the fingers), the fork's seat on the stand, (`retrace_put_back`) the pick's path home, (`back_look`) the opening in the empty holder's lip's frame, where the firm hold put the fingers (`held_meal_at`) and (`held_check`) a fork found gone (`lost`) |
 | `/config/wrist_mount.json`, `/config/scene_extrinsic.json` | The calibrations (the scene camera's only where the robot does not place it) |
 | `/config/scene_state.json` | This meal's bowl and table |
 | `/runs/` | The run record, with `record` on |

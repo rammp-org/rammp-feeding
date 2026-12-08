@@ -43,10 +43,12 @@ strip     the stand's marker, from fork_look: SAM3 on stand_prompts (the tape al
           with stand_min_points: its post end and its direction toward the seat, on the base's level; the median of
           stand_reads readings (looked at again while they spread)
 
-The utensil's state (state_dir/utensil_state.json): holding (the fork in the gripper), in_holder (the fingers in the
-opening: written before going in, cleared once out), the opening and the fingers' orientation (hole, R: what a later
-step and recover need), where the walls held the fingers (held_at), the joints where the lift ended (lifted_joints),
-the seat in the strip's frame (seat) and where the stand was last seen (stand: the collision world keeps its block).
+The utensil's state (state_dir/utensil_state.json): holding -- a breadcrumb only, written as this process decides it
+and never read (whether the fork is in the gripper is the orchestrator's, checked against the fingers: held_state.py;
+holding() is this process's own), in_holder (the fingers in the opening: written before going in, cleared once out),
+the opening and the fingers' orientation (hole, R: what a later step and recover need), where the walls held the
+fingers (held_at), the joints where the lift ended (lifted_joints), the seat in the strip's frame (seat) and where the
+stand was last seen (stand: the collision world keeps its block).
 With utensil.pick.use false the fork is put in by hand and is always held.
 
 While the routine runs the arm holds AtStand: the empty gripper (its fingertips the tip) or the fork (its measured
@@ -106,13 +108,63 @@ def state() -> dict:
     return read_json(f) if f.exists() else {}
 
 
+# The fork in the gripper as this process last decided it: the engine's held_state verdict at each action's start (the
+# orchestrator's gripper.holding against the fingers), the CLI's from the fingers (held_from_fingers), then this
+# routine's own hold and release. None: not decided yet (held: False). Never read back from utensil_state.json.
+_HELD: list = [None]
+# The fork picked up by this process itself (the pick's hold), not yet let go: the only ground held_state has to
+# re-report it to an orchestrator that lost it (restarted). In memory only; a fresh process has none.
+_PICKED: list = [False]
+
+
 def save_state(s: dict) -> None:
-    _state_file().write_text(json.dumps(dict(s, t=time.time()), indent=1))
+    """utensil_state.json: s, its holding breadcrumb as this process has decided it (never a copy read back)."""
+    s = dict(s, t=time.time())
+    if _HELD[0] is not None:
+        s["holding"] = bool(_HELD[0])
+    _state_file().write_text(json.dumps(s, indent=1))
 
 
 def holding() -> bool:
-    """The fork in the gripper, as the utensil's state says."""
-    return bool(state().get("holding"))
+    """The fork in the gripper, as this process last decided it (set_held: held_state's verdict, or the pick's hold and
+    the put-back's release); False before anything decided it. utensil_state.json's holding is never read."""
+    return bool(_HELD[0])
+
+
+def picked() -> bool:
+    """The fork picked up by this process's own pick (hold_step, lift_step) and not let go since."""
+    return bool(_PICKED[0])
+
+
+def set_held(held: bool, picked_here: bool = False) -> None:
+    """The fork in the gripper (held) or not, as decided now (picked_here: by this process's own pick); the file's
+    breadcrumb written to match. Not held: picked() cleared too."""
+    _HELD[0] = bool(held)
+    if picked_here or not held:
+        _PICKED[0] = bool(held)
+    f = _state_file()
+    if f.exists() and bool(state().get("holding")) != bool(held):
+        save_state(state())
+
+
+def held_from_fingers(read: Callable[[], Optional[float]], strict: bool = False) -> None:
+    """The CLI's (no orchestrator to ask): the fork held where the fingers are at its stop (held_state.fingers), not
+    held where they are closed or fully open. strict (pick-fork, put-fork): anything else in them -- the cup's stop, or
+    a stop neither closed nor the fork's -- refused (RuntimeError), never guessed. No position served: not decided."""
+    from rammp_feeding import held_state
+    try:
+        at = read()
+    except Exception:  # noqa: BLE001
+        at = None
+    f = held_state.fingers(at)                         # (no orchestrator here, and nothing written from here)
+    log.info("    the fingers %s: %s", "not read" if at is None else "at %.2f" % at,
+             "the fork not decided held" if at is None else f)
+    if at is None:
+        return
+    if strict and f not in (held_state.FORK, "empty"):
+        raise RuntimeError("the fingers are at %.2f, %s -- empty the gripper first" % (
+            at, "the cup's stop" if f == held_state.CUP else "what is in the gripper cannot be told"))
+    set_held(f == held_state.FORK)
 
 
 def need() -> None:
@@ -1043,6 +1095,7 @@ def by_hand(g: Gripper, hold: bool) -> None:
     at = _grip(g, float(P().gripper_open if hold else P().gripper_closed))
     log.info("    the fingers %s: at %s", "opened" if hold else "closed", "?" if at is None else "%.2f" % at)
     s = state()
+    set_held(hold)
     if s.get("in_holder"):
         save_state(dict(s, holding=hold, **({"held_at": at} if hold else {})))
         return
@@ -1134,6 +1187,7 @@ def hover_step(r: Run) -> None:
     log.info("    the opening's centre (%.4f %.4f %.4f); the finger ends at (%.4f %.4f %.4f), %.1f mm off it across, "
              "going in %.0f mm under the rim", *r.h.centre, *tips, 1000 * math.hypot(*(tips[:2] - r.h.centre[:2])),
              1000 * float(P().insert_m))
+    set_held(False)
     save_state(dict(holding=False, in_holder=False, hole=r.h.to_json(), R=r.R.round(6).tolist(), stand=r.h.to_json()))
 
 
@@ -1303,6 +1357,7 @@ def hold_step(r: Run) -> None:
                         "arm where it is (the next pick or put comes straight back up first)" % at)
     else:
         log.info("    the fingers stopped at %.2f (open: %.2f): held by the opening's walls", at, float(p.gripper_open))
+    set_held(True, picked_here=True)
     save_state(dict(state(), holding=True, held_at=at))
 
 
@@ -1336,6 +1391,7 @@ def lift_step(r: Run) -> None:
     finally:
         if g is not None:
             g.save()
+    set_held(True, picked_here=True)
     save_state(dict(state(), holding=True, in_holder=False, lifted_joints=[float(v) for v in r.arm.q()]))
 
 
@@ -1461,7 +1517,7 @@ def check_held(read: Callable[[], Optional[float]] | None, where: str, on: bool 
         return
     p, s = P(), state()
     tol = float((p.get("held_check", None) or {}).get("tol", 0.05))
-    if not s.get("holding"):
+    if not holding():
         record.event("fork_held", where=where, ok=False, why="not holding")
         raise ForkLost("%s: the utensil's state says the fork is not in the gripper (utensil.pick.held_check) -- %s; "
                        "%s" % (where, then, HOW_ON))
@@ -1479,8 +1535,8 @@ def check_held(read: Callable[[], Optional[float]] | None, where: str, on: bool 
         log.info("    the fork in the fingers %s: at %.2f (%s)", where, at,
                  "no position kept from the pick: not open" if ref is None else "held at %.2f" % ref)
         return
-    save_state(dict(s, lost=dict(where=where, at=float(at), ref=ref, t=time.time())))   # (holding kept: a false
-    # alarm must not have the next pick close the fingers on the fork; rammp gripper close marks it gone)
+    save_state(dict(s, lost=dict(where=where, at=float(at), ref=ref, t=time.time())))   # (holding kept: the next
+    # action's held-state check reads the fingers again, so a false alarm never has a pick close them on the fork)
     raise ForkLost("%s: the fingers are at %.2f%s%s: the fork is not in them -- %s; find the fork: %s" % (
         where, at, "" if ref is None else ", held at %.2f after the pick (at most %.2f off, utensil.pick.held_check."
         "tol)" % (ref, tol), "; open: nothing holds them" if open_ else "", then, HOW_ON))
@@ -1631,6 +1687,7 @@ def release_step(r: Run) -> None:
                         % (at, least))
     else:
         log.info("    the fingers closed to %.2f: let go", at)
+    set_held(False)
     save_state(dict(state(), holding=False))
     r.arm.hold(AtStand(r.h.centre))
 
@@ -1639,6 +1696,7 @@ def up_step(r: Run) -> None:
     """Straight up out of the opening, above_m over the rim (the guard off: away from the stand)."""
     _straight(r.arm, tool_at(r.h, r.R, float(P().above_m)), r.R, float(P().lift_mps), "out of the opening",
               "the fingers caught the block: check the stand", away=True)
+    set_held(False)
     save_state(dict(holding=False, stand=r.h.to_json()))   # (back on its stand: the next pick finds it anew; the
     record.event("fork_put_down", hole=r.h.to_json())     # world keeps the stand where it was seen)
 
@@ -1847,7 +1905,7 @@ def recover(robot, arm: Arm) -> None:
         return
     p = P()
     h, R = Hole.from_json(s["hole"]), np.asarray(s["R"], float)
-    held = bool(s.get("holding"))
+    held = holding()
     arm.hold(_fork(arm, h.centre) if held else AtStand(h.centre))
     T, Rn = arm.tool()
     up = tool_at(h, R, float(p.lift_m) - float(p.insert_m) if held else float(p.above_m))

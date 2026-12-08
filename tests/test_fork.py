@@ -82,6 +82,7 @@ def main() -> int:
         FORCED.append(motion_setting(MOTION))
         FORCED[-1].__enter__()
         watch_timing(robot)
+    fork.set_held(False)
     fork.save_state(dict(holding=False))
     faked, top, blue = "--fakes" in sys.argv, "--top" in sys.argv, "--blue" in sys.argv
     if top:

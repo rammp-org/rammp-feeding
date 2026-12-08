@@ -729,6 +729,7 @@ class Stand(unittest.TestCase):
         from rammp_feeding import fork
         sc = Scene()
         robot = FakeRobot(sc, scene.captured("home"))
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         arm = Arm(robot)
         g = fork.Gripper(robot.gripper, robot.gripper_position)
@@ -819,6 +820,7 @@ class StandDatum(unittest.TestCase):
         from rammp_feeding import fork
         sc = Scene()
         robot = FakeRobot(sc, scene.captured("home"))
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         arm = Arm(robot)
         g = fork.Gripper(robot.gripper, robot.gripper_position)
@@ -894,6 +896,7 @@ class StandDatum(unittest.TestCase):
         more = {"force.stand.datum_fast_mps": None, "utensil.pick.insert_m": 0.036}
         sc, robot, arm, g, floor, out = self._pick(0.004, more)
         self.assertAlmostEqual(fork.state()["socket_floor"]["z"], floor, delta=0.0006)
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         robot = FakeRobot(Scene(), scene.captured("home"))
         with setting({"utensil.pick.insert_m": 0.036}):
@@ -982,6 +985,7 @@ class RimFromTable(unittest.TestCase):
         from rammp_feeding import fork
         sc = Scene()
         robot = FakeRobot(sc, scene.captured("home"))
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         arm = Arm(robot, held=fork.AtStand())
         robot.raw = np.radians(scene.captured("fork_look"))

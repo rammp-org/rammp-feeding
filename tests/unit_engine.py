@@ -145,7 +145,7 @@ def _load_feeding():
                 if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "FORK_PERCEPTION_CLASS")
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Feeding")
     cls.bases = []
-    methods = {"availability", "_write_fork_holding"}
+    methods = {"availability", "_write_fork_holding", "_held_world"}
     keep_assigns = {"actions", "display_name", "required_resources"}
     cls.body = [n for n in cls.body
                 if (isinstance(n, ast.FunctionDef) and n.name in methods)
@@ -1142,6 +1142,7 @@ class MealPickThenBowl(unittest.TestCase):
         from unit_motion import setting
         sc = Scene()
         robot = FakeRobot(sc, scene.captured("home"))
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         travels, bite = [], {}
         real_travel = Arm.travel
@@ -1244,6 +1245,7 @@ class MealPickThenBowl(unittest.TestCase):
         from rammp_feeding.arm import Arm
         from unit_motion import setting
         robot = FakeRobot(Scene(), scene.captured("home"))
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         g = fork.Gripper(robot.gripper, robot.gripper_position)
         with setting({"utensil.pick.then_home": False}):
@@ -1278,6 +1280,7 @@ class FromTheUser(unittest.TestCase):
         from rammp_feeding.deliver import approach
         sc = Scene()
         robot = FakeRobot(sc, scene.captured("home"))
+        fork.set_held(False)
         fork.save_state(dict(holding=False))
         g = fork.Gripper(robot.gripper, robot.gripper_position)
         fork.pick_up(robot, Arm(robot), g)                              # (the fork held, its stand known)
@@ -1332,6 +1335,8 @@ class FromTheUser(unittest.TestCase):
         from rammp_feeding.arm import MoveError
         robot, arm, g = self.at_the_mouth()
         self.assertTrue(fork.holding())
+        from rammp_feeding import selection
+        selection.forget()                                   # (no orchestrator, no fingers read: this process's pick)
         panel = {}
 
         class UI:
@@ -1456,23 +1461,6 @@ class ReachBeforePick(unittest.TestCase):
     def test_in_reach_or_no_tapped_bowl_goes_on(self):
         self.run_with(None)
         self.assertFalse(self.run_with(None, tracked={"none": "no fresh track"}).called)
-
-
-class CupHeld(unittest.TestCase):
-    """One gripper for both engines: start_meal is refused, nothing moved, while drinking's session holds the cup."""
-
-    def test_the_drinks_session_is_read(self):
-        from rammp_feeding.config import state_dir
-        f = state_dir() / "drink_state.json"
-        self.addCleanup(f.unlink, missing_ok=True)
-        f.unlink(missing_ok=True)
-        self.assertFalse(engine.cup_held())
-        f.write_text('{"holding": true}')
-        self.assertTrue(engine.cup_held())
-        f.write_text('{"holding": false}')
-        self.assertFalse(engine.cup_held())
-        f.write_text("not json")
-        self.assertFalse(engine.cup_held())
 
 
 if __name__ == "__main__":
