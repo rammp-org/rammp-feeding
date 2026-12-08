@@ -224,8 +224,11 @@ def cup_held_since() -> str:
 def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
     """(error code, recoverable) for an action's failure: by the stage it failed in, a missing calibration, the robot
     unavailable -- and the fork's lift let go by the engine itself (fork.LiftRecovered: on its stand, retry)."""
+    from rammp_feeding.contact_stop import ContactStop
     from rammp_feeding.fork import LiftRecovered
     from rammp_feeding.reach import NoWayOver
+    if isinstance(e, ContactStop):                   # (the driver's own stop: the arm floats, latched until cleared)
+        return ContactStop.error_code, False
     if isinstance(e, LiftRecovered):
         return "fork_pickup_failed", True
     if isinstance(e, NoWayOver):                     # (the bowl found, the move over it refused: its reach, said so)
@@ -429,8 +432,12 @@ class Feeding(CapabilityEngine):
             self._sync_fork_after(ctx)
             if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
                 held = self._fork_held()
+                from rammp_feeding import contact_stop
+                with contact_stop.quiet(robot):              # (where the arm is, read with the driver's stop latched)
+                    near = self._near_user(arm) if held else None
+                    near = near or contact_stop.near_at_trip(arm, cause if cause is not None else error, held)
                 ui.error(ui_text.failure(code, str(error), fork_held=held, food_on_fork=self._holding,
-                                         near_user=self._near_user(arm) if held else None, stage=stage[0],
+                                         near_user=near, stage=stage[0],
                                          error=cause if cause is not None else error, source=source))
         try:
             result = ui.motion(f"{label}: the arm is moving.", do_work,
@@ -1272,6 +1279,9 @@ class Feeding(CapabilityEngine):
         EngineError(code: pickup_retry / delivery_retry, in ui_text.BITE_RETRY_CODES), so the meal's question comes
         back with what failed -- what is on the fork not claimed (_holding not known). Where the arm cannot get back
         over the bowl: the original failure, as before."""
+        from rammp_feeding.contact_stop import ContactStop
+        if isinstance(e, ContactStop):                  # (the arm floats, every goal refused: nothing to move back)
+            raise e
         log.warning("  [start_meal] the bite failed at %s: %s -- back over the bowl", stage, e)
         if not self._back_over_bowl(robot, arm):
             raise e

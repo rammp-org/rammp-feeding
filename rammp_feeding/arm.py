@@ -449,7 +449,14 @@ class Arm:
         t_now, raw, _ = self.robot.joint_sample()
         q_now = fold(np.degrees(raw))
         if max_step(q_now, path[0]) > float(M.near_pose_deg):
-            raise MoveError("%s: the arm is %.1f deg from the path's start -- not moving" % (label, max_step(q_now, path[0])))
+            from rammp_feeding import contact_stop
+            contact_stop.check(self.robot, label)          # (the driver's stop latched since: said as that)
+            # The arm moved by itself since the path was planned from where it was: the driver not holding it (its
+            # contact stop floats it -- Snorlax 2026-12-08 02:44, 1.7 deg in 1.1 s with the fork at the mouth) or it was
+            # pushed. The arm driver's, not "unknown".
+            raise tag(MoveError("%s: the arm is %.1f deg from the path's start -- not moving (it moved by itself since "
+                                "the path was planned: not held by the arm driver -- its contact stop? its log -- or "
+                                "pushed)" % (label, max_step(q_now, path[0]))), "arm_driver")
         SP = self._spline_cfg()
         spline_on = bool(SP.get("use", False))
         v_deg = np.asarray(velocities, float) if velocities is not None else None
@@ -543,6 +550,11 @@ class Arm:
             if why:
                 raise tag(MoveError("%s STOPPED: %s" % (label, why)), source)
             code, msg = traj.result()
+            if code == -11:                            # the driver's contact stop: it floats the arm (contact_stop)
+                from rammp_feeding.contact_stop import ContactStop
+                w = getattr(self.robot, "contact", None)
+                rec = w.latched() if hasattr(w, "latched") else None
+                raise ContactStop("%s (the driver ended it: %d %s)" % (label, code, msg), rec or {})
             if code != 0:
                 raise tag(MoveError("%s: the arm driver ended it (%d %s)%s" % (label, code, msg, {
                     -11: " -- its own contact stop tripped, and stays latched until /clear_faults",

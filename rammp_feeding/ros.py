@@ -236,6 +236,8 @@ class Robot:
         self._ee_sub = self._thresholds = None
         self._made = time.time()     # (the first sample of a topic waits ros.first_sample_s from here: discovery)
         self.estopped, self.arbitration, self.description = False, False, None
+        from rammp_feeding.contact_stop import Watch
+        self.contact = Watch(float(cfg.ros.get("contact_watch_max_age_s", 5.0) or 5.0))   # (the driver's contact stop)
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._scope = self._executor = self._gripper = None
         if node is None:                   # the rammp CLI: a node of its own
@@ -271,6 +273,9 @@ class Robot:
         sub(JointState, str(R.joint_states), self._on_joints, qos_profile_sensor_data, joints_group)
         sub(ControlStatus, str(R.control_status), status, latched)
         sub(String, str(R.robot_description), lambda m: setattr(self, "description", m.data), latched)
+        if bool(R.get("contact_watch", True)):           # the driver's contact stop (contact_stop.py): read-only
+            from diagnostic_msgs.msg import DiagnosticArray
+            sub(DiagnosticArray, str(R.get("diagnostics", "/diagnostics")), self.contact.on_diagnostics, 10)
         self.cameras: dict[str, Camera] = {}
         for role in roles:
             s = cfg.get(role + ".streams", None)
@@ -382,8 +387,11 @@ class Robot:
     def joint_sample(self, wait_s: float = 2.0) -> tuple[float, np.ndarray, np.ndarray]:
         """(time, raw joints rad as the driver reports them, joint torques N.m). Every move in flight and every wait on
         the arm polls this: it raises the action's cancel (check()). The first after the Robot is made waits up to
-        ros.first_sample_s (_first); every later read wait_s, and a sample is fresh under 0.5 s old."""
+        ros.first_sample_s (_first); every later read wait_s, and a sample is fresh under 0.5 s old. It raises the
+        driver's contact stop too (contact_stop.ContactStop, while /diagnostics reads it latched): nothing moves, nothing
+        is planned and no wait at the user goes on with the arm floating."""
         self.check()
+        self.contact.check("the arm")
         t0 = time.time()
         with self._lock:
             first = self._joint is None
