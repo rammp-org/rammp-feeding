@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
+from rammp_feeding.ui_text import tag
 from rammp_feeding import force, record, scene, sensing
 from rammp_feeding.arm import Arm, MoveError, PlanError, dps_for
 from rammp_feeding.config import cfg
@@ -308,15 +309,16 @@ def back_off(arm: Arm, Te, Re, mps: float, label: str, say=None, ask=None) -> No
                     log.info("    %-28s let go: on from here", label)
                     break
                 if time.monotonic() - t_try < 0.5 * window:     # (wait_clear gave up early: the estimate unusable)
-                    raise MoveError("%s STOPPED: the %s is held and the force estimate went unusable while waiting "
-                                    "-- the arm stays here" % (label, arm.held_name.replace("the ", "")))
+                    raise tag(MoveError("%s STOPPED: the %s is held and the force estimate went unusable while "
+                                        "waiting -- the arm stays here" % (label, arm.held_name.replace("the ", ""))),
+                              "force_guard")
                 log.info("    %-28s still %s from the zero where it started (under %.1f is let go)", label,
                          "?" if level is None else "%.1f N" % level, limit / 2)
                 if time.monotonic() >= t_end:
-                    raise MoveError("%s STOPPED: the %s is held (%.1f N) and was not let go in %.0f s "
-                                    "(delivery.back_off_settle_s) -- the arm stays here" % (
-                                        label, arm.held_name.replace("the ", ""), guard.hit["magnitude_n"],
-                                        float(cfg.delivery.get("back_off_settle_s", 0.0) or 0.0)))
+                    raise tag(MoveError("%s STOPPED: the %s is held (%.1f N) and was not let go in %.0f s "
+                                        "(delivery.back_off_settle_s) -- the arm stays here" % (
+                                            label, arm.held_name.replace("the ", ""), guard.hit["magnitude_n"],
+                                            float(cfg.delivery.get("back_off_settle_s", 0.0) or 0.0))), "force_guard")
         finally:
             guard.save()
 

@@ -48,7 +48,16 @@ PROFILE_CUSTOM = 4                    # rammp_arm_interfaces/ImpedanceGains: the
 
 
 class RobotError(RuntimeError):
-    """A node is missing, or answered with a failure."""
+    """A node is missing, or answered with a failure. `source`: which part of the stack (ui_text.SOURCES: the failure
+    panel's Source line), set where it is raised: raise RobotError.of("planner")("...")."""
+
+    def __init__(self, *args, source=None):
+        super().__init__(*args)
+        self.source = source
+
+    @classmethod
+    def of(cls, source):
+        return lambda *args: cls(*args, source=source)
 
 
 @dataclass
@@ -149,7 +158,7 @@ class Camera:
         with self.cv:
             while self.colour is None or self.colour[0] <= after:
                 if not self._wait(t_end):
-                    raise RobotError("no colour frame on %s in %.0f s" % (self.colour_topic, wait_s))
+                    raise RobotError.of("camera")("no colour frame on %s in %.0f s" % (self.colour_topic, wait_s))
             t, msg = self.colour
         return t, image_array(msg)
 
@@ -166,7 +175,7 @@ class Camera:
                 if not self._wait(t_end):
                     if len(got) >= min_frames:
                         break
-                    raise RobotError("only %d depth frames on %s in %.0f s" % (len(got), self.depth_topic, wait_s))
+                    raise RobotError.of("camera")("only %d depth frames on %s in %.0f s" % (len(got), self.depth_topic, wait_s))
         return median_depth([image_array(m) for m in got])
 
 
@@ -317,7 +326,7 @@ class Robot:
                 t = self.tf.lookup_transform(target, source, Time(), timeout=Duration(seconds=0.2))
             except Exception as e:  # noqa: BLE001
                 if time.time() > t_end:
-                    raise RobotError("no transform %s <- %s (%s)" % (target, source, e))
+                    raise RobotError.of("camera")("no transform %s <- %s (%s)" % (target, source, e))
         T = np.eye(4)
         T[:3, :3] = quat_matrix([t.transform.rotation.x, t.transform.rotation.y, t.transform.rotation.z, t.transform.rotation.w])
         T[:3, 3] = [t.transform.translation.x, t.transform.translation.y, t.transform.translation.z]
@@ -330,7 +339,7 @@ class Robot:
             t_end = time.time() + wait_s
             while len(cam.info) < 2:
                 if time.time() > t_end:
-                    raise RobotError("no camera_info on %s / %s" % (_info_topic(cam.colour_topic), cam.depth_info_topic))
+                    raise RobotError.of("camera")("no camera_info on %s / %s" % (_info_topic(cam.colour_topic), cam.depth_info_topic))
                 self._sleep(0.05)
             (ci, cf), (di, df) = cam.info["colour"], cam.info["depth"]
             cam.colour_frame, cam.depth_frame = cf, df
@@ -387,7 +396,7 @@ class Robot:
                 self._first_came(str(cfg.ros.joint_states), first)
                 return s
             if time.time() > t_end:
-                raise RobotError("no fresh %s in %.1f s -- is the arm node running?" % (cfg.ros.joint_states, wait))
+                raise RobotError.of("arm_driver")("no fresh %s in %.1f s -- is the arm node running?" % (cfg.ros.joint_states, wait))
             self._sleep(0.003)
 
     def joints(self) -> list[float]:
@@ -428,10 +437,10 @@ class Robot:
                     log.info("    the first %s came %.1f s after subscribing (DDS discovery)", cfg.ros.ee_state,
                              time.time() - self._ee_made)
                 if not np.all(np.isfinite(s[1])):
-                    raise RobotError("the arm's force estimate (%s) is NaN: the arm reports a fault" % cfg.ros.ee_state)
+                    raise RobotError.of("arm_driver")("the arm's force estimate (%s) is NaN: the arm reports a fault" % cfg.ros.ee_state)
                 return s
             if time.time() > t_end:
-                raise RobotError("no fresh force estimate on %s (none in the last %.2f s) -- is the arm node 2.0 or "
+                raise RobotError.of("arm_driver")("no fresh force estimate on %s (none in the last %.2f s) -- is the arm node 2.0 or "
                                  "newer, and running?" % (cfg.ros.ee_state, max_age_s))
             self._sleep(0.003)
 
@@ -446,7 +455,7 @@ class Robot:
         if self._thresholds is None:
             self._thresholds = self._client(SetContactThresholds, str(cfg.ros.contact_thresholds))
         if not self._thresholds.wait_for_service(timeout_sec=wait_s):
-            raise RobotError("the arm's %s is not up" % cfg.ros.contact_thresholds)
+            raise RobotError.of("arm_driver")("the arm's %s is not up" % cfg.ros.contact_thresholds)
         req = SetContactThresholds.Request(profile=self.CONTACT_PROFILES[name], custom=[], token=self.token)
         fut = self._thresholds.call_async(req)
         if cancellable:
@@ -456,10 +465,10 @@ class Robot:
             while not fut.done() and time.time() < t_end:
                 time.sleep(0.005)
             if not fut.done():
-                raise RobotError("the arm did not answer %s" % cfg.ros.contact_thresholds)
+                raise RobotError.of("arm_driver")("the arm did not answer %s" % cfg.ros.contact_thresholds)
             r = fut.result()
         if not r.accepted:
-            raise RobotError("the arm refused its %s contact thresholds: %s" % (name, r.message))
+            raise RobotError.of("arm_driver")("the arm refused its %s contact thresholds: %s" % (name, r.message))
         return int(r.profile), [float(v) for v in r.thresholds]
 
     # ------------------------------------------------------------------ the arm
@@ -501,10 +510,10 @@ class Robot:
             g.gains.custom.torque_limit = [float(v) for v in impedance["torque_limit"]]
         g.sender_id, g.token = self.node.get_name(), self.token
         if self.arbitration and not any(self.token):
-            raise RobotError("the arm enforces arbitration and this module holds no token (RAMMP_ARM_TOKEN, from the "
+            raise RobotError.of("arm_driver")("the arm enforces arbitration and this module holds no token (RAMMP_ARM_TOKEN, from the "
                              "orchestrator's /acquire_control)")
         if not self._exec.wait_for_server(timeout_sec=3.0):
-            raise RobotError("the arm's %s is not up -- is the arm node running?" % cfg.ros.execute_action)
+            raise RobotError.of("arm_driver")("the arm's %s is not up -- is the arm node running?" % cfg.ros.execute_action)
         sent = self._exec.send_goal_async(g)
         try:
             handle = self._wait(sent, 5.0, "the arm did not answer the trajectory goal")
@@ -519,7 +528,7 @@ class Robot:
                 sent.add_done_callback(lambda f: f.result().accepted and f.result().cancel_goal_async())
             raise
         if not handle.accepted:
-            raise RobotError("the arm rejected the trajectory goal (its log says why)")
+            raise RobotError.of("arm_driver")("the arm rejected the trajectory goal (its log says why)")
         return Trajectory(handle)
 
     # ------------------------------------------------------------------ the planner
@@ -546,17 +555,17 @@ class Robot:
 
     def _planned(self, client, name, g, timeout_s: float) -> tuple[np.ndarray, np.ndarray]:
         if not client.wait_for_server(timeout_sec=3.0):
-            raise RobotError("the planner (%s) is not up" % name)
+            raise RobotError.of("planner")("the planner (%s) is not up" % name)
         handle = self._wait(client.send_goal_async(g), 5.0, "the planner did not answer")
         if not handle.accepted:
-            raise RobotError("the planner rejected the goal")
+            raise RobotError.of("planner")("the planner rejected the goal")
         try:
             r = self._wait(handle.get_result_async(), timeout_s, "the planner did not finish in %.0f s" % timeout_s).result
         except BaseException:                        # given up on (a timeout, a cancel): the planner stops too
             handle.cancel_goal_async()
             raise
         if not r.success:
-            raise RobotError("cuRobo found no collision-free path: %s" % r.message)
+            raise RobotError.of("planner")("cuRobo found no collision-free path: %s" % r.message)
         pts = r.trajectory.points
         q = np.unwrap(np.array([p.positions for p in pts], float), axis=0)
         t = np.array([p.time_from_start.sec + 1e-9 * p.time_from_start.nanosec for p in pts])
@@ -564,10 +573,10 @@ class Robot:
 
     def set_world(self, path: str) -> None:
         if not self._world.wait_for_service(timeout_sec=3.0):
-            raise RobotError("the planner's %s is not up" % cfg.ros.set_world_service)
+            raise RobotError.of("planner")("the planner's %s is not up" % cfg.ros.set_world_service)
         r = self._wait(self._world.call_async(self._types["SetWorld"].Request(world=path)), 30.0, "set_world timed out")
         if not r.success:
-            raise RobotError("the planner refused the world %s: %s" % (path, r.message))
+            raise RobotError.of("planner")("the planner refused the world %s: %s" % (path, r.message))
 
     def update_scene_client(self):
         """The planner's UpdateScene client, made on first use (planner.world_via update_scene only: with file, no
@@ -587,7 +596,7 @@ class Robot:
 
         client = self.update_scene_client()
         if not client.wait_for_service(timeout_sec=3.0):
-            raise RobotError("the planner's %s is not up" % cfg.ros.update_scene_service)
+            raise RobotError.of("planner")("the planner's %s is not up" % cfg.ros.update_scene_service)
         request = self._types["UpdateScene"].Request(frame_id=str(cfg.arm.base_frame), replace=True)
         for b in boxes:
             box = CollisionBox(name=str(b["name"]))
@@ -598,7 +607,7 @@ class Robot:
             request.boxes.append(box)
         r = self._wait(client.call_async(request), 30.0, "update_scene timed out")
         if not r.success:
-            raise RobotError("the planner refused the obstacles: %s" % r.message)
+            raise RobotError.of("planner")("the planner refused the obstacles: %s" % r.message)
         log.info("  planner world: %d of ours sent, %d boxes in all (%s)", len(boxes), r.world_boxes, r.message)
 
     def reset_world(self) -> None:
@@ -612,12 +621,12 @@ class Robot:
     def detect(self, role: str, prompts: list[str], threshold: float) -> list[Detection]:
         """SAM3 on the camera's next colour frame: every prompt's objects (label = the prompt), with masks."""
         if not self._detect.wait_for_service(timeout_sec=3.0):
-            raise RobotError("SAM3 (%s) is not up" % cfg.ros.detect_service)
+            raise RobotError.of("camera")("SAM3 (%s) is not up" % cfg.ros.detect_service)
         Req = self._types["Detect"].Request
         r = self._wait(self._detect.call_async(Req(prompts=list(prompts), image_topic=self.cameras[role].colour_topic,
                                                    score_threshold=float(threshold))), 30.0, "SAM3 did not answer")
         if not r.success:
-            raise RobotError("SAM3: %s" % r.message)
+            raise RobotError.of("camera")("SAM3: %s" % r.message)
         return detections(r.detections)
 
     # ------------------------------------------------------------------ the gripper
@@ -626,10 +635,10 @@ class Robot:
         fraction: a current ceiling) through the engine library's ArmInterface (/setpoint/gripper, this module's
         token), back once they stop. The rammp CLI's: under the node, the engine's self.arm."""
         if self._scope is not None:
-            raise RobotError("under the engine the gripper is its self.arm's")
+            raise RobotError.of("gripper")("under the engine the gripper is its self.arm's")
         g = self._gripper_arm()
         if not g.gripper(float(position), force=force, speed=speed):
-            raise RobotError("the gripper: %s" % (g.last_error or "refused"))
+            raise RobotError.of("gripper")("the gripper: %s" % (g.last_error or "refused"))
 
     def _gripper_arm(self):
         """The engine library's ArmInterface for the gripper (standalone: the rammp CLI's), made on first use."""

@@ -1,80 +1,158 @@
-"""What feeding's panels on the UI say: Done, Stopped, what went wrong, and the meal's question between bites, in
-plain words, with the state the fork and the food are left in and what to do next. The log and the run record keep
-the raw message (engine.py logs it, and its action_result event records it); the panel never shows stage names,
-parameter names or the raw text of a known error.
+"""What feeding's panels on the UI say: Done, Stopped, what went wrong, and the meal's question between bites.
 
-Box opening's ui_text.py is the pattern: (what happened, the state left in, what to do) per error code, the shared
-wording (capability_ui.wording: the arm driver's and the planner's own failures in plain words) for the rest.
+A failure, a refusal, a Stop and a retry question all say the same five things, each on its own line (failure()):
 
-Text only: nothing here decides anything. No ROS imports; capability_ui is imported when a text is made (the image
-has it; the offline tests stand one in).
+    what happened                 one plain sentence, for the person in the chair
+    Source: <part of the stack>   from SOURCES, by where the error was raised (source_of: the error's own `source`, set
+                                  where it is raised (tag), else its class, else the error code, else the stage) --
+                                  never by reading the message
+    During: <step>. <state>       which step it stopped in, whether anything moved, whether the arm is near the person
+                                  and whether the fork is still held (safety: always said when true)
+    Details: <key facts>          the one or two numbers that matter, with the limit they broke, the setting that
+                                  decides it, the planner's own status (facts(): tidied from the raw message), the code
+    what to do next               one sentence, for the person in the chair
+
+The log, the run record and the action result keep the raw message whole: engine.py logs it with its source and stage,
+the run's events record it (action_result, failure), and the failed result's payload carries {source, stage, detail}.
+
+Box opening's ui_text.py was the first pattern (what happened, the state left in, what to do per error code); the
+shared capability_ui.wording is no longer used for the failure panel (its fallback put the raw message on the screen).
+
+Text only: nothing here decides anything. No ROS imports.
 """
 
 from __future__ import annotations
+
+import re
 
 PUT_BACK = "Put the fork back"            # finish_feeding's label
 FEED = "Feed a bite"                      # the meal's two buttons (engine.FEED_BUTTON, FINISH_BUTTON)
 FINISH = "Done eating"
 
-FORK_HELD = f"The fork is still in the gripper. When the arm is clear, tap {PUT_BACK}."
-# the same with where the arm is (failure's near_user): what the put-back will do from there (engine._away_from_user)
-FORK_HELD_NEAR = (f"The fork is still in the gripper, near you. {PUT_BACK}: the arm moves back over the bowl, then "
-                  "returns the fork to its holder.")
-FORK_HELD_AWAY = f"The fork is still in the gripper. {PUT_BACK}: the arm returns the fork to its holder."
+FORK_HELD = f"When the arm is clear, tap {PUT_BACK}."     # (the During line says the fork is held)
+# what the put-back will do from where the arm is (failure's near_user; engine._away_from_user)
+FORK_HELD_NEAR = f"Tap {PUT_BACK}: the arm moves back over the bowl first, then returns the fork."
+FORK_HELD_AWAY = f"Tap {PUT_BACK} to return the fork to its holder."
+FORK_STILL = "The fork is still in the gripper."
 FOOD_ON_FORK = "The food is still on the fork."
-FOOD_UNKNOWN = "The arm can't tell whether the food is still on the fork."    # (presentation_refused: stopped on the
-                                                                              # way in, the food maybe taken)
-CHECK_ARM = "Check where the arm is before the next try."
+FOOD_UNKNOWN = "The arm can't tell whether the food is still on the fork."
+CHECK_ARM = "Check where the arm is, then try again."
+GENERIC = "Something went wrong and I stopped."
 
-# error_code (engine.error_code and the engine's own EngineErrors) -> (what happened, the state left in, what to do).
-# None: not said. Where the fork is comes from the fork's own state (failure's `fork_held`), never from here.
+# The parts of the stack a failure can come from: key (the result's payload, the log, the events) -> what the panel
+# says after "Source: ". A fixed list: source_of() only ever returns one of these keys.
+SOURCES = {
+    "planner": "motion planner (cuRobo)",
+    "arm_driver": "arm driver",
+    "force_guard": "force guard (/ee_state observer)",
+    "torque_guard": "contact guard (joint torques)",
+    "estop": "emergency stop",
+    "gripper": "gripper",
+    "camera": "camera / perception",
+    "face": "face tracking",
+    "orchestrator": "orchestrator / object tracker",
+    "held_record": "held-object record",
+    "site_config": "site config / calibration",
+    "engine_check": "feeding engine check",
+    "engine": "feeding engine",
+    "user": "Stop button (on the screen)",
+    "unknown": "unknown (see the node log)",
+}
+
+# By the error's class (its own or a base's, the first in its MRO that is named here): where that class is raised.
+CLASS_SOURCES = {
+    "PlanError": "planner",                  # arm.PlanError: the planner gave no path, or none passed our checks
+    "NoWayOver": "planner",                  # reach.NoWayOver: the planned move over the bowl refused
+    "HolderOutOfReach": "engine_check",      # fork.holder_reach: our reach check, before anything moved
+    "OutOfReach": "engine_check",            # reach: the line-up ran out
+    "Unsettled": "force_guard",              # force.Unsettled: the force estimate did not settle for its zero
+    "EarlyBite": "force_guard",              # deliver.EarlyBite: a bite felt on the way in
+    "LiftRecovered": "torque_guard",         # fork: the lift stuck in its holder (the torque step), let go
+    "ForkLost": "gripper",                   # fork.check_held: the fingers read as not holding the fork
+    "CupLost": "gripper",                    # (rammp_drinking's)
+    "NoTarget": "camera",                    # perception.NoTarget
+    "Unreadable": "site_config",             # config.Unreadable: a state file that cannot be read
+    "FileNotFoundError": "site_config",      # a calibration or a captured pose missing
+    "Refused": "engine_check",               # fork_wiggle.Refused
+    "RobotError": "unknown",                 # ros.RobotError without its own source: a node missing (which: the log)
+}
+
+# By the error code, where neither the error nor its cause says more.
+CODE_SOURCES = {
+    "cup_held": "held_record", "no_session_token": "orchestrator", "not_set_up": "site_config",
+    "bowl_not_found": "camera", "perception_failed": "camera", "fork_not_found": "camera",
+    "no_pickable_piece": "camera", "pickup_empty": "camera", "no_bite": "force_guard",
+    "presentation_refused": "engine", "not_lined_up": "engine_check", "fork_out_of_reach": "engine_check",
+    "bowl_out_of_reach": "planner",
+}
+# By the stage, last.
+STAGE_SOURCES = {"find": "camera", "perceive": "camera", "locate": "camera", "look": "camera"}
+
+# Which step of the action, as "During: ..." says it (the engine's step names, and the delivery's own).
+STAGES = {
+    "starting": "starting", "setup": "getting the arm ready", "look": "looking for the fork",
+    "find": "finding the fork's holder", "grasp": "picking up the fork", "seat": "checking the fork's holder",
+    "place": "putting the fork back", "home": "going home", "pick_up_fork": "picking up the fork",
+    "put_down_fork": "putting the fork back", "locate": "finding the bowl", "detect": "moving over the bowl",
+    "over": "moving over the bowl", "perceive": "finding the food", "acquire": "picking up food",
+    "wiggle": "checking the food on the fork", "no_food": "checking the food on the fork",
+    "deliver": "bringing the food to you", "swing": "bringing the food to you",
+    "present": "waiting for an open mouth", "approach": "moving the food to your mouth",
+    "bite": "waiting for the bite", "retract": "moving back from you", "wait_tap": "waiting between bites",
+    "lineup": "lining up with the bowl",
+}
+
+# Codes refused before anything moved (the action's own checks first).
+NOTHING_MOVED = ("cup_held", "no_session_token", "not_set_up", "fork_out_of_reach")
+
+# error_code -> (what happened, the state left in, what to do). None: not said. Where the fork is comes from the fork's
+# own state (failure's `fork_held`), never from here.
 WORDS = {
-    "not_set_up": ("Feeding isn't set up on this robot yet: a calibration or a setting is missing.", None,
-                   "Ask the team to finish the setup."),
-    "no_session_token": ("The screen wasn't linked to this action, so nothing moved.", None, "Try again."),
-    "robot_unavailable": ("Part of the robot's software didn't respond: the arm, the planner or a camera.", None,
-                          "Check they are running, then try again."),
-    "bowl_not_found": ("The bowl wasn't found.", None,
-                       "Make sure the bowl is on the table in view of the camera, then try again."),
-    "perception_failed": ("The camera couldn't make out the food.", None, "Try again."),
-    "pickup_retry": ("Couldn't pick that piece up.", None, None),
-    "pickup_empty": ("Couldn't pick a piece up.", None, None),        # (the wiggle's tries ran out: its count said)
-    "delivery_retry": ("Couldn't find a way to bring it to you from there.", None, None),
-    "no_pickable_piece": ("There is food in the bowl, but no piece the fork can pick up.", None,
+    "not_set_up": ("Feeding isn't set up on this robot yet.", None, "Ask the team to finish the setup."),
+    "no_session_token": ("The meal didn't start: the screen wasn't linked to it.", None, "Try again."),
+    "robot_unavailable": ("Part of the robot's software didn't answer.", None,
+                          "Check the arm driver, planner and cameras are running, then try again."),
+    "bowl_not_found": ("I couldn't find the bowl.", None,
+                       "Put the bowl on the table in view of the camera, then try again."),
+    "perception_failed": ("I couldn't make out the food.", None, "Try again."),
+    "pickup_retry": ("I couldn't pick that piece up.", None, None),
+    "pickup_empty": ("I couldn't pick a piece up.", None, None),
+    "delivery_retry": ("I couldn't find a way to bring the food to you.", None, None),
+    "no_pickable_piece": ("I can see food, but no piece the fork can pick up.", None,
                           "Move the food toward the middle of the bowl, then try again."),
-    "pickup_failed": ("The fork couldn't pick up a piece of food.", None, CHECK_ARM),
-    "delivery_failed": ("The arm couldn't bring the food to you.", None, CHECK_ARM),
+    "pickup_failed": ("I couldn't pick up the food.", None, CHECK_ARM),
+    "delivery_failed": ("I couldn't bring the food to you.", None, CHECK_ARM),
     "no_bite": ("No bite was felt.", FOOD_ON_FORK, None),
-    "presentation_refused": ("The arm couldn't bring the food close enough to your mouth.", FOOD_UNKNOWN, None),
-    "fork_not_found": ("The fork's holder wasn't found.", "Nothing was picked up.",
+    "presentation_refused": ("I couldn't bring the food close enough to your mouth.", FOOD_UNKNOWN, None),
+    "fork_not_found": ("I couldn't find the fork's holder.", "Nothing was picked up.",
                        "Check the fork is in its holder in view of the camera, then try again."),
-    "fork_pickup_failed": ("The fork couldn't be picked up.", None, CHECK_ARM),
-    "fork_putdown_failed": ("The fork couldn't be put back in its holder.", None, CHECK_ARM),
-    # the line-up ran out, or had no UI to guide anyone (rammp_feeding/reach.py): what the user was last told is said
-    # too (failure: after TOLD in the raw message)
+    "fork_pickup_failed": ("I couldn't pick up the fork.", None, CHECK_ARM),
+    "fork_putdown_failed": ("I couldn't put the fork back in its holder.", None, CHECK_ARM),
+    "move_failed": ("The arm couldn't finish its move.", None, CHECK_ARM),
+    # the line-up ran out, or had no UI to guide anyone (rammp_feeding/reach.py): what the user was last told is the
+    # next step (failure: after TOLD in the raw message)
     "not_lined_up": ("The bowl is out of the arm's reach from where the chair is.", None,
-                     "Then start the meal again."),
-    # the bowl found, then the move over it refused (cli.detect): the chair's move as the line-up words it
-    "bowl_out_of_reach": ("The bowl was found, but the arm can't get over it from where the chair is.", None,
-                          "Then start the meal again."),
+                     "Move the chair nearer the bowl, then start the meal again."),
+    # the bowl found, then the move over it refused (cli.detect)
+    "bowl_out_of_reach": ("I found the bowl but couldn't reach over it.", None,
+                          "Move the chair or the bowl nearer the arm, then start the meal again."),
     # the drink's cup in the gripper (rammp_drinking's drink_state.json): the meal refused before anything moved
-    "cup_held": ("The arm is holding the cup.", "Nothing moved.", "Put the cup down first, then start the meal."),
-    # the fork's holder found, too far to pick the fork from (fork.holder_reach): the chair's move, nothing moved
-    "fork_out_of_reach": ("The fork's holder is too far for the arm from where the chair is.", "Nothing was picked up.",
-                          "Then start the meal again."),
+    "cup_held": ("The meal didn't start: the arm is holding the cup.", None,
+                 "Tap Put the drink down first. If the gripper is really empty, ask the team to clear the cup record."),
+    # the fork's holder found, too far to pick the fork from (fork.holder_reach)
+    "fork_out_of_reach": ("The fork's holder is too far for the arm.", "Nothing was picked up.",
+                          "Move the chair nearer the fork's holder, then start the meal again."),
 }
 TOLD = "the user was told: "              # (engine._line_up's raw message: what the line-up said last, after this)
 
-# A raw message that says more than its code: (pattern, what happened, what to do). The first match wins.
+# A raw message that says more than its code: (pattern, what happened, what to do). The first match wins. (The
+# words only: the source never comes from the message.)
 SAYS = (
-    # the planner could not read our world (rammp-deployments #228: the task_worlds folder and RAMMP_SET)
     ("the planner refused the world", "The planner couldn't load the feeding area's obstacles.",
      "Check the planner can read feeding's world file (docs/ui_runbook.md), then try again."),
-    # the planner refused our boxes over update_scene (planner.world_via update_scene)
     ("the planner refused the obstacles", "The planner couldn't load the feeding area's obstacles.",
      "Check the planner's log for why (docs/ui_runbook.md), then try again."),
-    # fork.LiftRecovered: the pick let the fork go back into its holder by itself
-    ("retry pick_up_fork", "The fork stuck in its holder, so the arm let go of it.",
+    ("retry pick_up_fork", "The fork stuck in its holder, so I let go of it.",
      "The fork is back in its holder. Try again."),
     ("the gripper already holds the fork", "The fork is already in the gripper.", f"Tap {PUT_BACK} first."),
     ("the fork is not in the gripper", "The fork isn't in the gripper.", None),
@@ -82,56 +160,229 @@ SAYS = (
      "Check the fork, then try again."),
 )
 
+# What to do by the source, where the code has nothing of its own.
+SOURCE_TODO = {
+    "estop": "Release the emergency stop, then try again.",
+    "arm_driver": "Check nothing is holding the arm and clear the arm's fault, then try again.",
+    "planner": "Try again; if it repeats, move the chair or the bowl a little.",
+    "camera": "Check the camera can see the table, then try again.",
+    "site_config": "Ask the team to finish the setup.",
+    "orchestrator": "Try again from the start.",
+}
+
 # Within a meal: a bite that ended one of these ways leaves the arm where the next bite starts from, so the meal goes
 # on (the next Feed a bite presents the food still on the fork, or looks again); any other failure ends the meal.
 BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece", "pickup_retry", "delivery_retry",
                     "pickup_empty")
 # a bite that failed with the arm safe near the bowl, then back over it (engine._fell_back): the question says what
-# failed, nothing about the fork; the same failure at the same stage REPEAT_AT times in a row says so too
+# failed; the same failure at the same stage REPEAT_AT times in a row says so too
 REPEAT_AT = 3
 REPEATED = "That has failed %d times: the bowl or fork holder may need moving."
 
 QUESTION = "Ready for the next bite?"
 
 
-def _words():
-    from capability_ui import wording
-    return wording
+def tag(error, source):
+    """`error` with its `source` (a SOURCES key) set where it is raised: raise tag(MoveError(...), "planner")."""
+    error.source = source
+    return error
 
 
-def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=None):
-    """The failed notice for an EngineError (`error_code`, its raw `message`): the code's own words, a known message's
-    own, else the shared rules' plain words for the raw message (an e-stop, a planner failure); then where the fork
-    and the food are, and what to do. near_user (the fork held): True, the arm at the user's side of a delivery; False,
-    away from them; None, not known -- what Put the fork back will do from there."""
-    W = _words()
+def _chain(error):
+    seen = []
+    while error is not None and error not in seen and len(seen) < 8:
+        seen.append(error)
+        error = error.__cause__ or error.__context__
+    return seen
+
+
+def source_of(error_code=None, error=None, stage=None) -> str:
+    """The SOURCES key a failure came from: the error's (or its cause's) own `source`, set where it was raised; else
+    its class's; else the error code's; else the stage's; else "unknown"."""
+    chain = _chain(error)
+    for e in chain:
+        s = getattr(e, "source", None)
+        if s in SOURCES:
+            return s
+    for e in chain:
+        for cls in type(e).__mro__:
+            s = CLASS_SOURCES.get(cls.__name__)
+            if s is not None and s != "unknown":
+                return s
+    return CODE_SOURCES.get(error_code) or STAGE_SOURCES.get(stage) or "unknown"
+
+
+def stage_words(stage) -> str:
+    stage = str(stage or "starting")
+    return STAGES.get(stage, stage.replace("_", " "))
+
+
+def _num(v):
+    try:
+        f = float(v)
+    except ValueError:
+        return v
+    return ("%.3f" % f).rstrip("0").rstrip(".") if abs(f) < 10 else "%.1f" % f
+
+
+# The key facts in a raw message: (pattern, how it is said). In this order; at most MAX_FACTS.
+_FACTS = (
+    (r"\b([A-Z]{2,}(?:_[A-Z]+)+)\b", lambda m: "planner status %s" % m.group(1)
+     if m.group(1) not in ("CONTACT_STOP",) else "arm driver %s" % m.group(1)),
+    (r"joint[ _](\d+) to (-?[\d.]+) deg, ([\d.]+) deg from its limit[^(]*\(([\d.]+) deg, ([\w.]+)\)",
+     lambda m: "joint %s would be %s deg from its limit (needs %s deg, %s)" % (
+         m.group(1), _num(m.group(3)), _num(m.group(4)), m.group(5))),
+    (r"joint[ _](\d+) is ([\d.]+) rad from its position limit", lambda m: "joint %s %s rad from its limit" % (
+        m.group(1), _num(m.group(2)))),
+    (r"(\d+(?:\.\d+)?) deg from every joint'?s? limit", lambda m: "no arm shape keeps %s deg from every joint limit"
+     % _num(m.group(1))),
+    (r"joint (\d+) torque stepped (-?[\d.]+) -> (-?[\d.]+) N\.m", lambda m: "joint %s torque jumped %s to %s N.m" % (
+        m.group(1), m.group(2), m.group(3))),
+    (r"([\d.]+) N ([a-z ]{0,40}?)\(at most ([\d.]+)\)", lambda m: "force %s N %s(limit %s N)" % (
+        m.group(1), (m.group(2).strip() + " ") if m.group(2).strip() else "", m.group(3))),
+    (r"held \(([\d.]+) N\)", lambda m: "force %s N on the fork" % m.group(1)),
+    (r"fingers (?:stopped at|opened fully \(|are at) ?([\d.]+)\)?(?:[^(]*\(seated is ([\d.]+)-([\d.]+)\))?",
+     lambda m: "fingers at %s" % m.group(1) + (" (seated is %s-%s)" % (m.group(2), m.group(3)) if m.group(2) else "")),
+    (r"at \((-?\d+\.\d+), (-?\d+\.\d+)\)", lambda m: "at x %s m, y %s m" % (m.group(1), m.group(2))),
+    (r"in ([\d.]+) s \(([\w.]+)\)", lambda m: "waited %s s (%s)" % (m.group(1), m.group(2))),
+    (r"\b([a-z_]+_state\.json)\b(?:[^)]*since (\d\d:\d\d(?::\d\d)?))?",
+     lambda m: "record %s" % m.group(1) + (", held since %s" % m.group(2) if m.group(2) else "")),
+    (r"\b((?:planner|delivery|utensil|acquisition|guards|workspace|force|food_check|node|perception|reach|bowl|"
+     r"drinking)\.[a-z_]+(?:\.[a-z_]+)*)\b", lambda m: "setting %s" % m.group(1)),
+)
+MAX_FACTS = 4
+MAX_CLAUSE = 120
+
+
+def _clause(raw):
+    """The raw message's first clause (up to its first " -- " or "; "), at most MAX_CLAUSE characters."""
+    text = re.split(r" -- |; ", raw, maxsplit=1)[0].strip(" :;-")
+    return text if len(text) <= MAX_CLAUSE else text[:MAX_CLAUSE - 3].rsplit(" ", 1)[0] + "..."
+
+
+def facts(raw, error_code=None, error=None) -> str:
+    """The key facts in `raw` for the Details line: the numbers that matter with their limits, the setting that
+    decides it, the planner's status; else (none known) the message's first clause, the error's type before it when it
+    is not an EngineError; the error code last."""
+    raw = " ".join(str(raw or "").split())
+    said, out = set(), []
+    for pattern, say in _FACTS:
+        for m in re.finditer(pattern, raw):
+            text = say(m)
+            key = text.split(" (")[0]
+            name = text[len("setting "):] if text.startswith("setting ") else None
+            if text and key not in said and not any(key in o or (name and name in o) for o in out):
+                said.add(key)
+                out.append(text)
+            if len(out) >= MAX_FACTS:
+                break
+        if len(out) >= MAX_FACTS:
+            break
+    if any("from its limit (needs" in o for o in out):
+        out = [o for o in out if not o.endswith("rad from its limit")]              # (the same limit twice)
+    if not out and raw:
+        kinds = [type(e).__name__ for e in _chain(error) if type(e).__name__ != "EngineError"]
+        out.append("%s: %s" % (kinds[-1], _clause(raw)) if kinds else _clause(raw))
+    if error_code:
+        out.append("code %s" % error_code)
+    return "; ".join(out) if out else "none recorded"
+
+
+def _sentence(text):
+    text = " ".join(str(text or "").split()).strip()
+    if not text:
+        return ""
+    text = text[0].upper() + text[1:]
+    return text if text.endswith((".", "!", "?", "...")) else text + "."
+
+
+def panel(happened, source, during, details, todo) -> str:
+    """The five lines, each its own paragraph on the panel (RunUI.wrap keeps them)."""
+    return "\n".join((_sentence(happened), "Source: %s" % SOURCES.get(source, source), _sentence(during),
+                      "Details: %s" % details, _sentence(todo)))
+
+
+# What has to be cleared before the arm moves again (the put-back's step after an e-stop or a driver fault).
+CLEAR_FIRST = {"estop": "Release the emergency stop",
+               "arm_driver": "Check nothing is holding the arm and clear the arm's fault"}
+
+
+# What the arm did, by the source (moved_words): a refusal before the move, or a stop where it was.
+STOPPED_WHERE = ("force_guard", "torque_guard", "estop", "arm_driver", "gripper")
+
+
+def moved_words(error_code, source):
+    if error_code in NOTHING_MOVED:
+        return "Nothing moved."
+    if source == "planner" and error_code != "robot_unavailable":
+        return "The planned move was refused before it started."
+    if source in STOPPED_WHERE:
+        return "The arm stopped where it was."
+    return None
+
+
+def state_line(stage, moved=None, near_user=None, fork_held=False, food_on_fork=False, extra=None) -> str:
+    """The During line: the step, what the arm did (`moved`: a sentence or None), where the arm is, the fork and the
+    food (the safety facts are always said when true)."""
+    parts = ["During: %s." % stage_words(stage)]
+    if moved:
+        parts.append(moved)
+    if extra:
+        parts.append(_sentence(extra))
+    if near_user:
+        parts.append("The arm is near you.")
+    if fork_held:
+        parts.append(FORK_STILL)
+        if food_on_fork:
+            parts.append(FOOD_ON_FORK)
+    return " ".join(parts)
+
+
+def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=None, stage=None, error=None,
+            source=None):
+    """The failed notice for an EngineError (`error_code`, its raw `message`), five lines (the module's doc): what
+    happened (the code's words, or a known message's), the source (source_of: `error` and its cause, the code, the
+    stage; or `source` given), the stage with what was left (the fork held: said, near the user: said), the key facts,
+    what to do (the fork held: the put-back, from where the arm is). near_user (the fork held): True, the arm at the
+    user's side of a delivery; False, away from them; None, not known."""
+    text = " ".join(str(message or "").split())
     reason, state, todo = WORDS.get(error_code, (None, None, None))
-    text = str(message or "")
     for pattern, said, own_todo in SAYS:
         if pattern in text:
             reason, todo = said, own_todo
             break
+    src = source if source in SOURCES else source_of(error_code, error, stage)
     if reason is None:
-        reason, rule_todo = W.explain(text)
-        todo = todo or rule_todo or CHECK_ARM
-    if error_code in ("not_lined_up", "bowl_out_of_reach", "fork_out_of_reach") and TOLD in text:   # which way to
-        state = text.split(TOLD, 1)[1].strip()                     # move the chair, as the line-up words it
+        reason = GENERIC
+    todo = (SOURCE_TODO.get(src) if src in ("estop", "arm_driver") and todo in (None, CHECK_ARM) else todo) or \
+        SOURCE_TODO.get(src) or CHECK_ARM                  # (the e-stop's and the driver's own step before ours)
+    told = text.split(TOLD, 1)[1].strip().rstrip(".") if TOLD in text else ""
+    if error_code in ("not_lined_up", "bowl_out_of_reach", "fork_out_of_reach") and told.startswith(("Move", "Turn")):
+        todo = "%s, then start the meal again." % told                       # (which way to move the chair)
+    moved = moved_words(error_code, src)
     if fork_held:
         # the meal is over and a new one is not offered while the fork is held: the one next step is the put-back
-        if food_on_fork and state != FOOD_ON_FORK:
-            state = " ".join(p for p in (state, FOOD_ON_FORK) if p)
         todo = FORK_HELD if near_user is None else FORK_HELD_NEAR if near_user else FORK_HELD_AWAY
+        if src in ("estop", "arm_driver"):              # (the put-back cannot move until that is cleared)
+            todo = "%s, then tap %s." % (CLEAR_FIRST[src], PUT_BACK)
+        elif error_code in ("not_lined_up", "bowl_out_of_reach") and told.startswith(("Move", "Turn")):
+            todo = "Tap %s, then %s and start the meal again." % (PUT_BACK, told[0].lower() + told[1:])
+        state = None if state in (FOOD_ON_FORK, FOOD_UNKNOWN) else state
     elif state in (FOOD_ON_FORK, FOOD_UNKNOWN):
         state = None                                   # (the fork, and the food on it, are back in the holder)
-    return W.failure_text(reason, state, todo)
+    during = state_line(stage, moved=moved, near_user=bool(near_user) and fork_held, fork_held=fork_held,
+                        food_on_fork=food_on_fork, extra=state)
+    return panel(reason, src, during, facts(text, error_code, error), todo)
 
 
-def stopped_note(fork_held=False, food_on_fork=False):
-    """What RunUI's "Stopped. The arm is holding still where it was." adds: the fork and the food."""
-    parts = [FOOD_ON_FORK] if food_on_fork and fork_held else []
-    if fork_held:
-        parts.append(FORK_HELD)
-    return " ".join(parts) or None
+def stopped_note(fork_held=False, food_on_fork=False, stage=None, near_user=None):
+    """What RunUI's "Stopped. The arm is holding still where it was." adds after a Stop on the screen: the source,
+    the step with the fork and the food (near the user: said), the details, what to do."""
+    todo = (FORK_HELD if near_user is None else FORK_HELD_NEAR if near_user else FORK_HELD_AWAY) if fork_held else \
+        "Start again when you are ready."
+    during = state_line(stage, near_user=bool(near_user), fork_held=fork_held, food_on_fork=food_on_fork)
+    return "\n" + "\n".join(("Source: %s" % SOURCES["user"], during, "Details: Stop pressed on the screen",
+                             _sentence(todo)))
 
 
 # The meal's buttons (engine.*_BUTTON): between bites always these three, in this order, whatever the engine believes
@@ -150,35 +401,47 @@ STILL_ON = "The food looks to be still on the fork."
 MAYBE_ON = "The food may still be on the fork."
 
 
-def bite_choice(ended=None, food=None, code_message=None, repeat=0):
+def bite_choice(ended=None, food=None, code_message=None, repeat=0, source=None, stage=None, detail=None):
     """The question between bites: (its text, the default button: "feed" for the meal's first, else "new" or
     "same"). ended: how the last bite ended -- None (the meal's first question), "bite" (felt, Got it, taken early,
     or no bite felt and the fork seen empty), "no_bite", "presentation_refused", "declined" (no open mouth),
     "not_now", "early_food" (stopped near the mouth, the food seen still on), "no_pickable_piece", "pickup_retry",
-    "delivery_retry"; food: the food check's verdict (True / False / None: not known or off); repeat: how many times
-    in a row the same failure came (REPEAT_AT or more: said)."""
+    "delivery_retry", "pickup_empty"; food: the food check's verdict (True / False / None: not known or off); repeat:
+    how many times in a row the same failure came (REPEAT_AT or more: said).
+
+    A bite that failed (presentation_refused, no_pickable_piece, pickup_retry, delivery_retry, pickup_empty, or an
+    ending not known here) is a retry question: failure()'s five lines -- what happened, the source (`source`, else
+    source_of the code), the stage (`stage`) with the arm back over the bowl and the food, the details (`detail`, the
+    raw message, else `code_message`), the choices. code_message: pickup_empty's own sentence (the wiggle's count)."""
     if ended is None:
         return f"{QUESTION} Tap {FEED} or {FINISH}.", "feed"
     if ended == "bite":
-        said, default = "Bite taken. Ready for the next one?", "new"
-    elif ended == "no_bite":
+        return f"Bite taken. Ready for the next one? {OVER_BOWL} {CHOICES}", "new"
+    if ended == "no_bite":
         said, default = "No bite was felt. " + (STILL_ON if food else MAYBE_ON), "same"
-    elif ended == "presentation_refused":
+        return f"{said} {OVER_BOWL} {CHOICES}", default
+    if ended == "declined":
+        return f"No open mouth was seen. {FOOD_ON_FORK} {OVER_BOWL} {CHOICES}", "same"
+    if ended == "not_now":
+        return f"OK, not now. {FOOD_ON_FORK} {OVER_BOWL} {CHOICES}", "same"
+    if ended == "early_food":
+        return f"The arm stopped near your mouth. {STILL_ON} {OVER_BOWL} {CHOICES}", "same"
+    on = None
+    if ended == "presentation_refused":
         on = STILL_ON if food else "The fork looks empty." if food is False else FOOD_UNKNOWN
-        said, default = WORDS["presentation_refused"][0] + " " + on, "new" if food is False else "same"
-    elif ended == "declined":
-        said, default = "No open mouth was seen. " + FOOD_ON_FORK, "same"
-    elif ended == "not_now":
-        said, default = "OK, not now. " + FOOD_ON_FORK, "same"
-    elif ended == "early_food":
-        said, default = "The arm stopped near your mouth. " + STILL_ON, "same"
+        said, default = WORDS["presentation_refused"][0], "new" if food is False else "same"
+    elif ended == "pickup_empty":
+        said, default = code_message or WORDS["pickup_empty"][0], "new"
     else:
-        reason = (code_message or WORDS["pickup_empty"][0]) if ended == "pickup_empty" else \
-            WORDS.get(ended, (str(code_message or ""), None, None))[0]
-        said, default = reason, "same" if ended == "delivery_retry" else "new"
-        if ended in ("pickup_retry", "delivery_retry", "pickup_empty") and repeat >= REPEAT_AT:
-            said += " " + REPEATED % repeat
-    return f"{said} {OVER_BOWL} {CHOICES}", default
+        said = WORDS.get(ended, (GENERIC, None, None))[0]
+        default = "same" if ended == "delivery_retry" else "new"
+    if ended in ("pickup_retry", "delivery_retry", "pickup_empty") and repeat >= REPEAT_AT:
+        said = _sentence(said) + " " + REPEATED % repeat
+    src = source if source in SOURCES else source_of(ended, None, stage)
+    during = state_line(stage or ("deliver" if ended == "presentation_refused" else "acquire"),
+                        moved=OVER_BOWL, extra=on)
+    raw = detail if detail is not None else ("" if ended == "pickup_empty" else code_message)
+    return panel(said, src, during, facts(raw, ended), CHOICES), default
 
 
 # The labelling mode (delivery.label.use, data meals): after a delivery, what really happened -- one panel by what the

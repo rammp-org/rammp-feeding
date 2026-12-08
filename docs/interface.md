@@ -384,10 +384,24 @@ actions when nothing is selected. Availability: `start_meal` only with `gripper.
 `world_state_checking_bypass` says (box opening's `open_box` is gated the same way); with the bypass off,
 `finish_feeding` only with the gripper holding a `fork` object.
 
-**UI.** Every panel is the engine library's `RunUI` (Stop on every one). Failures and Done notices are in plain words
-(`rammp_feeding/ui_text.py`, from 0.8.1): what happened, where the fork and the food are, what to do. The raw error is
-in the log (`[<action>] failed at <step>: <code>: <raw>`) and the run record (`action_result`). The messages:
-[UI runbook](ui_runbook.md).
+**UI.** Every panel is the engine library's `RunUI` (Stop on every one). Done notices are in plain words
+(`rammp_feeding/ui_text.py`, from 0.8.1). From 0.8.54 every failure, refusal, Stop and retry question has five lines:
+
+```
+I found the bowl but couldn't reach over it.
+Source: motion planner (cuRobo)
+During: moving over the bowl. The planned move was refused before it started. The fork is still in the gripper.
+Details: planner status GOAL_IN_LIMIT_MARGIN; joint 6 would be 1.77 deg from its limit (needs 5.73 deg, planner.joint_limit_margin_rad); at x 0.638 m, y -0.212 m; code bowl_out_of_reach
+Tap Put the fork back to return the fork to its holder.
+```
+
+The first and last lines are for the user; Source (a fixed list, `ui_text.SOURCES`, set where the error is raised:
+`ui_text.tag`, `RobotError.of`, else by its class, code or stage, never by reading the message), During (the step,
+whether anything moved, near the user, the fork and the food held) and Details (the key numbers and their limits, the
+setting, the planner's status, the code) are for the team. The raw error is whole in the log (`[<action>] failed at
+<step> (source: <source>): <code>: <raw>`), the run record (`failure`, `action_result`) and the failed result's
+payload (`{"source", "stage", "detail"}`). A refusal before anything moved (`cup_held`, `not_set_up`) shows the same
+on a "not started" panel (before 0.8.54 it showed nothing). The messages: [UI runbook](ui_runbook.md).
 
 Error codes: `bowl_not_found`, `perception_failed`, `no_pickable_piece`, `pickup_failed`, `delivery_failed`,
 `no_bite`, `presentation_refused`, `move_failed`, `robot_unavailable`, `not_set_up`, `fork_not_found`,
