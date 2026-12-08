@@ -146,6 +146,27 @@ class Plan(Site):
         self.assertGreater(poke.changed(poke.thumb(a), poke.thumb(b)), float(cfg.acquisition.poke.stale_grey))
 
 
+class OutOfBowl(Site):
+    """finish_feeding after Stop mid-poke (the 2026-12-07 Stop campaign): the tines in the bowl, every way back over
+    the holder planned from there took the tip under our floor and the fork stayed held. The put-back now rises
+    straight out of the bowl first (Feeding._out_of_bowl)."""
+
+    def test_stopped_mid_poke_the_put_back_rises_out_of_the_bowl_first(self):
+        p = poke.plan(self.robot, self.arm, target(self.arm, self.q))
+        self.robot.raw = np.radians(p["poke"][2 * len(p["poke"]) // 3])
+        tip0 = self.arm.tip()
+        self.assertLess(float(tip0[2]), scene.tip_floor(float(tip0[0]), float(tip0[1])))
+        engine.Feeding._out_of_bowl(self.arm)
+        tip = self.arm.tip()
+        self.assertGreaterEqual(float(tip[2]), scene.tip_floor(float(tip[0]), float(tip[1])) - 1e-3)
+        self.assertLess(float(np.hypot(*(tip[:2] - tip0[:2]))), 0.003)        # (straight up)
+
+    def test_clear_of_the_bowl_nothing_moves(self):
+        n = len(self.robot.goals)
+        engine.Feeding._out_of_bowl(self.arm)                                  # (at food_detect_start)
+        self.assertEqual(len(self.robot.goals), n)
+
+
 class PlanTilted(Plan):
     tilt = 25.0
 
@@ -172,7 +193,7 @@ class FakeUI:
 class Loop(Site):
     """Through the real bite loop; the delivery stubbed (the swing on: not this test's)."""
 
-    def run_meal(self, wait=True, before_press=None, verdicts=None):
+    def run_meal(self, wait=True, before_press=None, verdicts=None, nn=None):
         e = engine.Feeding.__new__(engine.Feeding)
         e._meal, e._holding, e._run_ui = True, False, None
         e.arm = types.SimpleNamespace(gripper_state=lambda: types.SimpleNamespace(position=0.6, present=True))
@@ -192,8 +213,11 @@ class Loop(Site):
         def ev(kind, **kw):
             events.append((kind, kw))
             return rec(kind, **kw)
-        verdicts = list(verdicts or [])
+        verdicts = [v if isinstance(v, tuple) else (v, 0, v) for v in verdicts or []]
         W = {"food_check.wiggle.use": bool(verdicts), "food_check.use": True} if verdicts else {}
+        W["food_check.nn.use"] = nn is not None
+        from rammp_feeding import food_check
+        nets = [food_check.ForkFood(v, {"food": 0.95, "empty": 0.05}.get(v), "p(food) (nn)") for v in nn or []]
         level_at = []
         real_level = poke.level
 
@@ -201,7 +225,8 @@ class Loop(Site):
             level_at.append(len(self.robot.goals))
             return real_level(arm)
         with setting(W), mock.patch.object(sensing, "now", lambda: s), \
-                mock.patch("rammp_feeding.fork_wiggle.check", side_effect=[(v, 0, v) for v in verdicts]), \
+                mock.patch("rammp_feeding.fork_wiggle.check", side_effect=verdicts), \
+                mock.patch("rammp_feeding.food_check.check", side_effect=nets), \
                 mock.patch.object(poke, "level", level), \
                 mock.patch.object(record, "event", ev), \
                 mock.patch.object(engine.Feeding, "_deliver", return_value=0), \
@@ -244,12 +269,85 @@ class Loop(Site):
         self.assertLess(float(r.max()), 0.055 + float(cfg.motion.free_space.bowl_margin_m))   # never left the bowl
         self.assertEqual(sum(1 for k, _ in events if k == "poke_plan"), 3)
 
+    REFUSED = ("unsure", None, "the wiggle did not run or was not read (Refused: the wiggle: a limited joint 4.4 deg "
+               "from its limit (at least 5.0) -- nothing moved)")          # (Snorlax 2026-12-07 20:41:05)
+
+    def test_the_wiggle_refused_at_the_lift_falls_back_to_the_net(self):
+        """Snorlax 2026-12-07 20:41-20:44: the wiggle refused at 4 of 6 lifts, the lift's verdict unsure with
+        food_check.nn.use on and the net never asked. Now the net's verdict at the lift stands in: empty -> another
+        piece stabbed (as the wiggle's empty), food -> on to the user (event food_check_fallback)."""
+        got, looks, events, level_at = self.run_meal(verdicts=[self.REFUSED, self.REFUSED], nn=["empty", "food"])
+        self.assertEqual(got["bites"], 1)
+        self.assertEqual(len(looks), 2)                                            # the net's empty: another piece
+        fb = [kw for k, kw in events if k == "food_check_fallback"]
+        self.assertEqual([f["verdict"] for f in fb], ["empty", "food"])
+        self.assertRegex(fb[0]["wiggle_why"], "4.4 deg from its limit")
+        self.assertEqual([kw["verdict"] for k, kw in events if k == "food_check" and kw.get("after") == "lift"],
+                         ["empty", "food"])
+        self.assertEqual(len(level_at), 1)
+
+    def test_without_the_net_an_unsure_wiggle_goes_on_as_before(self):
+        got, looks, events, level_at = self.run_meal(verdicts=[self.REFUSED])
+        self.assertEqual(got["bites"], 1)
+        self.assertEqual(len(looks), 1)
+        self.assertEqual([kw for k, kw in events if k == "food_check_fallback"], [])
+
     def _goal_index(self, n_goals: int) -> int:
         return sum(len(g["positions"]) for g in self.robot.goals[:n_goals])
 
 
 class LoopTilted(Loop):
     tilt = 25.0
+
+
+class EndMargin(Site):
+    """Snorlax 2026-12-07 20:41-20:44: the rise ended the fork straight down with J6 2.9-4.4 deg from its limit; the
+    wiggle (at least 5.0) was refused at 4 of 6 lifts and, after Stop there, the planner (0.100 rad = 5.7 deg) four
+    times. On this site a piece 30 mm +x, 30 mm -y of the bowl's centre does the same: straight down, J6 3.6 deg."""
+    FAR = (BOWL[0] + 0.03, BOWL[1] - 0.03)
+
+    def test_the_rise_ends_turned_toward_the_scoop_clear_of_the_planners_margin(self):
+        from rammp_feeding import fork_wiggle
+        from rammp_feeding.acquire import end_margin_deg
+        need = end_margin_deg()
+        self.assertAlmostEqual(need, math.degrees(0.1) + 0.5, places=6)        # (the planner's margin, + 0.5)
+        with setting({"food_check.use": True, "food_check.wiggle.use": True}):
+            p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+            straight, _, _ = poke.rise_path(self.arm, p["poke"][-1], 0.0)
+            self.assertLess(self.arm.margin(straight[-1]), 5.0)                # (as on the robot: inside both)
+            with self.assertRaises(fork_wiggle.Refused):
+                fork_wiggle.plan(self.arm, straight[-1])
+            self.assertLess(p["end_tilt"], 0.0)                                # toward the scoop's -90
+            self.assertGreaterEqual(p["end_tilt"], -float(cfg.acquisition.poke.end_tilt_max_deg))
+            end = p["rise"][-1]
+            self.assertGreaterEqual(self.arm.margin(end), need)
+            fork_wiggle.plan(self.arm, end)                                    # (the wiggle runs there)
+            tilt = math.degrees(math.acos(min(1.0, abs(float(self.arm.tool(end)[1][2, 2])))))
+            self.assertAlmostEqual(tilt, abs(p["end_tilt"]), delta=0.3)
+            self.assertAlmostEqual(float(self.arm.tip(end)[2]), TABLE + RIM_H + 0.09, delta=0.001)
+
+    def test_the_turn_to_level_goes_on_from_the_end_tilt_and_ends_level(self):
+        from rammp_feeding import acquire as acq
+        p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+        end = p["rise"][-1]
+        T, R = self.arm.tool(end)
+        _, sc = acq.after_plunge(self.arm, end, T, R, acq.Food(0.0, 0.0), with_break=False, pre_deg=p["end_tilt"])
+        _, R_end = self.arm.tool(sc["path"][-1] if "goal" not in sc else sc["goal"])
+        _, R_look = self.arm.tool(self.q)
+        self.assertAlmostEqual(acq.turned_deg(R_end, R_look), -90.0, delta=0.5)   # turn_deg from straight down
+
+    def test_a_motion_ending_inside_the_planners_margin_is_refused(self):
+        from rammp_feeding import acquire as acq
+        p = poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+        straight, _, _ = poke.rise_path(self.arm, p["poke"][-1], 0.0)
+        with self.assertRaisesRegex(MoveError, "joint 6 ends at .* from its limit: at least 6.2 wanted"):
+            acq.precheck(self.arm, [("plunge", p["poke"]), ("rise", straight)], "the poke")
+
+    def test_no_end_tilt_within_the_cap_refuses_before_anything_moves(self):
+        with setting({"acquisition.poke.end_tilt_max_deg": 1.0}):
+            with self.assertRaisesRegex(MoveError, "the rise cannot end clear of the joints' limits"):
+                poke.plan(self.robot, self.arm, target(self.arm, self.q, self.FAR))
+        self.assertEqual(self.robot.goals, [])
 
 
 if __name__ == "__main__":

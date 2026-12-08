@@ -686,10 +686,33 @@ class Feeding(CapabilityEngine):
                 log.info("  world state: the gripper holds nothing (the fork was on its stand already)")
             return {"put_down": True, "already_on_stand": True}
         self._away_from_user(robot, arm, step, 0.3)
+        self._out_of_bowl(arm)                              # (a meal stopped in the bowl: out of it first)
         step("put_down_fork", 0.5, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)
         return put
+
+    @staticmethod
+    def _out_of_bowl(arm) -> None:
+        """Before a put-back: the utensil's tip over the bowl and under our free-space floor there (a meal stopped in
+        the poke, the rise, the wiggle or the scoop): straight up to food_detect_start's height first, so the put-back's
+        plan starts clear of the bowl (the 2026-12-07 Stop campaign: from mid-poke, every way back over the holder and
+        to fork_look took the tip under our floor, the fork left held). Anywhere else (at the holder: fork.recover's),
+        nothing."""
+        import math
+        from rammp_feeding import scene
+        from rammp_feeding.acquire import rise
+        from rammp_feeding.config import cfg
+        try:
+            ws, tip = scene.workspace(), arm.tip()
+            over = math.hypot(tip[0] - ws["bowl_xy"][0], tip[1] - ws["bowl_xy"][1]) < ws["bowl_radius"] + float(
+                cfg.motion.free_space.bowl_margin_m)
+            low = over and tip[2] < scene.tip_floor(float(tip[0]), float(tip[1]))
+        except (OSError, KeyError, ValueError):              # (no bowl read this meal: nothing of ours to clear)
+            return
+        if low:
+            log.info("  the fork's tip in the bowl: straight up out of it before the put-back")
+            rise(arm, "out of the bowl")
 
     def _sync_fork(self, ctx) -> None:
         """The world state's gripper.holding as the fork's own state says (fork.holding(): utensil_state.json, saved
@@ -976,6 +999,8 @@ class Feeding(CapabilityEngine):
                 if isinstance(e, MoveError) and arm.fingers_unfit():
                     raise
                 self._fell_back("pickup_retry", "wiggle", e, robot, arm)
+            if verdict == fork_wiggle.UNSURE:                 # (the wiggle refused or unread: the net's verdict)
+                verdict, why = self._lift_nn(robot, arm, why)
             self._wiggle_said = verdict                      # (the carry's panel: unsure said)
             record.event("food_check", after="lift", seen={"food": True, "small": True, "empty": False}.get(verdict),
                          verdict=verdict, excess_px=n, tries=tries.n, topped=tries.topped)
@@ -996,6 +1021,31 @@ class Feeding(CapabilityEngine):
                     return False                             # (can't get back: the small piece goes as it is)
                 raise EngineError("pickup_failed", "the fork came up empty and the arm could not get back over the "
                                   "bowl", recoverable=False)
+
+    @staticmethod
+    def _lift_nn(robot, arm, wiggle_why: str) -> tuple[str, str]:
+        """The wiggle could not tell at the lift (refused before it moved -- a joint inside its margin -- or its
+        frames unread): food_check.nn's verdict on one wrist frame there instead, with food_check.nn.use (the learned
+        check reads any pose; never moves the arm). (verdict, why): FOOD / EMPTY as the net says, else UNSURE as
+        before. Snorlax 2026-12-07 20:41-20:44: the wiggle refused at 4 of 6 lifts (J6 2.9-4.4 deg from its limit,
+        at least 5.0) and the lift's verdict came from it alone -- unsure, with nn.use on and never asked (event
+        food_check_fallback)."""
+        from rammp_feeding import fork_wiggle, food_check, record
+        from rammp_feeding.config import cfg
+        if not (food_check.on() and bool(cfg.get("food_check.nn.use", False))):
+            return fork_wiggle.UNSURE, wiggle_why
+        try:
+            got = food_check.check(robot, arm, record.here(), after="lift")
+        except Exception as e:  # noqa: BLE001              (never in the way of the meal: unsure, as before)
+            log.warning("  food on the fork at the lift: the net failed too (%s: %s) -- unsure", type(e).__name__, e)
+            return fork_wiggle.UNSURE, wiggle_why
+        v = {food_check.FOOD: fork_wiggle.FOOD, food_check.EMPTY: fork_wiggle.EMPTY}.get(got.verdict,
+                                                                                         fork_wiggle.UNSURE)
+        log.info("  food on the fork at the lift: the wiggle could not tell (%s); the net says %s (%s)", wiggle_why,
+                 v, got.why)
+        record.event("food_check_fallback", after="lift", wiggle_why=wiggle_why, verdict=v, score=got.score,
+                     why=got.why)
+        return v, "%s; the net at the lift: %s (%s)" % (wiggle_why, v, got.why)
 
     def _prepare(self, robot, arm) -> None:
         """acquisition.sequence poke: while the question is on the screen, the next piece found and its poke planned
