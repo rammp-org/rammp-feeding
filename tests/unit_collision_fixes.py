@@ -30,8 +30,14 @@ class CollisionFixesTests(unittest.TestCase):
 
     def test_start_in_world_matches_fork_stand_and_table(self):
         self.assertTrue(acquire.start_in_world(RuntimeError("INVALID_START_STATE_WORLD_COLLISION: fork_stand (2 mm)")))
-        self.assertTrue(acquire.start_in_world(RuntimeError("INVALID_START_STATE_WORLD_COLLISION: table (4 mm)")))
+        self.assertTrue(acquire.start_in_world(RuntimeError(
+            "INVALID_START_STATE_WORLD_COLLISION: [start collides with feeding_table (4 mm)]")))
+        self.assertTrue(acquire.start_in_world(RuntimeError(
+            "INVALID_START_STATE_WORLD_COLLISION: [start collides with seat/armrest (1 mm), fork_stand (2 mm)]")))
         self.assertFalse(acquire.start_in_world(RuntimeError("INVALID_START_STATE_WORLD_COLLISION: user_head")))
+        self.assertFalse(acquire.start_in_world(RuntimeError(   # (a table named outside the boxes hit: no rise)
+            "INVALID_START_STATE_WORLD_COLLISION: [start collides with seat/armrest (3 mm)] near the table")))
+        self.assertFalse(acquire.start_in_world(RuntimeError("INVALID_START_STATE_WORLD_COLLISION: table (4 mm)")))
         self.assertFalse(acquire.start_in_world(RuntimeError("IK_FAIL: table")))
 
     def test_short_way_ignores_near_base_axis_singularity(self):

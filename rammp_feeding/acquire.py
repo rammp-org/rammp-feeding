@@ -776,9 +776,17 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
 
 
 def start_in_world(e: Exception) -> bool:
-    """A plan refused because the arm starts inside a box of the planner's padded world (fork_stand or table)."""
+    """A plan refused because the arm starts inside a box of the planner's padded world (fork_stand or table), by the
+    boxes the refusal names (arm.start_collision, the update_scene prefix stripped); a refusal naming no box matches the
+    fork stand alone, as before."""
+    from rammp_feeding.arm import start_collision
     msg = str(e)
-    return "INVALID_START_STATE_WORLD_COLLISION" in msg and ("fork_stand" in msg or "table" in msg)
+    if "INVALID_START_STATE_WORLD_COLLISION" not in msg:
+        return False
+    hits = start_collision(msg)
+    if hits:
+        return any(k.split("/")[-1] in ("fork_stand", "table") for k, _ in hits)
+    return "fork_stand" in msg
 
 
 def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Exception | str | None = None,

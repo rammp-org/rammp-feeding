@@ -16,6 +16,7 @@ joint round further than max_joint_travel_deg is planned again.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 import re
@@ -770,7 +771,6 @@ class Arm:
                 self.goto(goal, "settle " + label)
             return [q, list(goal)]
         H = self.held                                 # (none: the fork, and the scene's floor, boxes and world)
-        import inspect
         _push_takes_goal = False
         if H is not None:
             sig = inspect.signature(H.push_world)
