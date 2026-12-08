@@ -105,8 +105,18 @@ chair, as box opening's line-up does (from 0.8.4):
 
 The camera looks again about every second while the user moves (`reach.look_s`). Stop works as on every panel. After
 5 minutes without Start (`reach.line_up_s`) the meal ends with "The bowl is out of the arm's reach from where the
-chair is." and the last instruction, error code `not_lined_up`. The fork is still in the gripper: tap Put the fork back,
-move, and start the meal again. To check from a terminal: `rammp reach` (the bowl as last read; never moves).
+chair is." and the last instruction, error code `not_lined_up`. To check from a terminal: `rammp reach` (the bowl as
+last read; never moves).
+
+From 0.8.55 this happens **before the fork is picked**, with nothing in the gripper: the arm looks at the bowl first,
+the user lines up, and the fork is picked after Start. The screen never asks for a chair move while the fork is held.
+If the bowl turns out to be out of reach after the pick, the arm says "The bowl is too far. Putting the fork back
+first.", puts it back, and only then says how to move ("Move closer, about 5 cm, then start the meal again").
+
+**Never drive the chair while the fork is in the gripper.** The put-back goes to where the fork was picked. If the
+chair has moved since (the wheel odometry), the put-back is refused before it moves; if it meets the holder off its
+place, it stops. Either way the panel shows **Release the fork**: hold the fork, tap it, and the fingers let go
+(nothing else moves); put the fork in its holder by hand.
 
 If the UI bridge rejects the line-up's panel twice (the screen cannot show it), the meal ends at once with the
 failure `bowl_out_of_reach` (recoverable) and its instruction instead of waiting with nothing on the screen (0.8.18).
@@ -164,8 +174,10 @@ and what to do. The raw error is not shown on the panel. It is in the node's log
 | Part of the robot's software didn't respond | `robot_unavailable` | Check the arm driver, the planner and the cameras are up. |
 | The planner couldn't load the feeding area's obstacles | `robot_unavailable` | The planner cannot read feeding's world file: step 2 above. With `planner.world_via: update_scene`: the planner refused our boxes (its log says why: a dim of 0, a name its world already has) or runs a RAMMP-CuRobo before 2.1.0 (no `update_scene`). |
 | The bowl wasn't found | `bowl_not_found` | Bowl on the table, in the scene camera's view. Try again. |
-| The bowl is out of the arm's reach from where the chair is | `not_lined_up` | Move the chair as the message says, put the fork back, and start the meal again (above). |
-| The bowl was found, but the arm can't get over it from where the chair is | `bowl_out_of_reach` | Move the chair as the message says, put the fork back, and start the meal again. |
+| The bowl is out of the arm's reach from where the chair is | `not_lined_up`, `bowl_out_of_reach` | The fork is back in its holder: move the chair as the message says and start the meal again (above). |
+| The bowl was found, but the arm can't get over it from where the chair is | `bowl_out_of_reach` | Fork held: tap Put the fork back first, then start the meal again (the line-up comes before the pick). |
+| The chair has moved since the fork was picked up | `chair_moved` | Hold the fork, tap **Release the fork**, put it in its holder by hand. |
+| The fork met its holder away from where it was picked up | `move_failed`, `fork_putdown_failed` | The same: **Release the fork**. |
 | The camera couldn't make out the food | `perception_failed` | Try again. Check SAM3 is up if it repeats. |
 | The fork couldn't pick up a piece of food | `pickup_failed` | Check where the arm is. |
 | The arm couldn't bring the food to you | `delivery_failed` | Check where the arm is. |

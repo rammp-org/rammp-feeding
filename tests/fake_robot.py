@@ -142,6 +142,7 @@ class FakeRobot:
         self.contact_profiles: list[str] = []           # set_contact_profile(): the profiles asked for, in order
         self.contact_refuse = False                     # True: the driver refuses them
         self.goals: list[dict] = []                     # execute(): impedance gains, replace, per goal
+        self.base: dict | None = dict(x=0.0, y=0.0, yaw=0.0)   # the chair's pose in odom (/base/odom; None: no base)
         from rammp_feeding.arm import chain
         self.kin = chain(self)
 
@@ -210,6 +211,9 @@ class FakeRobot:
                                accelerations=None if accelerations_rad_s2 is None else np.asarray(accelerations_rad_s2, float)))
         self.traj = FakeTrajectory(self, positions_rad, times_s)
         return self.traj
+
+    def base_pose(self, wait_s: float = 1.0, max_age_s: float = 1.0):
+        return None if self.base is None else dict(self.base)
 
     # --- the planner: a straight joint line
     def plan_joints(self, start_deg, goal_deg, timeout_s):

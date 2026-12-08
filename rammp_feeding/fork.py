@@ -1689,6 +1689,41 @@ def release_step(r: Run) -> None:
     r.arm.hold(AtStand(r.h.centre))
 
 
+class BaseMoved(MoveError):
+    """The chair driven since the fork's pick (utensil.pick.base_moved, ros.base_odom): the put-back, which goes to
+    where the pick was in the arm's base frame, refused before it moves."""
+
+
+def base_moved(at_pick: dict | None, now: dict | None) -> str | None:
+    """Why the put-back must not go blind: the base's pose in odom at the pick (at_pick) against now, moved past
+    utensil.pick.base_moved.max_m or turned past max_deg; None where it has not, where either is not known (no
+    odometry; the pick made by an earlier process), or the check is off."""
+    B = P().get("base_moved", None) or {}
+    if not bool(B.get("use", True)) or not at_pick or not now:
+        return None
+    d = math.hypot(float(now["x"]) - float(at_pick["x"]), float(now["y"]) - float(at_pick["y"]))
+    turn = abs(math.degrees(math.remainder(float(now["yaw"]) - float(at_pick["yaw"]), 2 * math.pi)))
+    if d <= float(B.get("max_m", 0.01)) and turn <= float(B.get("max_deg", 1.0)):
+        return None
+    return ("the chair has moved %.0f mm and turned %.1f deg since the fork was picked (the base's odometry; at most "
+            "%.0f mm, %.1f deg: utensil.pick.base_moved) -- its holder is not where the put-back would go; the put-back "
+            "refused before it moved" % (1000 * d, turn, 1000 * float(B.get("max_m", 0.01)),
+                                         float(B.get("max_deg", 1.0))))
+
+
+def release_by_hand(g: Gripper) -> Optional[float]:
+    """The screen's Release the fork (a put-back that cannot go where the pick was): the fingers to the closed position
+    (closed(), as the put-back's own release) at the stand's low force (utensil.pick.gripper_force, never more), and
+    nothing else moves; the fork's state cleared (not held, no stand kept: the next pick finds the holder anew). The
+    person holds the fork and puts it in its holder by hand. Where the fingers stopped (None: not served)."""
+    at = _grip(g, closed())
+    save_state(dict(holding=False))
+    record.event("fork_released_by_hand", at=at, closed=closed(), force=float(P().gripper_force))
+    log.info("    the fingers closed to %s at force %.2f: the fork let go, to be put back by hand",
+             "?" if at is None else "%.2f" % at, float(P().gripper_force))
+    return at
+
+
 def up_step(r: Run) -> None:
     """Straight up out of the opening, above_m over the rim (the guard off: away from the stand)."""
     _straight(r.arm, tool_at(r.h, r.R, float(P().above_m)), r.R, float(P().lift_mps), "out of the opening",

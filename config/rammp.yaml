@@ -32,6 +32,9 @@ ros:                            # the RAMMP stack's interfaces this module uses 
   detect_service: /perception/sam3/detect            # rammp-perception's SAM3: every detection (bowl, food)
   ee_state: /ee_state                                # kinova-gen3-ros2: its estimate of the force on the tool (force.*;
                                                      # subscribed only with one of those switches on)
+  base_odom: /base/odom                              # the MIB's wheel odometry (nav_msgs/Odometry, odom -> base_link),
+                                                     # read only: where the chair was at the fork's pick against where it
+                                                     # is at the put-back (utensil.pick.base_moved); null: not read
   contact_thresholds: /set_contact_thresholds        # kinova-gen3-ros2: its contact thresholds (delivery.sensitive_contact)
   first_sample_s: 10.0                               # the first /joint_states (or /ee_state) a new node reads waits up to
                                                      # this from its making (DDS discovery: 0.4-1.7 s in the twin over 10
@@ -174,6 +177,11 @@ reach:                          # the chair lined up with the bowl (rammp_feedin
   before_pick_tolerance_m: 0.0  # the tapped bowl (perception.bowl_from_selection) judged before the fork is picked: refused
                                 # where the move into reach is longer than this (0: any miss; the tracker's error is
                                 # perception.bowl_from_selection.error_m, but a pass out of reach ends with the fork held)
+  before_pick_look: true        # the tapped bowl in reach (or a chair move found): before the fork is picked, the empty
+                                # arm looks at it as the meal does after the pick (rammp detect: the wrist camera's
+                                # reading, the same chain, the line-up with nothing held), and the pick starts only once it
+                                # is in reach (2026-12-08: the tracker's bowl passed, the wrist camera's after the pick was
+                                # 84 mm off it and out of reach). false: the tracker's reading alone, as before
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)

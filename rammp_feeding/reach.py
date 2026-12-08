@@ -170,7 +170,11 @@ def _directions(n: int) -> list[tuple[float, float]]:
 
 def nearest(arm, xy, goes=chain) -> tuple[float, float] | None:
     """The smallest move (dx, dy) of the bowl from xy (base frame) after which goes(arm, xy + move) is None: rings of
-    reach.step_m out to reach.max_m, reach.directions round each; None when none goes."""
+    reach.step_m out to reach.max_m, reach.directions round each; None when none goes. Where the rings run out of
+    reach.search_s first, the bowl straight nearer the arm (the chair driven closer, the usual cure) is tried on out to
+    reach.max_m, one try a step (2026-12-08 02:24, Snorlax: the rings stopped at 4 cm in 3 s while the face model
+    loaded beside them, and the user was told no move within 30 cm brings the bowl in; the next start, the same bowl,
+    found "Move closer, about 10 cm" in 1.8 s)."""
     R = cfg.reach
     step, top, dirs = float(R.step_m), float(R.max_m), _directions(int(R.directions))
     budget, t0 = float(R.get("search_s", 3.0) or 0.0), time.monotonic()
@@ -178,12 +182,22 @@ def nearest(arm, xy, goes=chain) -> tuple[float, float] | None:
     while r <= top + 1e-9:
         for ux, uy in dirs:
             if budget > 0 and time.monotonic() - t0 > budget:      # (each try is IK: on the Jetson ~10x slower than a
-                log.warning("  reach: no chair move found in %.1f s (reach.search_s), out to %.0f cm -- stopped looking",
-                            budget, 100 * r)                     # laptop; 2026-12-07 this took 60 s to say no)
-                return None
+                log.warning("  reach: no chair move found in %.1f s (reach.search_s), out to %.0f cm -- the bowl "
+                            "straight nearer tried on", budget, 100 * r)   # laptop; 2026-12-07 this took 60 s to say no)
+                return _straight_closer(arm, xy, goes, r, step, top)
             d = (r * ux, r * uy)
             if goes(arm, (xy[0] + d[0], xy[1] + d[1])) is None:
                 return d
+        r += step
+    return None
+
+
+def _straight_closer(arm, xy, goes, r: float, step: float, top: float) -> tuple[float, float] | None:
+    """nearest's fallback once its rings run out of time at r: the bowl moved straight nearer the arm (-x, "Move
+    closer"), from r on out to top, one try a step (at most top / step tries)."""
+    while r <= top + 1e-9:
+        if goes(arm, (xy[0] - r, xy[1])) is None:
+            return (-r, 0.0)
         r += step
     return None
 

@@ -59,6 +59,9 @@ NOT_NOW_BUTTON = {"button_id": "not_now", "label": "Not now"}    # back over the
 
 
 NO_FOOD_BUTTON = {"button_id": "no_food", "label": "No food"}   # the carry and the mouth: the fork is empty
+# on the failure panel of a put-back that cannot go where the pick was (Feeding._offer_release): the fingers let go
+RELEASE_FORK_BUTTON = {"button_id": "release_fork", "label": "Release the fork"}
+RELEASE_WAIT_S = 60.0                    # that panel waits this long for the tap (capability_ui's NOTICE_TIMEOUT_S)
 NO_SESSION_TOKEN = "no session token in the goal: the screen would not show this meal; press Start again"
 CARRY_WORDS = {"swing": "Bringing the food over", "present": "Waiting for an open mouth",   # (the delivery's steps:
                "bite": "Waiting for the bite", "retract": "Going back to the bowl"}        # Feeding._deliver)
@@ -228,6 +231,9 @@ def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
     from rammp_feeding.reach import NoWayOver
     if isinstance(e, LiftRecovered):
         return "fork_pickup_failed", True
+    from rammp_feeding.fork import BaseMoved
+    if isinstance(e, BaseMoved):                     # (the chair driven since the pick: the put-back refused, unmoved)
+        return "chair_moved", True
     if isinstance(e, NoWayOver):                     # (the bowl found, the move over it refused: its reach, said so)
         return "bowl_out_of_reach", True
     from rammp_feeding.fork import HolderOutOfReach
@@ -271,6 +277,8 @@ class Feeding(CapabilityEngine):
         self._fork_id = None                                 # the fork's world-state object while we say it is held
         self._held_seen = None                               # the held object's class, as availability() last saw it
         self._run_ui = None                                  # the running action's (RunUI, ctx): the line-up's panel
+        self._base_at_pick = None                            # the chair's odometry as the fork was picked (in memory
+                                                             # only: a new process does not know it, the put-back as before)
         if not self.mock:
             self._publish_scene_pose()
 
@@ -429,9 +437,14 @@ class Feeding(CapabilityEngine):
             self._sync_fork_after(ctx)
             if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
                 held = self._fork_held()
-                ui.error(ui_text.failure(code, str(error), fork_held=held, food_on_fork=self._holding,
-                                         near_user=self._near_user(arm) if held else None, stage=stage[0],
-                                         error=cause if cause is not None else error, source=source))
+                release = held and self._release_offered(code, cause if cause is not None else error)
+                text = ui_text.failure(code, str(error), fork_held=held, food_on_fork=self._holding,
+                                       near_user=self._near_user(arm) if held else None, stage=stage[0],
+                                       error=cause if cause is not None else error, source=source, release=release)
+                if release:
+                    self._offer_release(ui, ctx, text, label)
+                else:
+                    ui.error(text)
         try:
             result = ui.motion(f"{label}: the arm is moving.", do_work,
                                stopped_note=lambda: ui_text.stopped_note(
@@ -550,14 +563,15 @@ class Feeding(CapabilityEngine):
         set to hold it, issue #8), the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out,
         then the fork put back (gripper.holding cleared)."""
         from rammp_feeding import sensing
+        self._reach_before_pick(robot, arm, step)    # (the bowl out of reach: lined up before the fork moves)
         sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
-        self._reach_before_pick(robot, arm)          # (the tapped bowl far out of reach: said before the fork moves)
         step("pick_up_fork", 0.05, "Picking up the fork")
         picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
         if not picked.get("holding"):
             return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
         self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
                                                      # its way home, the steps after the grip: a no-op then)
+        self._base_at_pick = self._base_pose(robot)  # (where the chair was: the put-back goes back to this pick's place)
         fork_id = self._fork_id
         if picked.get("home") is not False:
             arm.hold(None)                           # already left the holder (then_home true): restore full world for detect
@@ -567,19 +581,26 @@ class Feeding(CapabilityEngine):
         arm.hold(None)                               # the meal's fork from here: the pick's AtStand (the stand's
                                                      # column, its world without the stand) is for leaving the holder
         meal = self._feed_loop(robot, arm, ctx, step, ui)
+        self._check_base(robot)                      # (the chair driven since the pick: no blind put-back)
         self._away_from_user(robot, arm, step, 0.88)
         step("put_down_fork", 0.9, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)                         # (cleared already at the put-back's way home: a no-op then)
         return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **meal, **put}
 
-    def _reach_before_pick(self, robot, arm) -> None:
-        """The bowl as the tapped food container places it (scene_camera.from_selection: never moves), judged by the
-        reach chain before the fork is picked. Refused (reach.NoWayOver: bowl_out_of_reach, recoverable, nothing moved,
-        nothing held) where the smallest move that brings it in is longer than reach.before_pick_tolerance_m (0: any
-        miss). A false refusal costs the user a short chair move; a pass that is out of reach ends the meal with the
-        fork in the gripper (the first look's move refused, GOAL_IN_LIMIT_MARGIN). No selection, or the check off:
-        nothing here. (Campaign 2026-12-07: bowls 2-7 cm past reach refused only after the fork was in the gripper.)"""
+    def _reach_before_pick(self, robot, arm, step=None) -> None:
+        """The bowl as the tapped food container places it (scene_camera.from_selection), judged by the reach chain
+        before the fork is picked, nothing held. Where no chair move within reach.max_m brings it in: refused
+        (reach.NoWayOver: bowl_out_of_reach, recoverable, nothing moved). Else, with reach.before_pick_look (on by
+        default), the empty arm looks at it as the meal does after the pick (cli.detect: the first look, the wrist
+        camera's reading, reach.judge, and out of reach the line-up -- "Move closer, about 5 cm", watched, Start), so
+        the pick starts only with the bowl in reach by the reading and the chain the meal goes by. 2026-12-08 02:25,
+        Snorlax: the tracker's bowl read in reach, the fork was picked, the wrist camera then read the bowl 84 mm off it
+        and out of reach, and the user was told to move the chair with the fork in the gripper; the put-back then met
+        the stand where the chair had left it. before_pick_look off: the tracker's reading alone, refused where the
+        move into reach is longer than reach.before_pick_tolerance_m, as before. No selection, or reach.use off:
+        nothing here (the meal's own look after the pick decides, and puts the fork back first if it must:
+        _put_back_first)."""
         import numpy as np
 
         from rammp_feeding import reach, record
@@ -596,18 +617,29 @@ class Feeding(CapabilityEngine):
         except Exception as e:  # noqa: BLE001        (never in the way of a meal that would have gone)
             log.warning("  reach before the pick: not checked (%s: %s)", type(e).__name__, e)
             return
-        if short is None:
+        look = bool(cfg.get("reach.before_pick_look", True))
+        if short is not None:
+            err = float(cfg.get("reach.before_pick_tolerance_m", 0.0) or 0.0)
+            miss = (float("inf") if short.to_zone is None else
+                    float(np.hypot(*short.to_zone)) - float(cfg.get("reach.margin_m", 0.03)))
+            refused = short.to_zone is None or (not look and miss > err)
+            record.event("reach_before_pick", xy=list(short.xy), miss_m=None if miss == float("inf") else
+                         round(miss, 3), error_m=err, refused=refused, message=short.message, look=look)
+            if refused:
+                raise reach.NoWayOver("REFUSED before the fork was picked, nothing moved: %s" % short.line(),
+                                      short.message)
+            if not look:
+                log.info("  reach before the pick: %s -- within reach.before_pick_tolerance_m (%.0f mm), the pick goes "
+                         "on and the wrist camera's reading decides", short.line(), 1000 * err)
+                return
+        if not look:
             return
-        err = float(cfg.get("reach.before_pick_tolerance_m", 0.0) or 0.0)
-        miss = (float("inf") if short.to_zone is None else
-                float(np.hypot(*short.to_zone)) - float(cfg.get("reach.margin_m", 0.03)))
-        record.event("reach_before_pick", xy=list(short.xy), miss_m=None if miss == float("inf") else round(miss, 3),
-                     error_m=err, refused=miss > err, message=short.message)
-        if miss <= err:
-            log.info("  reach before the pick: %s -- within reach.before_pick_tolerance_m (%.0f mm), the pick goes on "
-                     "and the wrist camera's reading decides", short.line(), 1000 * err)
-            return
-        raise reach.NoWayOver("REFUSED before the fork was picked, nothing moved: %s" % short.line(), short.message)
+        from rammp_feeding.cli import detect
+        if step is not None:
+            step("detect", 0.02, "Looking at the bowl")
+        log.info("  reach before the pick: the bowl looked at with nothing held, as the meal will after the pick")
+        detect(robot, arm, line_up=lambda s: self._line_up(robot, arm, s, 0.02))
+        record.event("reach_before_pick", look=True, in_reach=True)
 
     def _feed_loop(self, robot, arm, ctx, step, ui) -> dict:
         """One bite per Feed tap, until Finish is tapped, the bowl runs out, or there is no UI to wait on at all
@@ -736,6 +768,8 @@ class Feeding(CapabilityEngine):
         its stand already (a run stopped after the fingers let it go, or the world state left from an earlier
         process): nothing moves, and a fork still said held is cleared, so start_meal is offered again."""
         from rammp_feeding import fork
+        if fork.holding():
+            self._check_base(robot)                         # (the chair driven since the pick: no blind put-back)
         if not fork.holding():
             if self._fork_id is not None or self._held_seen == FORK_PERCEPTION_CLASS:
                 self._fork_id = None
@@ -786,6 +820,7 @@ class Feeding(CapabilityEngine):
             log.info("  world state: the gripper holds the fork (%s)", self._fork_id)
         else:
             self._fork_id = None
+            self._base_at_pick = None
             ctx.write_world_state(gripper={"holding": None})
             log.info("  world state: the gripper holds nothing")
 
@@ -820,7 +855,13 @@ class Feeding(CapabilityEngine):
         step("locate", pct[0], "Finding the bowl")
         st = locate(robot, record.session("meal"), fresh=seen)
         step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
-        detect(robot, arm, line_up=lambda short: self._line_up(robot, arm, short, pct[1]))
+        from rammp_feeding import reach
+        try:
+            detect(robot, arm, line_up=lambda short: self._line_up(robot, arm, short, pct[1]))
+        except reach.OutOfReach as e:
+            if not self._fork_held():
+                raise
+            self._put_back_first(robot, arm, step, e)   # (raises bowl_out_of_reach once the fork is back)
         self._meal = True
         from rammp_feeding import food_check            # the empty fork's frame at food_detect_start, for the check
         from rammp_feeding import fork_wiggle, perception
@@ -843,6 +884,8 @@ class Feeding(CapabilityEngine):
         reach.line_up_s runs out."""
         from rammp_feeding import reach, ui_text
         from rammp_feeding.scene_camera import refine
+        if self._fork_held():                                # never a chair move with the fork in the gripper: back
+            raise reach.OutOfReach("the bowl out of reach with the fork held: %s" % short.line(), short.message)
         ui, ctx = self._run_ui
 
         def look():
@@ -859,6 +902,86 @@ class Feeding(CapabilityEngine):
         except reach.OutOfReach as e:
             raise EngineError("not_lined_up", "%s -- %s%s" % (e, ui_text.TOLD, e.told), recoverable=True) from e
         ui.moving("Moving over the bowl", pct, "detect")       # (the panel with Stop again, as the arm moves)
+
+    def _put_back_first(self, robot, arm, step, e) -> None:
+        """The bowl out of reach once the fork is held (the look after the pick, its line-up refused with the fork held,
+        or the move over it refused: e, reach.OutOfReach with what the user is to do): the fork put back in its stand
+        first ("The bowl is too far. Putting the fork back first."), the normal put-back, and only then the move said:
+        the action ends bowl_out_of_reach (recoverable), its panel "Move closer, about 5 cm, then start the meal again"
+        with the fork in its holder. 2026-12-08 02:26, Snorlax: told to move the chair with the fork held, the user
+        did, and the put-back then met the stand where the chair had left it."""
+        from rammp_feeding import record, ui_text
+        _, ctx = self._run_ui
+        told = getattr(e, "told", "") or ""
+        log.warning("  the bowl out of reach with the fork held (%s): the fork put back first, then the user told: %s",
+                    e, told)
+        record.event("put_back_first", why=str(e)[:500], told=told)
+        self._check_base(robot)
+        self._out_of_bowl(arm)
+        step("put_down_fork", 0.9, ui_text.PUT_BACK_FIRST)
+        self._fork(robot, arm, "put_down_fork", ctx, step)
+        self._sync_fork(ctx)
+        step("lineup", 0.95, ui_text.FORK_BACK)
+        raise EngineError("bowl_out_of_reach", "%s -- %s -- %s%s" % (e, ui_text.FORK_BACK_FIRST, ui_text.TOLD, told),
+                          recoverable=True) from e
+
+    @staticmethod
+    def _base_pose(robot) -> dict | None:
+        """The chair's pose in odom (ros.Robot.base_pose: the MIB's wheel odometry), or None where not known."""
+        read = getattr(robot, "base_pose", None)
+        if read is None:
+            return None
+        try:
+            return read()
+        except Exception as e:  # noqa: BLE001              (not known: the put-back goes as before)
+            log.info("  the base's odometry not read (%s)", e)
+            return None
+
+    def _check_base(self, robot) -> None:
+        """Before a put-back: fork.BaseMoved (chair_moved, the put-back refused before it moves) where the base's
+        odometry says the chair was driven since the pick (utensil.pick.base_moved); else nothing (moved too little,
+        or not known: the put-back goes as before, its torque guard the last defence)."""
+        from rammp_feeding import fork, record, ui_text
+        at, now = getattr(self, "_base_at_pick", None), self._base_pose(robot)
+        why = fork.base_moved(at, now)
+        if at is not None and now is not None:
+            record.event("base_since_pick", at_pick=at, now=now, moved=why is not None)
+        if why:
+            raise ui_text.tag(fork.BaseMoved(why), "engine_check")
+
+    @staticmethod
+    def _release_offered(code: str, error) -> bool:
+        """The fork held and the put-back cannot go where the pick was: the chair driven since (chair_moved), or the
+        block met the stand off its place, or where the pick was is not known (put back by hand). The failure panel
+        then carries Release the fork."""
+        from rammp_feeding import ui_text
+        text = str(error)
+        return code == "chair_moved" or ui_text.STAND_MET in text or (
+            code in ("fork_putdown_failed", "move_failed") and "put it back by hand" in text)
+
+    def _offer_release(self, ui, ctx, text: str, label: str) -> None:
+        """The failure panel with Release the fork beside Stop (ui.ask: the button is this panel's own, the action still
+        running -- no new action for the orchestrator), waited on RELEASE_WAIT_S. Tapped: the fingers let go
+        (fork.release_by_hand: the closed position at the stand's low force, nothing else moves), the fork's state and
+        the world state's gripper.holding cleared, and a notice says so. Never in the way of the failure itself."""
+        from rammp_feeding import fork, record, ui_text
+        try:
+            tapped = ui.ask(text, [RELEASE_FORK_BUTTON], timeout_s=RELEASE_WAIT_S, title="%s: failed" % label,
+                            style="error")
+        except BaseException as e:  # noqa: BLE001           (Stop, or the panel gone: the failure as it was)
+            log.info("  the release panel ended: %s", type(e).__name__)
+            return
+        if tapped != RELEASE_FORK_BUTTON["button_id"]:
+            return
+        try:
+            record.event("button", button=tapped, at="put-back failure")
+            fork.release_by_hand(self._gripper())
+            self._sync_fork(ctx)
+            ui.notice(ui_text.RELEASED, title="%s: the fork released" % label)
+        except Exception as e:  # noqa: BLE001
+            log.error("  Release the fork: %s: %s", type(e).__name__, e)
+            ui.error(ui_text.failure("fork_putdown_failed", "the release: %s" % e, fork_held=self._fork_held(),
+                                     stage="release", error=e))
 
     # -- the action's UI goal: capability_engine's own _ui_* (ENGINES_SHA), two of its callbacks extended ------------
     # The bridge answers a RequestUserInput goal's accept before its execute callback has made the goal its active one

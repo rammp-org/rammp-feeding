@@ -60,6 +60,9 @@ SAMPLES = {
                           "centre (find-fork); nothing else moved",
     "fork_putdown_failed": "into the stand: the arm driver ended it (-11 CONTACT_STOP) -- its own contact stop tripped",
     "move_failed": "back to the delivery look REFUSED: the force on the tool still varies after 300.0 s",
+    "chair_moved": "the chair has moved 52 mm and turned 0.4 deg since the fork was picked (the base's odometry; at "
+                   "most 10 mm, 1.0 deg: utensil.pick.base_moved) -- its holder is not where the put-back would go; the "
+                   "put-back refused before it moved",
     "not_lined_up": "not in reach within 300 s (last told: Move closer, about 5 cm) -- %sMove closer, about 5 cm"
                     % ui_text.TOLD,
     "bowl_out_of_reach": "the move over the bowl refused (to look at the bowl: cuRobo found no collision-free path: "
