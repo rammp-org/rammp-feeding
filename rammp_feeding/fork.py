@@ -1164,7 +1164,39 @@ def look_step(r: Run) -> None:
     r.step("look", 0.05, "Looking for the fork")
     measure_closed(r.g)                                # (utensil.pick.closed_by_stall: once a process, off by default)
     _grip(r.g, closed())
+    from rammp_feeding import fork_gaze
+    if fork_gaze.on():                                 # (utensil.pick.look_from_selection: aimed from the tracker)
+        g = fork_gaze.plan(r.robot, r.arm)
+        if "q" in g:
+            try:
+                r.arm.travel(g["q"], "to the fork look, aimed from the tracker")
+                return
+            except PlanError as e:
+                fork_gaze._fallback("the planner refused the computed look (%s)" % str(e)[:200])
+        r.step("look", 0.05, fork_gaze.SAVED)          # (the fallback said on the screen)
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
+
+
+def second_look(r: Run, first: MoveError):
+    """utensil.pick.second_look: the opening not found from the first look (`first`), one more look with the holder's
+    place at the view's centre (fork_gaze.holder_look) and the find again there; no such look (off, no known holder,
+    no reachable look, the planner refusing it): `first` raised, as before."""
+    from rammp_feeding import fork_gaze
+    if not fork_gaze.second_look_on():
+        raise first
+    g = fork_gaze.holder_look(r.robot, r.arm)
+    if "q" not in g:
+        log.info("  the second look at the fork's holder: none -- %s", g["none"])
+        raise first
+    log.info("  the opening not found from the first look (%s): a second look, the holder's place (%.3f, %.3f) at "
+             "the view's centre; %s", first, *g["aim"], g["how"])
+    r.step("find", 0.2, "Looking again for the fork's holder")
+    try:
+        r.arm.travel(g["q"], "to a second look at the fork's holder")
+    except PlanError as e:
+        log.info("  the second look refused by the planner (%s)", e)
+        raise first
+    return sensing.now().opening(r.robot, r.arm, r.out)
 
 
 def hover_step(r: Run) -> None:
@@ -1173,7 +1205,12 @@ def hover_step(r: Run) -> None:
     r.step("find", 0.2, "Finding the fork's holder")
     bowl = bowl_look_started(r.robot, r.arm, r.out)   # (beside the find: the same still frames)
     try:
-        r.h = sensing.now().opening(r.robot, r.arm, r.out)
+        try:
+            r.h = sensing.now().opening(r.robot, r.arm, r.out)
+        except MoveError as first:
+            if bowl is not None:                       # (the bowl's frames and SAM3 done before the arm moves on)
+                wait([bowl])
+            r.h = second_look(r, first)                # (utensil.pick.second_look, off by default: `first` raised)
         holder_reach(r.arm, r.h)                       # (too far: said now, before the search and any motion)
     finally:
         if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
