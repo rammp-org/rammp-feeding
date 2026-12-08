@@ -39,6 +39,8 @@ Joints = list[float]
 PoseAt = Callable[[float], "tuple[np.ndarray, np.ndarray]"]   # s in [0, 1] -> (tool position, R)
 
 
+from rammp_feeding.ui_text import tag  # noqa: E402  (a failure's source: the failure panel's Source line)
+
 class MoveError(RuntimeError):
     """A move was refused, ignored, or stopped. The arm is stationary."""
 
@@ -507,6 +509,7 @@ class Arm:
                 exec_kw["accelerations_rad_s2"] = np.radians(a_deg)
         traj = self.robot.execute(np.array(pos), list(times), **exec_kw)
         t0, why, last, stop = time.time(), None, 0.0, None
+        source = "arm_driver"                                # (why's source; ui_text.SOURCES)
         try:
             while not traj.done():
                 if time.time() - t0 > total + float(M.watch_extra_s):
@@ -525,21 +528,25 @@ class Arm:
                 tilt = self.tilt(self.kin.fk(q)[1])
                 if hit and torque_stop:
                     why = "joint %d torque stepped %.2f -> %.2f N.m -- something is in contact" % (hit[0] + 1, hit[2], hit[1])
+                    source = "torque_guard"                  # (ui_text.SOURCES: what the failure panel names)
                 elif tilt > max_tilt:
                     why = "%s %.0f deg off vertical (limit %.0f)" % (self.held_name, tilt, max_tilt)
+                    source = "engine_check"
                 elif self.robot.estopped:
                     why = "the e-stop is engaged"
+                    source = "estop"
                 elif check is not None:
                     why = check(q, tau, ts - t0)
+                    source = "force_guard"                   # (the moves' checks: the /ee_state force guards)
                 if why:
                     break
             if why:
-                raise MoveError("%s STOPPED: %s" % (label, why))
+                raise tag(MoveError("%s STOPPED: %s" % (label, why)), source)
             code, msg = traj.result()
             if code != 0:
-                raise MoveError("%s: the arm driver ended it (%d %s)%s" % (label, code, msg, {
+                raise tag(MoveError("%s: the arm driver ended it (%d %s)%s" % (label, code, msg, {
                     -11: " -- its own contact stop tripped, and stays latched until /clear_faults",
-                    -9: " -- the arm is not available (faulted or reconnecting)"}.get(code, "")))
+                    -9: " -- the arm is not available (faulted or reconnecting)"}.get(code, ""))), "arm_driver")
         except BaseException:                          # a guard, Ctrl-C, sheppy stopping us: the arm halts first
             if not traj.done():
                 traj.cancel()

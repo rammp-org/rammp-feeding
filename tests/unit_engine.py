@@ -99,6 +99,44 @@ class SessionToken(unittest.TestCase):
         self.assertEqual(self.run_action(False, bytes(16)).error_code, "not_set_up")
 
 
+class Refusal(unittest.TestCase):
+    """2026-12-08: start_meal refused while drink_state.json said the cup was held -- nothing was shown on the screen.
+    From 0.8.54 a "not started" panel with the five lines (the held-object record, since when), the raw message whole
+    in the log with its source, the result's payload {source, stage, detail}."""
+
+    def test_the_cup_held_refusal_is_shown_and_logged_whole(self):
+        shown = {}
+
+        class UI:
+            def __init__(self, *a, **k):
+                pass
+
+            def refuse(self, text):
+                shown["refuse"] = text
+        e = engine.Feeding.__new__(engine.Feeding)
+        e.mock, e.orchestrated = False, False
+        e._robot = mock.MagicMock(side_effect=AssertionError("the robot touched"))
+        ctx = types.SimpleNamespace(progress=lambda *a, **k: None)
+        with mock.patch.object(engine.config, "UNREADABLE", []), mock.patch.object(engine, "cup_held", lambda: True), \
+                mock.patch.object(engine, "cup_held_since", lambda: ", since 21:04:10"), \
+                mock.patch.object(engine, "RunUI", UI), \
+                mock.patch.object(engine.Feeding, "_label", lambda self_, a: "Start the meal"), \
+                self.assertLogs("rammp", "ERROR") as logs, self.assertRaises(_Error) as got:
+            e.execute("start_meal", {}, ctx)
+        e._robot.assert_not_called()
+        self.assertEqual(got.exception.error_code, "cup_held")
+        raw = str(got.exception)
+        self.assertIn("drink_state.json, since 21:04:10", raw)
+        self.assertTrue(any("(source: held_record)" in m and raw in m for m in logs.output), logs.output)
+        self.assertEqual(got.exception.payload["source"], "held_record")
+        self.assertEqual(got.exception.payload["detail"], raw)
+        lines = shown["refuse"].split("\n")
+        self.assertEqual(len(lines), 5, shown)
+        self.assertEqual(lines[1], "Source: held-object record")
+        self.assertIn("Nothing moved.", lines[2])
+        self.assertIn("held since 21:04:10", lines[3])
+
+
 class ErrorCode(unittest.TestCase):
     def test_a_lift_let_go_by_the_engine_is_recoverable(self):
         """fork.LiftRecovered (utensil.pick.lift_recover): the fork back on its stand -- recoverable, retry; any other
@@ -416,8 +454,8 @@ class MealLoop(unittest.TestCase):
             "no bite, fork empty": ((4, False, False), "new", "Bite taken."),
             "not now": ((5, False, None), "same", "OK, not now."),
             "declined": ((7, False, None), "same", "No open mouth"),
-            "refused": ((8, False, None), "same", "The arm couldn't bring"),
-            "refused, fork empty": ((8, False, False), "new", "The arm couldn't bring"),
+            "refused": ((8, False, None), "same", "I couldn't bring"),
+            "refused, fork empty": ((8, False, False), "new", "I couldn't bring"),
         }
         for name, ((rc, early, seen), default, says) in beliefs.items():
             for tap, holding in (("new", False), ("same", True)):
@@ -617,9 +655,9 @@ class MealLoop(unittest.TestCase):
         refusal, a guard's stop in the plunge, the swing's plan refused -- brings the arm back over the bowl and the
         question back, with what failed and the same three buttons, nothing said about the fork; bite_failed with its
         stage. Three in a row at the same stage: said, the buttons kept, never a loop without a press."""
-        for fail, says, default in (("acquire", "Couldn't pick that piece up.", "new"),
-                                    ("plunge", "Couldn't pick that piece up.", "new"),
-                                    ("swing", "Couldn't find a way to bring it to you from there.", "same")):
+        for fail, says, default in (("acquire", "I couldn't pick that piece up.", "new"),
+                                    ("plunge", "I couldn't pick that piece up.", "new"),
+                                    ("swing", "I couldn't find a way to bring the food to you.", "same")):
             asked, failed, raised, backs = self.failing_meal(fail, ["feed", "new", "new", "new"])
             self.assertIsNone(raised, fail)
             self.assertEqual(len(asked), 5, fail)                     # (four tries, each answered; then Done eating)
@@ -1356,8 +1394,8 @@ class FromTheUser(unittest.TestCase):
         e.mock, e._holding, e._fork_id, e._held_seen, e._run_ui, e._meal = False, False, "fork_1", "fork", None, True
         ctx = types.SimpleNamespace(update_object=lambda *a, **k: True, write_world_state=lambda **k: True,
                                     cancelled=lambda: False, checkpoint=lambda: None, progress=lambda *a, **k: None)
-        held = MoveError("back to the delivery look STOPPED: the utensil is held (5.5 N) and was not let go -- the arm "
-                         "stays here")
+        held = ui_text.tag(MoveError("back to the delivery look STOPPED: the utensil is held (5.5 N) and was not let go "
+                                     "-- the arm stays here"), "force_guard")
         wording = types.ModuleType("capability_ui.wording")           # (the image's; a stand-in keeping its contract)
         wording.explain = lambda raw: (str(raw), None)
         wording.failure_text = lambda *parts: " ".join(p for p in parts if p)
@@ -1366,12 +1404,24 @@ class FromTheUser(unittest.TestCase):
                 mock.patch.object(sys.modules["capability_ui"], "wording", wording, create=True), \
                 mock.patch.object(engine.Feeding, "_label", lambda self_, a: "Start the meal"), \
                 mock.patch.object(engine.Feeding, "_robot", lambda self_, roles, check: robot), \
-                mock.patch.object(engine.Feeding, "_start_meal", side_effect=held):
+                mock.patch.object(engine.Feeding, "_start_meal", side_effect=held), \
+                self.assertLogs("rammp", "WARNING") as logs:
             with self.assertRaises(_Error) as got:
                 e._execute("start_meal", {}, ctx)
         self.assertEqual(got.exception.error_code, "move_failed")
-        self.assertTrue(panel["error"].endswith(ui_text.FORK_HELD_NEAR), panel["error"])
+        lines = panel["error"].split("\n")                       # (0.8.54: the five lines)
+        self.assertEqual(len(lines), 5, panel["error"])
+        self.assertEqual(lines[1], "Source: force guard (/ee_state observer)")     # (its tag, where it was raised)
+        self.assertIn("The arm is near you.", lines[2])
+        self.assertIn(ui_text.FORK_STILL, lines[2])
+        self.assertIn("force 5.5 N on the fork", lines[3])
+        self.assertEqual(lines[4], ui_text.FORK_HELD_NEAR)
+        # the raw message whole in the log, with its source and stage; and in the result's payload
+        self.assertTrue(any("failed at setup (source: force_guard): move_failed: " + str(held) in m
+                            for m in logs.output), logs.output)
+        self.assertEqual(got.exception.payload, {"source": "force_guard", "stage": "setup", "detail": str(held)})
         self.assertIn("Put the fork back", panel["stopped_note"])
+        self.assertIn("Source: Stop button", panel["stopped_note"])
         self.assertNotIn("done", panel)
 
     def test_every_feeding_method_the_engine_calls_is_defined(self):

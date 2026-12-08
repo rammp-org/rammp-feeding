@@ -211,6 +211,16 @@ def cup_held() -> bool:
         return False
 
 
+def cup_held_since() -> str:
+    """", since HH:MM:SS" (drink_state.json's last write, local time) for the cup_held refusal's message; "" when it
+    cannot be read."""
+    from rammp_feeding.config import state_dir
+    try:
+        return ", since %s" % time.strftime("%H:%M:%S", time.localtime((state_dir() / "drink_state.json").stat().st_mtime))
+    except (OSError, ValueError):
+        return ""
+
+
 def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
     """(error code, recoverable) for an action's failure: by the stage it failed in, a missing calibration, the robot
     unavailable -- and the fork's lift let go by the engine itself (fork.LiftRecovered: on its stand, retry)."""
@@ -317,8 +327,32 @@ class Feeding(CapabilityEngine):
         and the goal). Refused at once, before anything moves: no_session_token, recoverable. Standalone
         (use_orchestrator false) runs with no token as always; the CLI never comes here."""
         if getattr(self, "orchestrated", False) and bytes(getattr(self, "_assigned_token", bytes(16))) == bytes(16):
-            log.error("  [%s] %s", action_id, NO_SESSION_TOKEN)
-            raise EngineError("no_session_token", NO_SESSION_TOKEN, recoverable=True)
+            log.error("  [%s] %s (source: orchestrator)", action_id, NO_SESSION_TOKEN)
+            error = EngineError("no_session_token", NO_SESSION_TOKEN, recoverable=True)
+            error.payload = {"source": "orchestrator", "stage": "starting", "detail": NO_SESSION_TOKEN}
+            raise error                                  # (no panel: without the token none would show)
+
+    def _refuse(self, ctx, action_id: str, error: EngineError) -> None:
+        """A refusal before anything moved (before the action's own panel): the raw message to the log with its source,
+        the event failure, the five lines on a "not started" panel (ui_text.failure), raised. (Before 0.8.54 nothing
+        was shown: the action just ended.)"""
+        from rammp_feeding import record, ui_text
+        source = ui_text.source_of(error.error_code, error, "starting")
+        log.error("  [%s] refused (source: %s): %s: %s", action_id, source, error.error_code, error)
+        if getattr(error, "payload", None) is None:
+            error.payload = {"source": source, "stage": "starting", "detail": str(error)}
+        try:
+            record.event("failure", action=action_id, stage="starting", source=source, error_code=error.error_code,
+                         message=str(error)[:2000])
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            ctx.progress("refused", 1.0, "refused", pausable=False)    # (the orchestrator's silence watchdog)
+            RunUI(ctx, self._label(action_id), cancel=lambda: cancel_own_run(self), logger=log).refuse(
+                ui_text.failure(error.error_code, str(error), stage="starting", error=error, source=source))
+        except Exception as e:  # noqa: BLE001  (never in the way of the refusal)
+            log.warning("  [%s] the refusal's panel was not shown (%s)", action_id, e)
+        raise error
 
     @staticmethod
     def _returned(action_id: str, t0: float, outcome: str) -> None:
@@ -339,10 +373,11 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.ros import RobotError
         from rammp_feeding.scene_camera import in_use
         if config.UNREADABLE:                                # a state file that cannot be read: as if it were missing
-            raise EngineError("not_set_up", "unreadable: %s" % "; ".join(config.UNREADABLE), recoverable=False)
+            self._refuse(ctx, action_id, EngineError("not_set_up", "unreadable: %s" % "; ".join(config.UNREADABLE),
+                                                     recoverable=False))
         if action_id == "start_meal" and cup_held():         # (one gripper: the fork's pick would open it on the cup)
-            raise EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json) "
-                              "-- put it down first", recoverable=True)
+            self._refuse(ctx, action_id, EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json%s) "
+                              "-- put it down first" % cup_held_since(), recoverable=True))
 
         def check():                                         # polled by every wait and every move in flight
             if ctx.cancelled():
@@ -379,28 +414,44 @@ class Feeding(CapabilityEngine):
 
         from rammp_feeding import ui_text
 
-        def failed(error):                                   # the raw message to the log (and, raised, the record);
-            log.warning("  [%s] failed at %s: %s: %s", action_id, stage[0], error.error_code, error)  # plain words
-            self._sync_fork_after(ctx)                                                                # to the panel
+        def failed(error, cause=None):                       # the raw message to the log (and, raised, the record),
+            code = getattr(error, "error_code", "exception")  # with its source and stage; the five lines to the panel
+            source = ui_text.source_of(code, cause if cause is not None else error, stage[0])
+            log.warning("  [%s] failed at %s (source: %s): %s: %s", action_id, stage[0], source, code, error)
+            if isinstance(error, EngineError) and getattr(error, "payload", None) is None:   # (the result's machine fields)
+                error.payload = {"source": source, "stage": stage[0], "detail": str(error)}
+            try:
+                from rammp_feeding import record
+                record.event("failure", action=action_id, stage=stage[0], source=source, error_code=code,
+                             message=str(error)[:2000])
+            except Exception:  # noqa: BLE001  (never in the way of the result)
+                pass
+            self._sync_fork_after(ctx)
             if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
                 held = self._fork_held()
-                ui.error(ui_text.failure(error.error_code, str(error), fork_held=held, food_on_fork=self._holding,
-                                         near_user=self._near_user(arm) if held else None))
+                ui.error(ui_text.failure(code, str(error), fork_held=held, food_on_fork=self._holding,
+                                         near_user=self._near_user(arm) if held else None, stage=stage[0],
+                                         error=cause if cause is not None else error, source=source))
         try:
             result = ui.motion(f"{label}: the arm is moving.", do_work,
-                               stopped_note=lambda: ui_text.stopped_note(self._fork_held(), self._holding))
+                               stopped_note=lambda: ui_text.stopped_note(
+                                   self._fork_held(), self._holding, stage=stage[0],
+                                   near_user=self._near_user(arm) if self._fork_held() else None))
         except Cancelled:
             raise
         except EngineError as error:
-            failed(error)
+            failed(error, error.__cause__)
             raise
         except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
             from rammp_feeding.reach import OutOfReach
             code, recoverable = error_code(stage[0], e, RobotError)
             told = ui_text.TOLD + e.told if isinstance(e, OutOfReach) else ""      # (which way to move the chair)
             error = EngineError(code, "%s -- %s" % (e, told) if told else str(e), recoverable=recoverable)
-            failed(error)
+            failed(error, e)
             raise error
+        except Exception as e:                               # (a bug: the engine library reports it as "exception");
+            failed(e)                                        # the panel says so, with its type, instead of nothing
+            raise
         finally:
             from rammp_feeding import food_check
             food_check.crops.stop()                           # (the meal's tines' crops end with its action)
@@ -578,7 +629,8 @@ class Feeding(CapabilityEngine):
             t0 = time.monotonic()
             ended, food = (None, None) if first else (self._belief.get("ended"), self._belief.get("food"))
             text, default = ui_text.bite_choice(ended, food, self._belief.get("message"),
-                                                self._belief.get("repeat", 0))
+                                                self._belief.get("repeat", 0), source=self._belief.get("source"),
+                                                stage=self._belief.get("stage"), detail=self._belief.get("detail"))
             buttons = [FEED_BUTTON, FINISH_BUTTON] if first else [NEW_BUTTON, SAME_BUTTON, FINISH_BUTTON]
             buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
             self._prepare(robot, arm)                            # (acquisition.sequence poke: planned meanwhile)
@@ -609,6 +661,10 @@ class Feeding(CapabilityEngine):
                         pass
                     if self._belief.get("ended") != e.error_code:
                         self._belief = {"ended": e.error_code, "food": None, "message": str(e)}
+                    self._belief.setdefault("source", ui_text.source_of(e.error_code, e, self._belief.get("stage")))
+                    self._belief["detail"] = str(e)
+                    log.warning("  [start_meal] the retry question: source %s, stage %s", self._belief["source"],
+                                self._belief.get("stage"))
                     key = (e.error_code, self._belief.get("stage"))
                     repeats = repeats + 1 if key == last_fail else 1
                     last_fail = key
@@ -1220,7 +1276,9 @@ class Feeding(CapabilityEngine):
         if not self._back_over_bowl(robot, arm):
             raise e
         self._holding = None
-        self._belief = {"ended": code, "food": None, "stage": stage, "message": str(e)}
+        from rammp_feeding import ui_text
+        self._belief = {"ended": code, "food": None, "stage": stage, "message": str(e),
+                        "source": ui_text.source_of(code, e, stage)}
         raise EngineError(code, "%s: %s" % (stage, e), recoverable=True) from e
 
     def _back_over_bowl(self, robot, arm) -> bool:

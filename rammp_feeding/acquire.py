@@ -45,6 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
+from rammp_feeding.ui_text import tag
 from rammp_feeding import fakes, force, record, scene, sensing
 from rammp_feeding.arm import Arm, MoveError, TorqueGuard
 from rammp_feeding.config import cfg
@@ -689,7 +690,7 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
 
     def refuse(why: str, **ev) -> None:
         record.event("precheck", outcome="refused", before=before, why=why, **ev)
-        raise MoveError("acquire REFUSED before %s starts: %s -- nothing moved" % (before, why))
+        raise tag(MoveError("acquire REFUSED before %s starts: %s -- nothing moved" % (before, why)), "engine_check")
 
     # every limited joint, its margin_deg kept (or no nearer than where the motion starts)
     want = min(float(P.joint_margin_deg), arm.margin(dense[0][1][0]))
