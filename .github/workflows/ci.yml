@@ -1,10 +1,13 @@
 name: CI
 
-# Offline (no-ROS, no-arm) unit tests on every push/PR. The Docker image is built and
-# smoke-tested against a simulated arm alongside them (not after: the tests take about 17 min
-# and the image about 6, and a person at the robot waits for the image), and published to GHCR
-# only on a push to main (i.e. after a PR merges), never on a pull_request event. So an image
-# can be published from a commit whose offline tests then fail: check the run before trusting it.
+# What runs when:
+#   pull_request to main   Compile check only (python -m compileall, under a minute).
+#   push to main           Compile check, and the image is built, smoke-tested and published to GHCR.
+#   workflow_dispatch      Everything: compile check, offline tests, image build and smoke tests
+#                          (published only if the run is on a push, so never from a manual run).
+#   schedule (nightly)     Compile check and the offline tests; the image job is skipped, so nothing publishes.
+# The offline tests (tests/offline.sh) take 20+ min, so they are off the PR check. Run them by hand with
+# Actions -> CI -> Run workflow, or `gh workflow run CI -R rammp-org/rammp-feeding`.
 
 on:
   push:
@@ -12,6 +15,8 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "0 8 * * *"
 
 permissions:
   contents: read
@@ -21,8 +26,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check:
+    name: Compile check
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: python -m compileall
+        run: python -m compileall -q .
+
   offline-tests:
     name: Offline tests (no ROS, no arm)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +59,7 @@ jobs:
   image:
     name: Build, smoke-test, and publish the image
     # rammp-base:2.4.0-jp6 (this image's FROM) is a Jetson/JetPack base -- arm64 only.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04-arm
     permissions:
       contents: read
@@ -89,7 +109,7 @@ jobs:
         run: echo "name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - id: meta
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push'
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ steps.image_name.outputs.name }}
@@ -98,7 +118,7 @@ jobs:
             type=raw,value=${{ steps.version.outputs.version }}
             type=sha,format=long
 
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -106,7 +126,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Push the exact image that just passed the smoke tests above, rather than rebuilding it.
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name == 'push'
         name: Publish to GHCR
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
