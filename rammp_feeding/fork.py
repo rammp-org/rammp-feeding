@@ -1726,6 +1726,81 @@ def release_step(r: Run) -> None:
     r.arm.hold(AtStand(r.h.centre))
 
 
+class BaseMoved(MoveError):
+    """The chair driven since the fork's pick (utensil.pick.base_moved, ros.mib_status): the put-back, which goes to
+    where the pick was in the arm's base frame, refused before it moves."""
+
+
+def _bm():
+    return P().get("base_moved", None) or {}
+
+
+def base_moved_on() -> bool:
+    """utensil.pick.base_moved.use (on by default)."""
+    return bool(_bm().get("use", True))
+
+
+class DriveWatch:
+    """How far the chair has been driven, from the MIB's ground speed (MibStatus.speed, about 2 Hz): a sample counts
+    only once the speed has stayed at least min_speed_mps for more than min_s (the run's distance from its start then
+    added);
+    parked it reads 0 and nothing adds up. total() is the distance so far (None: no status seen, or none for stale_s);
+    a caller keeps total() at the pick and compares it at the put-back. feed() from the node's subscription; thread
+    safe; never the odometry's pose (parked, /base/odom wanders centimetres and degrees: 2026-12-08)."""
+
+    def __init__(self, min_speed_mps: float = 0.03, min_s: float = 0.5, stale_s: float = 3.0):
+        import threading
+        self.min_speed, self.min_s, self.stale_s = float(min_speed_mps), float(min_s), float(stale_s)
+        self._lock = threading.Lock()
+        self._total, self._run_s, self._pending, self._last = 0.0, 0.0, 0.0, None
+
+    def feed(self, speed: float, t: float) -> None:
+        with self._lock:
+            dt = 0.0 if self._last is None else max(0.0, min(float(t) - self._last, 1.0))
+            self._last = float(t)
+            v = abs(float(speed))
+            if v >= self.min_speed:
+                self._run_s += dt
+                self._pending += v * dt
+                if self._run_s > self.min_s:              # (more than min_s: at 2 Hz, two statuses in a row)
+                    self._total += self._pending
+                    self._pending = 0.0
+            else:
+                self._run_s, self._pending = 0.0, 0.0
+
+    def total(self, now: float | None = None) -> float | None:
+        with self._lock:
+            if self._last is None or (now if now is not None else time.monotonic()) - self._last > self.stale_s:
+                return None
+            return self._total
+
+
+def driven_why(at_pick: float | None, now: float | None) -> str | None:
+    """Why the put-back must not go blind: the chair driven further than utensil.pick.base_moved.max_m since the pick
+    (DriveWatch.total() then and now); None where it was not, where either is not known, or the check is off."""
+    if not base_moved_on() or at_pick is None or now is None:
+        return None
+    d, top = float(now) - float(at_pick), float(_bm().get("max_m", 0.02))
+    if d <= top:
+        return None
+    return ("the chair was driven %.0f mm since the fork was picked (the MIB's ground speed; at most %.0f mm: "
+            "utensil.pick.base_moved) -- its holder is not where the put-back would go; the put-back refused before it "
+            "moved" % (1000 * d, 1000 * top))
+
+
+def release_by_hand(g: Gripper) -> Optional[float]:
+    """The screen's Release the fork (a put-back that cannot go where the pick was): the fingers to the closed position
+    (closed(), as the put-back's own release) at the stand's low force (utensil.pick.gripper_force, never more), and
+    nothing else moves; the fork's state cleared (not held, no stand kept: the next pick finds the holder anew). The
+    person holds the fork and puts it in its holder by hand. Where the fingers stopped (None: not served)."""
+    at = _grip(g, closed())
+    save_state(dict(holding=False))
+    record.event("fork_released_by_hand", at=at, closed=closed(), force=float(P().gripper_force))
+    log.info("    the fingers closed to %s at force %.2f: the fork let go, to be put back by hand",
+             "?" if at is None else "%.2f" % at, float(P().gripper_force))
+    return at
+
+
 def up_step(r: Run) -> None:
     """Straight up out of the opening, above_m over the rim (the guard off: away from the stand)."""
     _straight(r.arm, tool_at(r.h, r.R, float(P().above_m)), r.R, float(P().lift_mps), "out of the opening",

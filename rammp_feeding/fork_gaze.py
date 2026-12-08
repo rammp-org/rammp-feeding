@@ -7,7 +7,8 @@ said when used. On Snorlax 2026-12-08 the captured fork_look looked 146 mm past 
 (the bowl never read from it; the holder at the frame's edge, one find failed): "look at the general area the food
 container is, a bit to the left of it" -- the holder's side.
 
-aim():  the kept selection's (rammp_feeding.selection: the orchestrator's world state at the activate) fresh tracks of
+aim():  the bowl as the wrist camera read it this meal before the pick (0.8.55's look before the pick, the arm empty:
+        scene_state.json, fresh), else from the tracker. The kept selection's (rammp_feeding.selection: the orchestrator's world state at the activate) fresh tracks of
         the food container class. The tracker has no class for the fork's holder and labels it "food container"
         (2026-12-08: the tapped food_container_12788 was the holder, 13-38 mm from where the pick found it): a track
         within holder_near_m of the holder's known place (utensil_state.json's stand: where the last pick or put-back
@@ -103,14 +104,40 @@ def split(found: list[dict], holder) -> tuple[dict | None, dict | None]:
     return b, h
 
 
+def wrist_bowl() -> dict | None:
+    """The bowl as the wrist camera read it this meal, before the pick (engine._reach_before_pick's look, 0.8.55:
+    scene_state.json refined_by the wrist camera), no older than perception.fork_look_bowl.max_age_s: a track-shaped
+    dict(xy, instance_id), or None."""
+    import os
+    import time
+    from rammp_feeding.config import read_json, state_dir
+    f = state_dir() / "scene_state.json"
+    try:
+        st = read_json(f)
+        age = time.time() - os.path.getmtime(f)
+    except Exception:  # noqa: BLE001
+        return None
+    if st.get("refined_by") != "the wrist camera" or "bowl_xy" not in st:
+        return None
+    if age > float(cfg.get("perception.fork_look_bowl.max_age_s", 300.0) or 0.0):
+        return None
+    return dict(xy=[float(v) for v in st["bowl_xy"]][:2], instance_id="(the wrist camera's, %.0f s ago)" % age,
+                tapped=False)
+
+
 def aim(robot, snapshot: dict | None = None) -> dict:
-    """dict(aim=[x, y], bowl, holder, how) or dict(none=why). Never raises."""
+    """dict(aim=[x, y], bowl, holder, how) or dict(none=why). The bowl: the wrist camera's reading before the pick
+    where there is one (wrist_bowl), else the tracker's; the holder: its track, else where it was last found. Never
+    raises."""
     try:
         found, why = tracks(robot, snapshot)
-        if not found:
-            return dict(none=why)
         known = holder_known()
+        wb = wrist_bowl()
+        if not found and wb is None:
+            return dict(none=why)
         b, h = split(found, known)
+        if wb is not None:
+            b = wb
         pts, how = [], []
         if b is not None:
             pts.append(np.asarray(b["xy"]) + np.asarray(_g("from_bowl_m", [0.03, 0.12]), float)[:2])
@@ -121,7 +148,8 @@ def aim(robot, snapshot: dict | None = None) -> dict:
             how.append("the holder %s at (%.3f, %.3f)" % (h["instance_id"] if h is not None else "(where last found)",
                                                           *hxy))
         if not pts:
-            return dict(none="no bowl among the tracks (%s: each the holder)" % ", ".join(t["instance_id"] for t in found))
+            return dict(none="no bowl among the tracks (%s: each the holder), no wrist reading of it" % ", ".join(
+                t["instance_id"] for t in found))
         a = np.mean(pts, axis=0)
         return dict(aim=[float(v) for v in a], bowl=b, holder=h, how="; ".join(how))
     except Exception as e:  # noqa: BLE001                  (never in the way: the captured look instead)

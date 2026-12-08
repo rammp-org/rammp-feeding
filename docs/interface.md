@@ -140,7 +140,7 @@ default, and with both off every planned move is planned and timed as before. Ne
 | --- | --- | --- |
 | `motion.free_space.retime.use` | `false` | Every planned path keeps its waypoints but is re-timed so each stretch runs as fast as `motion.free_space.dps` (61 deg/s) and `motion.joint_accel_dps2` (45 deg/s^2) allow there, from rest to rest (`arm.optimal_timing`), instead of cuRobo's timing stretched evenly until its single worst point fits. A move carrying the piece or the cup (the swing, the retract's return) runs under `carrying_dps` (45 deg/s) and `carrying_accel_dps2` (30 deg/s^2) instead. A numerical failure times the path as before, logged (`retime_fallback` in the run record) |
 | `motion.spline.use` | `false` | Sends C4 quintic B-spline trajectories carrying `(positions, velocities, accelerations)` to `/execute_joint_trajectory` so `kinova-gen3-ros2` runs its quintic Hermite interpolator instead of piecewise-linear interpolation (`rammp_feeding/spline.py`). Replaces `time_scale` on straight/goto moves and replaces bang-bang `optimal_timing` on planned moves with jerk-limited asymmetric S-curves (`decel_ratio: 0.75`, `jerk_dps3: 250`; carrying: `45 deg/s`, `30 deg/s^2`, `decel_ratio: 0.70`, `jerk_dps3: 120`), verified against exact driver quintic-Hermite peaks (`quintic_peaks`). Straight moves keep the waypoints `check_world` checked (only timed and given derivatives). Planned moves are smoothed within `max_dev_deg` (0.25): measured up to 0.27 deg per joint, 2.6 mm at the fork tip and 5.6 mm at the cup; the smoothed path, and the exact-waypoint fallback, get the checks the planned path got (`check_path`, the short way, the joints' summed turn; not the planner's own link check), else the planned path runs as before (`spline_fallback`). A step put before the plan (off a joint limit, `start_escape`) is not smoothed with it. Session-kit presets: `spline`, `spline-cup` |
-| `utensil.pick.look_from_selection.use` | `false` | The fork pick's look aimed from the orchestrator's tracker (`rammp_feeding/fork_gaze.py`): of the kept selection's "food container" tracks the one within `holder_near_m` (0.08 m) of where the holder was last found is the holder, the tapped one (else the one nearest `workspace.bowl_centre_m`) the bowl; the captured `fork_look` moved level, its orientation kept, so the view's centre lands at the mean of bowl + `from_bowl_m` and holder + `from_holder_m`, at most `max_from_captured_m` (0.15 m) from where `fork_look` looks, every joint `min_limit_margin_deg` (8 deg) from its limit. No track, no IK, too far or the planner refusing it: the captured `fork_look`, logged as FALLBACK and shown on the screen ("from its saved look"); recorded either way (`fork_look_source`). Not yet tried on the robot |
+| `utensil.pick.look_from_selection.use` | `false` | The fork pick's look aimed from the orchestrator's tracker (`rammp_feeding/fork_gaze.py`): of the kept selection's "food container" tracks the one within `holder_near_m` (0.08 m) of where the holder was last found is the holder; the bowl is the wrist camera's reading from the look before the pick (0.8.55, fresh), else the tapped track (else the one nearest `workspace.bowl_centre_m`) the bowl; the captured `fork_look` moved level, its orientation kept, so the view's centre lands at the mean of bowl + `from_bowl_m` and holder + `from_holder_m`, at most `max_from_captured_m` (0.15 m) from where `fork_look` looks, every joint `min_limit_margin_deg` (8 deg) from its limit. No track, no IK, too far or the planner refusing it: the captured `fork_look`, logged as FALLBACK and shown on the screen ("from its saved look"); recorded either way (`fork_look_source`). Not yet tried on the robot |
 | `utensil.pick.second_look` | `false` | The holder's opening not found from the first look: one more look with the holder's place (its track, else where last found) at the view's centre, the find again there, then the failure as before. Not yet tried on the robot |
 | `delivery.swing_to_joints.use` | `false` | The swing is planned to the delivery look's captured joints, not its tool pose: no arm shape picked per bite by the planner's IK, and no straight settle onto the pose at `motion.settle_mps`. Only where every limited joint is `margin_deg` (8 deg) clear of its limit (cuRobo refuses a joint goal within 0.1 rad); too near, or no path to the joints that passes the engine's checks: to the pose as before, logged (`swing_goal`). The camera ends where the captured look has it (its pose is the tool's) |
 
@@ -333,6 +333,33 @@ UI, or after `reach.line_up_s` (300 s), the action fails `not_lined_up` with the
 run is logged and the meal goes on as before. `reach.use: false` turns it off. `rammp reach [X Y]` prints the same
 answer for the bowl as last read (never moves); `rammp detect` refuses at the first look with it.
 
+From 0.8.55 the line-up runs only with nothing in the gripper (2026-12-08, Snorlax: told "Move closer, about 5 cm" with
+the fork held, the user moved the chair and the put-back met the stand where the chair had left it):
+
+- **Before the pick** (`reach.before_pick_look`, on by default): with a tapped bowl (`perception.bowl_from_selection`)
+  the empty arm looks at it exactly as the meal does after the pick (`rammp detect`: the first look, the wrist camera's
+  reading, the chain) and lines the chair up there; the fork is picked only after Start. Only a bowl no chair move
+  within `reach.max_m` brings in is refused flat (`bowl_out_of_reach`, nothing moved). When the search for that move
+  runs out of `reach.search_s`, the bowl straight nearer the arm is tried on out to `reach.max_m` before saying so.
+- **After the pick**, a bowl out of reach (the look, its line-up, or the move over it refused) puts the fork back
+  first ("The bowl is too far. Putting the fork back first."), then fails `bowl_out_of_reach` with the move:
+  "Move closer, about 5 cm, then start the meal again." No panel says to move the chair while the fork is held.
+- **The meal reuses the before-pick look**: once, when it is no older than `perception.fork_look_bowl.max_age_s`
+  (300 s, fork_look's own rule) and the chair was not driven since, the meal after the pick takes that wrist-camera
+  reading instead of looking again (about 3 s saved); otherwise it locates and looks as before.
+- **The put-back** goes to where the pick was in the arm's base frame. The engine follows the MIB's ground speed
+  (`ros.mib_status`, `/rammp/mib/status`, `MibStatus.speed`, about 2 Hz, read only) and adds up distance only while it
+  stays at least `utensil.pick.base_moved.min_speed_mps` (0.03 m/s) for more than `min_s` (0.5 s: two statuses). Driven
+  further than `max_m` (2 cm) since the pick refuses the put-back before it moves (`chair_moved`, recoverable). Not the
+  odometry: parked, `/base/odom`'s pose wanders 2 cm and 4 deg and back and its twist reaches 0.06 m/s and 8 deg/s,
+  while the MIB's speed reads 0.0000 (Snorlax, 2026-12-08, three samples over 6.5 min). A turn on the spot (no ground
+  speed) is not seen; the put-back's torque stop and Release the fork remain for it. That, or the
+  put-back's way in stopped with "the block met the stand", ends on a failure panel with **Release the fork** (button
+  id `release_fork`, the panel's own: no new action): the fingers close to `utensil.pick.gripper_closed` at
+  `utensil.pick.gripper_force`, nothing else moves, and `gripper.holding` and the fork's state are cleared; the person
+  puts the fork in its holder by hand. Not known (no MIB status for 3 s, or the pick made by an earlier process): the put-back
+  goes as before.
+
 **`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper. From 0.8.6,
 with the arm at or near the user (`deliver.at_user`: the utensil level, pointing the delivery look's way, in front of
 it or within `delivery.retract.near_look_m` of it) it first goes back the way it came (the bite loop's retract:
@@ -515,7 +542,8 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   rose and the bite failed with food on the fork.
 - `reach.before_pick_tolerance_m` (0.0): `start_meal` judges the tapped bowl (`perception.bowl_from_selection`) with
   the reach chain before the fork is picked, and refuses `bowl_out_of_reach` (nothing moved, nothing held, which way
-  and how far to move) where the move into reach is longer than this.
+  and how far to move) where the move into reach is longer than this. From 0.8.55 only with
+  `reach.before_pick_look: false`; on (the default), the empty arm looks and lines up before the pick instead.
 - `utensil.pick.reach`: the holder's way in and up must also keep both of its planned ends (over the opening, the
   lift's end) `planner.joint_limit_margin_rad` + 0.1 deg from every limit, else `fork_out_of_reach` before anything
   moves (a lift ending inside the planner's margin leaves the next move refused `START_IN_LIMIT_MARGIN`, the fork

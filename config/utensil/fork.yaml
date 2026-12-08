@@ -200,7 +200,9 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   look_from_selection:          # OFF by default; not yet tried on the robot (rammp_feeding/fork_gaze.py). The pick's
                                 # look aimed from the orchestrator's tracker (the kept selection's food container
                                 # tracks: the one within holder_near_m of where the holder was last found is the holder,
-                                # the tapped one else nearest bowl_centre_m the bowl): the captured fork_look moved level
+                                # the bowl the wrist camera's reading from the look before the pick (0.8.55, within
+                                # perception.fork_look_bowl.max_age_s), else the tapped track, else the one nearest
+                                # bowl_centre_m): the captured fork_look moved level
                                 # so its view's centre lands at the mean of bowl + from_bowl_m and holder +
                                 # from_holder_m, its orientation kept, IK nearest its joints. No track, too far, no IK
                                 # with the margin, the planner refusing it: the captured fork_look, said in the log and on
@@ -245,6 +247,19 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
     margin_px: 4                # the whole outline at least this far inside the image and off blank (black) parts
     min_confidence: 0.0         # refused under this (0 .. 1: the edges' support, less for rms off the CAD)
     look_offset_m: null         # [x, y, z] in place of look_offset_m for the blue finder (null: look_offset_m)
+  base_moved:                   # the put-back goes back to where the fork was picked, in the arm's base frame: the chair
+                                # driven since the pick leaves the holder elsewhere (2026-12-08: the block met the stand
+                                # twice). Driven: the MIB's ground speed (ros.mib_status) at least min_speed_mps for
+                                # min_s, its distance added up only then -- never the difference of two odometry poses
+                                # or of the odometry's twist (parked 6.5 min, /base/odom wandered 2 cm and 4 deg and
+                                # back, its twist up to 0.06 m/s and 8 deg/s; the MIB's speed 0.0000 at every status). Past max_m since the pick: the put-back refused before
+                                # it moves, the screen offers Release the fork. Not known (no MIB status, or the pick
+                                # made by an earlier process): the put-back goes as before. A turn on the spot (no
+                                # ground speed) is not seen: the put-back's torque stop and Release the fork remain
+    use: true
+    min_speed_mps: 0.03         # a drive: at least this ground speed ...
+    min_s: 0.5                  # ... for at least this long (one MIB status is 0.5 s)
+    max_m: 0.02                 # driven further than this since the pick: refused
   back_look:                    # a top holder's put-back (holder: top)
     use: false                  # OFF by default; not yet tried on the robot. true: after the pick (the fork lifted out)
                                 # the arm looks at the empty holder from pose and keeps the opening in its blue lip's

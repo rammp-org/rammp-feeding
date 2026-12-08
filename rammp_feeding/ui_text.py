@@ -39,6 +39,19 @@ FOOD_UNKNOWN = "The arm can't tell whether the food is still on the fork."
 CHECK_ARM = "Check where the arm is, then try again."
 CONTACT_CLEAR = "Support the arm and the fork, then clear the fault on the arm panel (/clear_faults)"   # (contact_stop)
 CONTACT_MOVED = "The arm is not holding its position and can sink slowly."
+# the bowl out of reach once the fork is held (engine._put_back_first): the fork goes back before any chair move is said
+PUT_BACK_FIRST = "The bowl is too far. Putting the fork back first."
+FORK_BACK_FIRST = "the fork put back first"          # (in the raw message: the panel says the fork is back)
+FORK_BACK = "The fork is back in its holder."
+STAND_MET = "the block met the stand: off its place"   # (fork.lower_step's stop: the put-back's way into the holder)
+# the put-back that cannot go where the pick was (the chair driven since, or the block met the stand off its place):
+# the failure panel carries this button (engine.RELEASE_FORK_BUTTON) beside Stop
+RELEASE_FORK = "Release the fork"
+# (never "move the chair back": the arm stands at or over the holder with the fork in it, and a chair driven now drags
+# the fork through whatever is there -- the move that caused this)
+RELEASE_TODO = f"Hold the fork and tap {RELEASE_FORK}, then put it in its holder by hand."
+RELEASED = (f"The fingers let go of the fork. Nothing else moved. Put the fork in its holder by hand, then start the "
+            f"meal again when you're ready.")
 GENERIC = "Something went wrong and I stopped."
 
 # The parts of the stack a failure can come from: key (the result's payload, the log, the events) -> what the panel
@@ -76,6 +89,7 @@ CLASS_SOURCES = {
     "Unreadable": "site_config",             # config.Unreadable: a state file that cannot be read
     "FileNotFoundError": "site_config",      # a calibration or a captured pose missing
     "Refused": "engine_check",               # fork_wiggle.Refused
+    "BaseMoved": "engine_check",             # fork.BaseMoved: the chair driven since the pick, the put-back refused
     "RobotError": "unknown",                 # ros.RobotError without its own source: a node missing (which: the log)
     "ContactStop": "arm_driver",             # contact_stop.ContactStop: the driver stopped the arm itself on contact
 }
@@ -86,7 +100,7 @@ CODE_SOURCES = {
     "bowl_not_found": "camera", "perception_failed": "camera", "fork_not_found": "camera",
     "no_pickable_piece": "camera", "pickup_empty": "camera", "no_bite": "force_guard",
     "presentation_refused": "engine", "not_lined_up": "engine_check", "fork_out_of_reach": "engine_check",
-    "bowl_out_of_reach": "planner",
+    "bowl_out_of_reach": "planner", "chair_moved": "engine_check",
 }
 # By the stage, last.
 STAGE_SOURCES = {"find": "camera", "perceive": "camera", "locate": "camera", "look": "camera"}
@@ -131,6 +145,9 @@ WORDS = {
                        "Check the fork is in its holder in view of the camera, then try again."),
     "fork_pickup_failed": ("I couldn't pick up the fork.", None, CHECK_ARM),
     "fork_putdown_failed": ("I couldn't put the fork back in its holder.", None, CHECK_ARM),
+    # the chair driven since the fork was picked (fork.BaseMoved): the put-back refused before it moved
+    "chair_moved": ("The chair has moved since the fork was picked up, so the arm can't find its holder.",
+                    "The put-back was refused before it moved.", RELEASE_TODO),
     "move_failed": ("The arm couldn't finish its move.", None, CHECK_ARM),
     # the line-up ran out, or had no UI to guide anyone (rammp_feeding/reach.py): what the user was last told is the
     # next step (failure: after TOLD in the raw message)
@@ -164,6 +181,9 @@ SAYS = (
     ("the fork is not in the gripper", "The fork isn't in the gripper.", None),
     ("the fingers read as not holding", "The fingers don't seem to be holding the fork.",
      "Check the fork, then try again."),
+    (STAND_MET, "The fork met its holder away from where it was picked up: the chair has probably "
+     "moved since.", None),
+    (FORK_BACK_FIRST, "The bowl is out of the arm's reach from where the chair is.", None),
 )
 
 # What to do by the source, where the code has nothing of its own.
@@ -183,7 +203,7 @@ BITE_RETRY_CODES = ("no_bite", "presentation_refused", "no_pickable_piece", "pic
 # a bite that failed with the arm safe near the bowl, then back over it (engine._fell_back): the question says what
 # failed; the same failure at the same stage REPEAT_AT times in a row says so too
 REPEAT_AT = 3
-REPEATED = "That has failed %d times: the bowl or fork holder may need moving."
+REPEATED = "That has failed %d times: the bowl may need moving."      # (never the fork's holder: the fork is held)
 
 QUESTION = "Ready for the next bite?"
 
@@ -349,12 +369,14 @@ def state_line(stage, moved=None, near_user=None, fork_held=False, food_on_fork=
 
 
 def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=None, stage=None, error=None,
-            source=None):
+            source=None, release=False):
     """The failed notice for an EngineError (`error_code`, its raw `message`), five lines (the module's doc): what
     happened (the code's words, or a known message's), the source (source_of: `error` and its cause, the code, the
     stage; or `source` given), the stage with what was left (the fork held: said, near the user: said), the key facts,
     what to do (the fork held: the put-back, from where the arm is). near_user (the fork held): True, the arm at the
-    user's side of a delivery; False, away from them; None, not known."""
+    user's side of a delivery; False, away from them; None, not known. With the fork held no chair move is ever said:
+    the fork goes back first (PUT_BACK_FIRST), and the move comes on the panel after it. release: the panel carries
+    Release the fork (the put-back could not go where the pick was): what to do is RELEASE_TODO."""
     text = " ".join(str(message or "").split())
     reason, state, todo = WORDS.get(error_code, (None, None, None))
     for pattern, said, own_todo in SAYS:
@@ -377,11 +399,13 @@ def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=
             todo = "%s, then tap %s." % (CONTACT_CLEAR, PUT_BACK)
         elif src in ("estop", "arm_driver"):            # (the put-back cannot move until that is cleared)
             todo = "%s, then tap %s." % (CLEAR_FIRST[src], PUT_BACK)
-        elif error_code in ("not_lined_up", "bowl_out_of_reach") and told.startswith(("Move", "Turn")):
-            todo = "Tap %s, then %s and start the meal again." % (PUT_BACK, told[0].lower() + told[1:])
+        elif release:
+            todo = RELEASE_TODO
         state = None if state in (FOOD_ON_FORK, FOOD_UNKNOWN) else state
     elif state in (FOOD_ON_FORK, FOOD_UNKNOWN):
         state = None                                   # (the fork, and the food on it, are back in the holder)
+    if FORK_BACK_FIRST in text and not fork_held:
+        state = FORK_BACK
     during = state_line(stage, moved=moved, near_user=bool(near_user) and fork_held, fork_held=fork_held,
                         food_on_fork=food_on_fork, extra=state)
     return panel(reason, src, during, facts(text, error_code, error), todo)

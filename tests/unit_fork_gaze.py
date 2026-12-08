@@ -5,7 +5,8 @@ night: the holder found at (0.532, -0.070, 0.286), the bowl read at (0.443, -0.2
   - both tracks "food container" (the tracker has no holder class): the one by the holder's last place is the holder,
     the other the bowl; the look's view centre at the mean of their offsets, IK from the stopgap, every joint 8 deg
     from its limit, the move small
-  - the holder's track only: aimed from it; no tracks, no selection: the captured fork_look, said (FALLBACK, recorded)
+  - the bowl as the wrist camera read it before the pick (0.8.55's empty-arm look; scene_state.json, fresh) used
+    over the tracker's; the holder's track only: aimed from it; no tracks, no selection: the captured fork_look, said (FALLBACK, recorded)
   - an aim past max_from_captured_m (the 2026-12-04 fork_look, 0.3 m away): refused, the captured look
   - look_step: on -> the computed joints travelled; the planner refusing -> fork_look, the screen says "saved look";
     off -> fork_look, as before
@@ -33,6 +34,7 @@ TABLE = 0.145
 HOLDER = [0.532, -0.070, 0.286]
 BOWL = (0.443, -0.282)
 STOPGAP = [12.02, -65.446, 177.061, -97.483, 8.706, -92.989, 95.259]
+WRIST_BOWL = fork_gaze.wrist_bowl                         # (patched to None in the tests but its own)
 REPO_LOOK = scene.captured("fork_look")                    # (config/machines/snorlax: the 2026-12-04 capture)
 ON = {"utensil.pick.look_from_selection.use": True, "utensil.pick.look_from_selection.front_bias_frac": 0.0,
       "workspace.bowl_centre_m": [0.60, -0.15]}
@@ -63,7 +65,8 @@ class Base(unittest.TestCase):
         s = setting(ON)
         s.__enter__()
         self.addCleanup(s.__exit__, None, None, None)
-        for p in (captured(STOPGAP), mock.patch.object(fork_gaze, "holder_known", return_value=list(HOLDER))):
+        for p in (captured(STOPGAP), mock.patch.object(fork_gaze, "holder_known", return_value=list(HOLDER)),
+                  mock.patch.object(fork_gaze, "wrist_bowl", return_value=None)):
             p.start()
             self.addCleanup(p.stop)
         self.robot = FakeRobot(Scene(table_z=TABLE, bowl_xy=BOWL, bowl_radius=0.053, rim_height=0.056), STOPGAP)
@@ -94,6 +97,31 @@ class Gaze(Base):
     def test_the_holder_alone(self):
         g = fork_gaze.plan(Tf(), self.arm, snap("", rec("food_container_12788", [0.532, -0.070])))
         np.testing.assert_allclose(g["aim"], [0.522, -0.160], atol=1e-6)
+
+    def test_the_wrist_cameras_bowl_from_before_the_pick_over_the_trackers(self):
+        wb = dict(xy=[0.450, -0.270], instance_id="(the wrist camera's, 20 s ago)", tapped=False)
+        s = snap("food_container_9", rec("food_container_9", [0.40, -0.33]), rec("h", HOLDER[:2]))
+        with mock.patch.object(fork_gaze, "wrist_bowl", return_value=wb):
+            g = fork_gaze.plan(Tf(), self.arm, s)
+            np.testing.assert_allclose(g["aim"], np.mean([np.add(wb["xy"], [0.03, 0.12]),
+                                                          np.add(HOLDER[:2], [-0.01, -0.09])], axis=0), atol=1e-6)
+            g = fork_gaze.plan(Tf(), self.arm, {})                   # (no selection: the wrist's bowl and the holder's
+            self.assertIn("q", g)                                    # last place)
+
+    def test_the_wrist_bowl_read_from_scene_state_only_fresh_and_refined(self):
+        import json
+        import os
+        from rammp_feeding.config import state_dir
+        f = state_dir() / "scene_state.json"
+        old = f.read_text() if f.exists() else None
+        self.addCleanup(lambda: f.write_text(old) if old is not None else f.unlink())
+        real = WRIST_BOWL
+        f.write_text(json.dumps(dict(bowl_xy=list(BOWL), refined_by="the wrist camera", t=time.time())))
+        self.assertEqual(real()["xy"], list(BOWL))
+        os.utime(f, (time.time() - 400, time.time() - 400))           # (older than fork_look_bowl.max_age_s 300)
+        self.assertIsNone(real())
+        f.write_text(json.dumps(dict(bowl_xy=list(BOWL), source="selection", t=time.time())))
+        self.assertIsNone(real())
 
     def test_no_tracks_or_no_selection_the_captured_look_said(self):
         for s in (snap("x"), {}):
