@@ -435,8 +435,11 @@ def pressed(arm: Arm) -> int | None:
 def bite(robot, arm: Arm, timeout_s: float, settle_s: float | None = None) -> int:
     """Wait (read-only) for the bite: the tip force above bite_n for bite_hold_s. 4 = no bite. A press at the mouth
     (pressed: Got it 0, Not now 5) ends it as said."""
+    from rammp_feeding import contact_stop
+
     def sample(after):
         while True:
+            contact_stop.check(robot, "the bite")      # (the driver's own stop: the wait ends at once, nothing planned)
             s = robot.joint_sample()
             if s[0] > after:
                 return s

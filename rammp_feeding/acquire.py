@@ -466,6 +466,9 @@ def plan_level(arm: Arm, q0, at, piv_at, o_piv, s0, piv0) -> dict:
     try:
         pos, _ = arm._plan(up[-1], goal, "level above the bowl", False, True)
     except RuntimeError as e:
+        from rammp_feeding.contact_stop import ContactStop
+        if isinstance(e, ContactStop):
+            raise
         raise MoveError("the planner: no turn to level from the straight rise's top (%s) -- nothing moved" % e)
     level = [[float(v) for v in p] for p in pos]
     floor, spheres, boxes = arm._checks(True)            # (as travel checks it when it runs: free space, no exemption)

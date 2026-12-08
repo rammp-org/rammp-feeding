@@ -227,8 +227,11 @@ def cup_held_since() -> str:
 def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
     """(error code, recoverable) for an action's failure: by the stage it failed in, a missing calibration, the robot
     unavailable -- and the fork's lift let go by the engine itself (fork.LiftRecovered: on its stand, retry)."""
+    from rammp_feeding.contact_stop import ContactStop
     from rammp_feeding.fork import LiftRecovered
     from rammp_feeding.reach import NoWayOver
+    if isinstance(e, ContactStop):                   # (the driver's own stop: the arm floats, latched until cleared)
+        return ContactStop.error_code, False
     if isinstance(e, LiftRecovered):
         return "fork_pickup_failed", True
     from rammp_feeding.fork import BaseMoved
@@ -281,9 +284,11 @@ class Feeding(CapabilityEngine):
         self._chair_at_pick = None                           # its total() as the fork was picked (in memory only: a new
                                                              # process does not know it, the put-back as before)
         self._bowl_looked = None                             # (time, chair total): the empty arm's look before the pick
+        self._contact = None                                 # contact_stop.Watch on /diagnostics (the node's life)
         if not self.mock:
             self._publish_scene_pose()
             self._watch_chair()
+            self._watch_contact()
 
     # ------------------------------------------------------------------ the engine contract
     def availability(self, instance_id, world_state):
@@ -440,9 +445,15 @@ class Feeding(CapabilityEngine):
             self._sync_fork_after(ctx)
             if not ui.user_stopped:                          # Stop already showed its own "Stopped" notice
                 held = self._fork_held()
+                from rammp_feeding import contact_stop
+                with contact_stop.quiet(robot):              # (where the arm is, read with the driver's stop latched)
+                    near = self._near_user(arm) if held else None
+                    trip = contact_stop.near_at_trip(arm, cause if cause is not None else error, held)
+                    if trip is not None:                     # (a contact stop: where it tripped, the arm sunk since;
+                        near = trip                          # any other failure: _near_user's, False kept)
                 release = held and self._release_offered(code, cause if cause is not None else error)
                 text = ui_text.failure(code, str(error), fork_held=held, food_on_fork=self._holding,
-                                       near_user=self._near_user(arm) if held else None, stage=stage[0],
+                                       near_user=near, stage=stage[0],
                                        error=cause if cause is not None else error, source=source, release=release)
                 if release:
                     self._offer_release(ui, ctx, text, label)
@@ -979,6 +990,24 @@ class Feeding(CapabilityEngine):
             log.warning("  %s not watched (%s: %s): the put-back cannot tell a chair driven since the pick", topic,
                         type(e).__name__, e)
 
+    def _watch_contact(self) -> None:
+        """The arm driver's contact stop (ros.contact_watch, read only) watched for the node's life, not per action: the
+        driver says it about once a second, so a watch begun with the action could send its first goal to an arm
+        already latched. Every action's Robot is given it (_robot). No diagnostic_msgs: not watched, said once."""
+        from rammp_feeding import contact_stop
+        from rammp_feeding.config import cfg
+        if not bool(cfg.ros.get("contact_watch", True)):
+            return
+        try:
+            w = contact_stop.Watch(float(cfg.ros.get("contact_watch_max_age_s", 5.0) or 5.0))
+            if contact_stop.subscribe(self.create_subscription, str(cfg.ros.get("diagnostics", "/diagnostics")), w):
+                self._contact = w
+                log.info("  the arm driver's contact stop watched on %s (ros.contact_watch)",
+                         cfg.ros.get("diagnostics", "/diagnostics"))
+        except Exception as e:  # noqa: BLE001
+            self._contact = None
+            log.warning("  the arm driver's contact stop not watched (%s: %s)", type(e).__name__, e)
+
     def _chair_total(self) -> float | None:
         """How far the chair has been driven so far (fork.DriveWatch.total), or None where not known."""
         watch = getattr(self, "_chair", None)
@@ -1442,6 +1471,9 @@ class Feeding(CapabilityEngine):
         EngineError(code: pickup_retry / delivery_retry, in ui_text.BITE_RETRY_CODES), so the meal's question comes
         back with what failed -- what is on the fork not claimed (_holding not known). Where the arm cannot get back
         over the bowl: the original failure, as before."""
+        from rammp_feeding.contact_stop import ContactStop
+        if isinstance(e, ContactStop):                  # (the arm floats, every goal refused: nothing to move back)
+            raise e
         log.warning("  [start_meal] the bite failed at %s: %s -- back over the bowl", stage, e)
         if not self._back_over_bowl(robot, arm):
             raise e
@@ -1598,7 +1630,7 @@ class Feeding(CapabilityEngine):
     def _robot(self, roles, check):
         from rammp_feeding.ros import Robot
         return Robot(node=self, group=self._group, roles=roles, check=check, static_tf=self._static.sendTransform,
-                     reset=self._reset, token=self._assigned_token)
+                     reset=self._reset, token=self._assigned_token, contact=getattr(self, "_contact", None))
 
     def _publish_scene_pose(self) -> None:
         """Our measured pose of the scene camera, latched on /tf_static for the node's life (not when the robot's own

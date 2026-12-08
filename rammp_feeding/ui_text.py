@@ -37,6 +37,8 @@ FORK_STILL = "The fork is still in the gripper."
 FOOD_ON_FORK = "The food is still on the fork."
 FOOD_UNKNOWN = "The arm can't tell whether the food is still on the fork."
 CHECK_ARM = "Check where the arm is, then try again."
+CONTACT_CLEAR = "Support the arm and the fork, then clear the fault on the arm panel (/clear_faults)"   # (contact_stop)
+CONTACT_MOVED = "The arm is not holding its position and can sink slowly."
 # the bowl out of reach once the fork is held (engine._put_back_first): the fork goes back before any chair move is said
 PUT_BACK_FIRST = "The bowl is too far. Putting the fork back first."
 FORK_BACK_FIRST = "the fork put back first"          # (in the raw message: the panel says the fork is back)
@@ -89,6 +91,7 @@ CLASS_SOURCES = {
     "Refused": "engine_check",               # fork_wiggle.Refused
     "BaseMoved": "engine_check",             # fork.BaseMoved: the chair driven since the pick, the put-back refused
     "RobotError": "unknown",                 # ros.RobotError without its own source: a node missing (which: the log)
+    "ContactStop": "arm_driver",             # contact_stop.ContactStop: the driver stopped the arm itself on contact
 }
 
 # By the error code, where neither the error nor its cause says more.
@@ -159,6 +162,9 @@ WORDS = {
     # the fork's holder found, too far to pick the fork from (fork.holder_reach)
     "fork_out_of_reach": ("The fork's holder is too far for the arm.", "Nothing was picked up.",
                           "Move the chair nearer the fork's holder, then start the meal again."),
+    # the arm driver's own contact stop (contact_stop.ContactStop): it floats the arm until /clear_faults
+    "contact_stop": ("The arm stopped itself on contact and is NOT holding its position: it can sink slowly.", None,
+                     CONTACT_CLEAR + ", then try again."),
 }
 TOLD = "the user was told: "              # (engine._line_up's raw message: what the line-up said last, after this)
 
@@ -247,6 +253,10 @@ def _num(v):
 
 # The key facts in a raw message: (pattern, how it is said). In this order; at most MAX_FACTS.
 _FACTS = (
+    (r"joint (\d+), \|r\| ([\d.]+) N\.m over its ([\d.]+) N\.m threshold",       # (contact_stop.words)
+     lambda m: "arm driver's contact stop on joint %s: %s N.m external torque (threshold %s N.m)" % m.groups()),
+    (r"the arm is ([\d.]+) deg from the path's start", lambda m: "the arm %s deg off its path's start (at most "
+     "motion.near_pose_deg)" % m.group(1)),
     (r"\b([A-Z]{2,}(?:_[A-Z]+)+)\b", lambda m: "planner status %s" % m.group(1)
      if m.group(1) not in ("CONTACT_STOP",) else "arm driver %s" % m.group(1)),
     (r"joint[ _](\d+) to (-?[\d.]+) deg, ([\d.]+) deg from its limit[^(]*\(([\d.]+) deg, ([\w.]+)\)",
@@ -381,11 +391,13 @@ def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=
     told = text.split(TOLD, 1)[1].strip().rstrip(".") if TOLD in text else ""
     if error_code in ("not_lined_up", "bowl_out_of_reach", "fork_out_of_reach") and told.startswith(("Move", "Turn")):
         todo = "%s, then start the meal again." % told                       # (which way to move the chair)
-    moved = moved_words(error_code, src)
+    moved = CONTACT_MOVED if error_code == "contact_stop" else moved_words(error_code, src)
     if fork_held:
         # the meal is over and a new one is not offered while the fork is held: the one next step is the put-back
         todo = FORK_HELD if near_user is None else FORK_HELD_NEAR if near_user else FORK_HELD_AWAY
-        if src in ("estop", "arm_driver"):              # (the put-back cannot move until that is cleared)
+        if error_code == "contact_stop":               # (floating: held up by hand until the driver is cleared)
+            todo = "%s, then tap %s." % (CONTACT_CLEAR, PUT_BACK)
+        elif src in ("estop", "arm_driver"):            # (the put-back cannot move until that is cleared)
             todo = "%s, then tap %s." % (CLEAR_FIRST[src], PUT_BACK)
         elif release:
             todo = RELEASE_TODO

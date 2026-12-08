@@ -38,6 +38,7 @@ from rammp_feeding import ui_text  # noqa: E402
 # "exception": a bug), with a raw message as the engine writes it (from the 2026-12-07/08 robot runs where there is one).
 SAMPLES = {
     "not_set_up": "unreadable: kit.yaml",
+    "contact_stop": "the bite: the arm driver stopped the arm on contact (joint 6, |r| 4.3 N.m over its 4.0 N.m threshold) -- it floats, NOT holding its position (it can sink slowly), latched until /clear_faults",
     "no_session_token": "no session token in the goal: the screen would not show this meal; press Start again",
     "cup_held": "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json, since 21:04:10) -- put "
                 "it down first",

@@ -197,6 +197,28 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   back_via_look: true           # the way back over the holder refused by our tip floor on every plan: up to fork_look
                                 # first, then once more (campaign 2026-12-07 zf05 r0095: from food_detect_start the
                                 # planner's paths took the tip under our floor, the fork left held)
+  look_from_selection:          # OFF by default; not yet tried on the robot (rammp_feeding/fork_gaze.py). The pick's
+                                # look aimed from the orchestrator's tracker (the kept selection's food container
+                                # tracks: the one within holder_near_m of where the holder was last found is the holder,
+                                # the bowl the wrist camera's reading from the look before the pick (0.8.55, within
+                                # perception.fork_look_bowl.max_age_s), else the tapped track, else the one nearest
+                                # bowl_centre_m): the captured fork_look moved level
+                                # so its view's centre lands at the mean of bowl + from_bowl_m and holder +
+                                # from_holder_m, its orientation kept, IK nearest its joints. No track, too far, no IK
+                                # with the margin, the planner refusing it: the captured fork_look, said in the log and on
+                                # the screen ("from its saved look"); which and why recorded (fork_look_source)
+    use: false
+    classes: [food container]   # the tracker has no class for the fork's holder: it is a "food container" too
+    max_age_s: 3.0              # a track seen longer than this before the goal is not used
+    front_bias_frac: 0.5        # as perception.bowl_from_selection: the box centre moved away from the camera
+    holder_near_m: 0.08         # a track within this of the holder's last found place is the holder
+    from_bowl_m: [0.03, 0.12]   # the view's centre from the bowl, and from the holder: each the point the 2026-12-08
+    from_holder_m: [-0.01, -0.09]   # stopgap fork_look looks at (0.52, -0.16) from that night's bowl and holder
+    max_from_captured_m: 0.15   # the computed look at most this far (level) from where fork_look looks
+    min_limit_margin_deg: 8.0   # every joint at least this from its limit
+  second_look: false            # OFF by default; not yet tried on the robot. true: the opening not found from the
+                                # first look, one more look with the holder's place (its track, else where last found)
+                                # at the view's centre (fork_gaze.holder_look), and the find again -- then the failure
   retrace_put_back: false       # OFF by default; not yet tried on the robot. true: the pick's planned path home kept
                                 # (in utensil_state.json: it outlives the action and a restart), and the put-back's
                                 # first planned move (to fork_look; a top holder's, back over it) run as that path

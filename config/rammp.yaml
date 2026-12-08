@@ -23,6 +23,11 @@ ros:                            # the RAMMP stack's interfaces this module uses 
   robot_description: /arm/robot_description         # kinova-gen3-ros2's description node: the model, rooted at arm_mount
   joint_states: /joint_states                        # kinova-gen3-ros2: arm_joint_1..7 (about 50 Hz)
   control_status: /control_status
+  diagnostics: /diagnostics                          # kinova-gen3-ros2: its "Contact detection" task (contact_watch)
+  contact_watch: true                                # the driver's contact stop known here (rammp_feeding/contact_stop.py):
+                                                     # read-only; while it reads latched every move, plan and wait at the
+                                                     # user ends at once with the arm driver as the source
+  contact_watch_max_age_s: 5.0                       # a status older than this (it publishes at 1 Hz): not known
   execute_action: /execute_joint_trajectory
   plan_action: /rammp_curobo/plan_to_joints          # RAMMP-CuRobo (plan only)
   plan_pose_action: /rammp_curobo/plan_to_pose       # ... to a tool pose, its tilt held on the way (carrying a cup)

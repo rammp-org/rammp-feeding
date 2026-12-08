@@ -301,9 +301,11 @@ def both(*checks):
 def wait_clear(guard: ForceGuard, below_n: float, still_s: float, wait_s: float) -> bool:
     """After a guard's stop: whether the force falls under below_n and stays there still_s, within wait_s (the user lets
     go). Polls the action's cancel."""
+    from rammp_feeding import contact_stop
     _, RobotError = _err()
     t_end, since = time.time() + wait_s, None
     while time.time() < t_end:
+        contact_stop.check(guard.robot, "%s, waiting to be let go" % guard.label)   # (the driver's stop: at once)
         try:
             _, f = guard.force()
         except RobotError:
@@ -322,10 +324,12 @@ def settled(robot, label: str, window_s: float, spread_n: float, timeout_s: floa
     """The wrench once it has settled, the arm still: the mean of the readings of the last window_s, as soon as their
     force spreads at most spread_n (what hangs from the tool still swinging, or sliding: not yet). MoveError when it has
     not settled within timeout_s (the spread at the end said), or the readings are stale (zero's refusal)."""
+    from rammp_feeding import contact_stop
     MoveError, RobotError = _err()
     got: list[tuple[float, np.ndarray]] = []
     t_end, last, spread = time.time() + float(timeout_s), None, math.inf
     while True:
+        contact_stop.check(robot, "%s, waiting for the force to settle" % label)  # (the driver's stop: at once)
         try:
             t, w = robot.ee_wrench(float(cfg.force.max_age_s))
         except RobotError as e:

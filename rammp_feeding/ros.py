@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from rammp_feeding import contact_stop
 from rammp_feeding.camera import CameraModel, Intrinsics
 from rammp_feeding.config import cfg
 from rammp_feeding.geometry import fold, joint_delta, matrix_quat, quat_matrix
@@ -212,7 +213,7 @@ class Trajectory:
 
 class Robot:
     def __init__(self, name: str = "rammp_feeding", *, node=None, group=None, roles=("camera", "scene_camera"),
-                 check=None, static_tf=None, reset=None, token=None):
+                 check=None, static_tf=None, reset=None, token=None, contact=None):
         """Standalone (node None): its own node and executor. Under the node: `node` and `group` the engine's, `roles`
         the cameras this action uses, `check()` raising once the action is cancelled, `static_tf(msg)` the engine's
         static broadcaster, `reset` its planner-reset publisher, `token` the orchestrator's execution token."""
@@ -236,6 +237,11 @@ class Robot:
         self._ee_sub = self._thresholds = None
         self._made = time.time()     # (the first sample of a topic waits ros.first_sample_s from here: discovery)
         self.estopped, self.arbitration, self.description = False, False, None
+        # The driver's contact stop (contact_stop.py): the engine's Watch for its node's life (contact=, fed since the
+        # node began: an arm latched before the action is known at its first sample); else one of this Robot's own.
+        own_watch = contact is None and bool(cfg.ros.get("contact_watch", True))
+        self.contact = contact if contact is not None else contact_stop.Watch(
+            float(cfg.ros.get("contact_watch_max_age_s", 5.0) or 5.0)) if own_watch else None
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._scope = self._executor = self._gripper = None
         if node is None:                   # the rammp CLI: a node of its own
@@ -271,6 +277,8 @@ class Robot:
         sub(JointState, str(R.joint_states), self._on_joints, qos_profile_sensor_data, joints_group)
         sub(ControlStatus, str(R.control_status), status, latched)
         sub(String, str(R.robot_description), lambda m: setattr(self, "description", m.data), latched)
+        if own_watch and not contact_stop.subscribe(sub, str(R.get("diagnostics", "/diagnostics")), self.contact):
+            self.contact = None                          # (no diagnostic_msgs: not watched, said once)
         self.cameras: dict[str, Camera] = {}
         for role in roles:
             s = cfg.get(role + ".streams", None)
@@ -382,8 +390,11 @@ class Robot:
     def joint_sample(self, wait_s: float = 2.0) -> tuple[float, np.ndarray, np.ndarray]:
         """(time, raw joints rad as the driver reports them, joint torques N.m). Every move in flight and every wait on
         the arm polls this: it raises the action's cancel (check()). The first after the Robot is made waits up to
-        ros.first_sample_s (_first); every later read wait_s, and a sample is fresh under 0.5 s old."""
+        ros.first_sample_s (_first); every later read wait_s, and a sample is fresh under 0.5 s old. It raises the
+        driver's contact stop too (contact_stop.ContactStop, while /diagnostics reads it latched): nothing moves, nothing
+        is planned and no wait at the user goes on with the arm floating."""
         self.check()
+        contact_stop.check(self, "the arm")             # (a Robot made without __init__, as in tests: none)
         t0 = time.time()
         with self._lock:
             first = self._joint is None
