@@ -1104,11 +1104,14 @@ _START_HIT = re.compile(r"([\w./-]+) \((\d+(?:\.\d+)?) mm\)")
 
 def start_collision(message: str) -> list[tuple[str, float]]:
     """The planner's start-state refusal's boxes and depths (RAMMP-CuRobo's "[start collides with seat/armrest (3 mm),
-    person/lap (1 mm)]"): [(key, mm)], [] for any other refusal or a start refused for no named box."""
+    person/lap (1 mm)]"): [(key, mm)], [] for any other refusal or a start refused for no named box. Strips
+    planner.update_scene.prefix (feeding_fork_stand -> fork_stand), so the names match under file and update_scene."""
     if "INVALID_START_STATE_WORLD_COLLISION" not in message or "[start collides with " not in message:
         return []
     part = message.split("[start collides with ", 1)[1].split("]", 1)[0]
-    return [(k, float(mm)) for k, mm in _START_HIT.findall(part)]
+    prefix = str((cfg.planner.get("update_scene", None) or {}).get("prefix", "feeding_") or "")
+    return [(k[len(prefix):] if prefix and k.startswith(prefix) else k, float(mm))
+            for k, mm in _START_HIT.findall(part)]
 
 
 _LIMIT_MARGIN = re.compile(r"START_IN_LIMIT_MARGIN.*?\b\w*?joint_(\d+) is [-+0-9.e]+ rad from its position limit "

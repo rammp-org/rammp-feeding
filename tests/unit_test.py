@@ -2529,6 +2529,14 @@ class OurPathsChecked(unittest.TestCase):
                          [("seat/armrest", 3.0), ("person/lap", 1.0)])
         self.assertEqual(start_collision("MotionGenStatus.IK_FAIL"), [])
 
+    def test_the_start_refusal_loses_the_update_scene_prefix(self):
+        from rammp_feeding.arm import start_collision
+        head = "MotionGenStatus.INVALID_START_STATE_WORLD_COLLISION: [start collides with "
+        self.assertEqual(start_collision(head + "feeding_fork_stand (44 mm)]"), [("fork_stand", 44.0)])
+        self.assertEqual(start_collision(head + "fork_stand (44 mm)]"), [("fork_stand", 44.0)])
+        self.assertEqual(start_collision(head + "feeding_fork_stand (44 mm), seat/armrest (3 mm)]"),
+                         [("fork_stand", 44.0), ("seat/armrest", 3.0)])
+
 
 class Setup(unittest.TestCase):
     def test_setup_captures_each_pose_and_skips_what_it_is_told(self):
