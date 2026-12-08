@@ -746,6 +746,19 @@ class ClearOfThePlannersPadding(unittest.TestCase):
         ev = [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == "rise_clear"]
         self.assertEqual(ev[-1]["planner_mm"], 0.0)
 
+    def test_the_planners_refusal_names_the_stand_with_or_without_the_update_scene_prefix(self):
+        """planner.world_via update_scene names our boxes feeding_fork_stand: the same depth read as fork_stand's."""
+        robot, arm, u = at_over()
+        with setting(self.KEYS):
+            box, lift = self.near_the_end(arm, u, 0.012)
+            for name in ("feeding_fork_stand", "fork_stand"):
+                robot.raw = np.radians(lift[-1])
+                with mock.patch.object(scene, "stand_box", return_value=box):
+                    acq.rise_clear(arm, refused="INVALID_START_STATE_WORLD_COLLISION ... [start collides with "
+                                                + name + " (44 mm)]")
+                ev = [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == "rise_clear"]
+                self.assertEqual(ev[-1]["planner_mm"], 44.0, name)
+
     def test_a_swing_refused_again_rises_again_up_to_the_cap(self):
         from rammp_feeding import deliver
         from rammp_feeding.arm import PlanError
