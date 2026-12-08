@@ -128,6 +128,21 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   gripper_closed: 0.9           # the fingers closed to go into the opening, and to let go of the fork (0 open .. 1 closed).
                                 # 0.9: the foam grip pads just meet without loading the gripper fingers; 1.0 squeezes the
                                 # pads into the fingers and a finger broke in testing (the arm panel's 90% slider is this)
+  closed_by_stall:              # OFF by default; not yet tried on the robot. The pads wear: at 0.9 they met on
+    use: false                  # 2026-12-07 and stood ~2.5 mm apart on 12-08 (the command 0.9 and its reading 0.90 both
+                                # days; the fingers against the block's walls read 0.5965 both days: no drift in the
+                                # position's scale). On: once a process, at the pick's first close, the empty fingers
+                                # closed toward 1.0 at this current ceiling and speed until the pads stall them, and
+                                # closed = that stall less back_off for every close (into the opening, letting go). The
+                                # driver has no contact flag (kinova-gen3-ros2 /setpoint/gripper: force is a current
+                                # ceiling; /gripper_state: position, current): the stall is where the pads push back at
+                                # the ceiling, past where they first meet (12-07: 0.97 at force 0.1, met at 0.90)
+    force: 0.0                  # the measuring close's current ceiling: the gripper's least
+    speed: 0.1                  # ... and its speed (a finger broke at 1.0)
+    back_off: null              # SITE: the stall reading less where the pads just meet by eye, at force/speed above,
+                                # measured once (12-07 at force 0.1: 0.97 - 0.90 = 0.07); null with use on: refused
+    band: [0.85, 0.97]          # closed outside this: refused, said (the pads worn, or something between the fingers)
+    at_end: 0.99                # the stall at or past this: the pads never pushed back -- refused, said
   gripper_open: 0.0             # the fingers opened inside the opening: the hold
   gripper_speed: 0.2            # the fingers' speed, a fraction of the 2F-85's fastest ...
   gripper_force: 0.1            # ... and its current ceiling, a fraction (the lowest that still holds the block from

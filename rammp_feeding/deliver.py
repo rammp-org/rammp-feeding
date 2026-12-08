@@ -224,39 +224,94 @@ def _back_off_zero(arm: Arm, label: str, say=None, t_end: float | None = None) -
                 say(LET_GO)
 
 
-def back_off(arm: Arm, Te, Re, mps: float, label: str, say=None) -> None:
+LET_GO_ASK = "Is the fork free of your mouth? Tap Fork is free and the arm moves back slowly."
+FORK_FREE_BUTTON = {"button_id": "fork_free", "label": "Fork is free"}
+
+
+def _level_n(guard: force.ForceGuard) -> float | None:
+    """The force now from the guard's zero (what wait_clear judges), None where the estimate is unusable."""
+    from rammp_feeding.ros import RobotError
+    try:
+        return float(np.linalg.norm(guard.force()[1]))
+    except RobotError:
+        return None
+
+
+def back_off(arm: Arm, Te, Re, mps: float, label: str, say=None, ask=None) -> None:
     """Straight back to (Te, Re) from at the user, never stopped on torque (moving away is the safe direction). With
     delivery.guard_back_off: stopped when the tool is held (over back_off_n: the user biting on the fork, or chewing
-    the food off it), and on from where it stopped once it is let go (under half of back_off_n for 0.3 s: wait_clear).
-    Both waits -- the zero (_back_off_zero) and the hold (wait_clear, back_off_wait_s per try) -- go on, say(LET_GO)
-    and a progress step each try (Stop works), for up to delivery.back_off_settle_s in all from the start; only past
-    that, MoveError -- stopped there."""
+    the food off it), and on from where it stopped once it is let go. Let go is one of:
+      - the force back under half of back_off_n from the zero taken where the back-off started, for 0.3 s (wait_clear);
+      - re-zeroed where it stopped (delivery.back_off_rebase_m): the tip at least that far back from where it started
+        -- the fork out of the mouth -- so the zero from the mouth no longer stands for "nothing on the fork" (the
+        observer's bias moves with the pose and with the arm's own motion: Snorlax 2026-12-08 00:40, stopped 261 mm
+        back, 6.6 N from the mouth's zero with the arm still and nobody near) -- at most back_off_rebase_max times. The
+        next zero is taken as every one is (steady readings, else waited on) and the same guard runs on from there;
+      - asked (ask(text, buttons, timeout_s), the panel: Fork is free / Stop) once the hold has lasted
+        delivery.back_off_ask_s: Fork is free goes on from a fresh zero, at no more than delivery.approach_mps.
+    Both waits -- the zero (_back_off_zero) and the hold (back_off_wait_s per try) -- go on, say(LET_GO) and a progress
+    step each try (Stop works), for up to delivery.back_off_settle_s in all from the start; only past that, MoveError
+    -- stopped there. Each try an event (back_off_wait: the force from the zero, how far back)."""
     if not force.on("delivery.guard_back_off"):
         arm.straight(Te, Re, mps, label, inside=("user",), carrying=True, torque_stop=False)
         return
-    limit, per_try = float(cfg.delivery.back_off_n), float(cfg.delivery.back_off_wait_s)
+    D = cfg.delivery
+    limit, per_try = float(D.back_off_n), float(D.back_off_wait_s)
+    rebase_m = D.get("back_off_rebase_m", None)
+    rebase_max = int(D.get("back_off_rebase_max", 0) or 0)
+    ask_s = D.get("back_off_ask_s", None)
     t_end = _settle_end()
+    T_start = np.asarray(arm.tool()[0], float)
+    rebases, slow = 0, False
     while True:
         guard = _back_off_zero(arm, label, say, t_end)
+        speed = min(float(mps), float(D.approach_mps)) if slow else float(mps)
         try:
-            arm.straight(Te, Re, mps, label, inside=("user",), carrying=True, torque_stop=False, check=guard)
+            arm.straight(Te, Re, speed, label, inside=("user",), carrying=True, torque_stop=False, check=guard)
             return
         except MoveError:
             if guard.hit is None:
                 raise
-            log.info("    %-28s held (%.1f N): waiting for it to be let go (%.0f s a try, delivery.back_off_settle_s "
-                     "in all)", label, guard.hit["magnitude_n"], per_try)
-            record.event("back_off_held", force_n=round(float(guard.hit["magnitude_n"]), 2))
+            back_m = float(np.linalg.norm(np.asarray(arm.tool()[0], float) - T_start))
+            log.info("    %-28s held (%.1f N), %.0f mm back: waiting for it to be let go (%.0f s a try, "
+                     "delivery.back_off_settle_s in all)", label, guard.hit["magnitude_n"], 1000 * back_m, per_try)
+            record.event("back_off_held", force_n=round(float(guard.hit["magnitude_n"]), 2), back_m=round(back_m, 4))
+            t_held = time.monotonic()
             while True:
-                if say is not None:
+                if rebase_m is not None and back_m >= float(rebase_m) and rebases < rebase_max:
+                    rebases += 1
+                    level = _level_n(guard)
+                    log.info("    %-28s %.0f mm back from where it started (at least %.0f, delivery.back_off_rebase_m): "
+                             "the fork is out of the mouth, the force %s from the mouth's zero is the estimate's own "
+                             "drift -- zeroed again here, the same guard on (%d of %d)", label, 1000 * back_m,
+                             1000 * float(rebase_m), "?" if level is None else "%.1f N" % level, rebases, rebase_max)
+                    record.event("back_off_rebase", back_m=round(back_m, 4), level_n=level, n=rebases)
+                    break
+                asking = ask is not None and ask_s is not None and time.monotonic() - t_held >= float(ask_s)
+                if asking:
+                    got = ask(LET_GO_ASK, [FORK_FREE_BUTTON], per_try)
+                    if got == FORK_FREE_BUTTON["button_id"]:
+                        log.info("    %-28s Fork is free (on the panel): on from a fresh zero here, at most %.3f m/s",
+                                 label, float(D.approach_mps))
+                        record.event("back_off_free_pressed", back_m=round(back_m, 4), level_n=_level_n(guard))
+                        slow = True
+                        break
+                elif say is not None:
                     say(LET_GO)
+                window = 1.0 if asking else per_try
                 t_try = time.monotonic()
-                if force.wait_clear(guard, limit / 2, 0.3, per_try):
+                clear = force.wait_clear(guard, limit / 2, 0.3, window)
+                level = _level_n(guard)
+                record.event("back_off_wait", level_n=level, back_m=round(back_m, 4), clear=bool(clear),
+                             asked=bool(asking), waited_s=round(time.monotonic() - t_held, 1))
+                if clear:
                     log.info("    %-28s let go: on from here", label)
                     break
-                if time.monotonic() - t_try < 0.5 * per_try:    # (wait_clear gave up early: the estimate unusable)
+                if time.monotonic() - t_try < 0.5 * window:     # (wait_clear gave up early: the estimate unusable)
                     raise MoveError("%s STOPPED: the %s is held and the force estimate went unusable while waiting "
                                     "-- the arm stays here" % (label, arm.held_name.replace("the ", "")))
+                log.info("    %-28s still %s from the zero where it started (under %.1f is let go)", label,
+                         "?" if level is None else "%.1f N" % level, limit / 2)
                 if time.monotonic() >= t_end:
                     raise MoveError("%s STOPPED: the %s is held (%.1f N) and was not let go in %.0f s "
                                     "(delivery.back_off_settle_s) -- the arm stays here" % (
@@ -500,7 +555,7 @@ def at_user(arm: Arm, q=None) -> bool:
         DL.retract.get("near_look_m", 0.15))
 
 
-def retract(robot, arm: Arm, say=None) -> None:
+def retract(robot, arm: Arm, say=None, ask=None) -> None:
     """Away from the user to food_detect_start: from in front of the delivery look straight back to it (back_off;
     say: the panel's words while its zero waits), then one planned path. Once there the user's boxes leave the
     planner's world (scene.measured_mouth(None)): they are for the trip to and from the user, never for the put-back,
@@ -511,7 +566,7 @@ def retract(robot, arm: Arm, say=None) -> None:
     Te, Re = arm.tool(scene.deliver_joints())
     ahead = float((T0 - Te) @ axis(Re))                  # how far in front of the delivery look, along its utensil
     if abs(axis(R0)[2]) <= float(DL.level_tol) and ahead > float(cfg.motion.arrived_m):   # at the user: back the way
-        back_off(arm, Te, Re, float(R_.back_off_mps), "back to the delivery look", say)    # (back the way it came)
+        back_off(arm, Te, Re, float(R_.back_off_mps), "back to the delivery look", say, ask)   # (back the way it came)
     goal = scene.overlook_joints(arm)
     reach = max(math.hypot(*arm.tip()[:2]), math.hypot(*arm.tip(goal)[:2])) + float(R_.reach_margin_m)
     arm.travel(goal, "back to food_detect_start", max_reach_m=reach, carrying=True, short_way=True)
@@ -522,7 +577,8 @@ def retract(robot, arm: Arm, say=None) -> None:
 
 def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start_at: str = "swing",
             wait_open: bool = True, open_timeout_s: float | None = None, bite_timeout_s: float | None = None,
-            settle_s: float | None = None, step=None, fingers=None, say=None, info: dict | None = None) -> int:
+            settle_s: float | None = None, step=None, fingers=None, say=None, info: dict | None = None,
+            ask=None) -> int:
     """swing -> look -> approach (alias: present) -> bite -> retract.
     4: no bite (retracted); 5: Not now pressed at the mouth (retracted, the food on the fork); 7: declined
     (retracted); 8: the presentation refused (retracted). A bite confirmed by Got it: 0, as a felt one.
@@ -530,7 +586,8 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
     utensil.pick.held_check (fork.check_held) before the swing, before the approach and after the bite -- the fork not
     in the fingers: fork.ForkLost raised, before the swing with nothing moved, before the approach and after the bite
     once retracted. say(text): the panel's words while the back-off from the mouth waits for the fork to be
-    let go (back_off)."""
+    let go (back_off); ask(text, buttons, timeout_s): the panel's question once that wait has lasted
+    delivery.back_off_ask_s (back_off)."""
     from rammp_feeding import fork
     if fingers is None:
         fingers = getattr(robot, "gripper_position", None)
@@ -560,7 +617,7 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
         except fork.ForkLost as e:                     # (not a refused presentation: the action fails, said so)
             log.info("    %s -- retracting", e)
             step("retract")
-            retract(robot, arm, say)
+            retract(robot, arm, say, ask)
             raise
         except EarlyBite as e:                         # (the food taken off the fork on the way in: the bite)
             log.info("    a bite taken early (%s) -- retracting", e)
@@ -568,18 +625,18 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
             if info is not None:
                 info["early_bite"] = True
             step("retract")
-            retract(robot, arm, say)
+            retract(robot, arm, say, ask)
             return 0
         except MoveError as e:
             log.info("    the presentation stopped (%s) -- retracting", e)
             record.event("present_refused", why=str(e))
             step("retract")
-            retract(robot, arm, say)
+            retract(robot, arm, say, ask)
             return 8
         if rc == 7:
             log.info("    no open mouth -- not approaching; retracting")
             step("retract")
-            retract(robot, arm, say)
+            retract(robot, arm, say, ask)
             return 7
         if norm_stop == "approach":
             return 0
@@ -610,7 +667,7 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
         except MoveError as e:                          # (the hold's limit, the force estimate gone): away from the user
             log.info("    the bite stopped (%s) -- retracting", e)
             step("retract")
-            retract(robot, arm, say)
+            retract(robot, arm, say, ask)
             raise
         if norm_stop == "bite":
             return rc
@@ -618,10 +675,10 @@ def deliver(robot, arm: Arm, face, out: Path | None, stop_after: str = "", start
         try:                                            # (the block can go as the arm leaves the mouth)
             fork.check_held(fingers, "after the bite", then="retracted, then stopped")
         except fork.ForkLost:
-            retract(robot, arm, say)                    # (away from the user first: the safe direction)
+            retract(robot, arm, say, ask)                    # (away from the user first: the safe direction)
             raise
-        retract(robot, arm, say)
+        retract(robot, arm, say, ask)
         return rc
     step("retract")
-    retract(robot, arm, say)
+    retract(robot, arm, say, ask)
     return 0

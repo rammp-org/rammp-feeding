@@ -450,11 +450,12 @@ class Feeding(CapabilityEngine):
 
         def say(text):
             step("retract", pct, text)
+        ask = self._let_go_ask("retract", pct)
         try:
-            retract(robot, arm, say)
+            retract(robot, arm, say, ask)
         except FileNotFoundError:                   # (no bowl read: back to the delivery look, then the put-back)
             Te, Re = arm.tool(scene.deliver_joints())
-            back_off(arm, Te, Re, float(cfg.delivery.retract.back_off_mps), "back to the delivery look", say)
+            back_off(arm, Te, Re, float(cfg.delivery.retract.back_off_mps), "back to the delivery look", say, ask)
             scene.measured_mouth(None)
 
     @staticmethod
@@ -1193,7 +1194,21 @@ class Feeding(CapabilityEngine):
                      step=lambda name: (info.__setitem__("stage", name), step("deliver", *stages[name]),
                                         food_check.note_phase("deliver." + name, stages[name][1])),
                      fingers=self._gripper().position if fork.held_check_on() else None,
-                     say=lambda text: step("deliver", 0.9, text))
+                     say=lambda text: step("deliver", 0.9, text), ask=self._let_go_ask("deliver", 0.9))
+
+    def _let_go_ask(self, name: str, pct: float):
+        """The back-off's question once the fork has been held past delivery.back_off_ask_s (deliver.back_off): the
+        action's panel (RunUI.ask: the buttons and Stop; Stop cancels), a progress step first so the orchestrator hears
+        the action is alive. None without an action's UI (the CLI): the back-off waits as before."""
+        run_ui = getattr(self, "_run_ui", None)
+        if run_ui is None:
+            return None
+        ui, ctx = run_ui
+
+        def ask(text, buttons, timeout_s):
+            ctx.progress(name, pct, text, pausable=False)
+            return ui.ask(text, buttons, timeout_s=timeout_s)
+        return ask
 
     def _fell_back(self, code: str, stage: str, e: Exception, robot, arm) -> None:
         """A bite that failed with the arm safe over or near the bowl (a refusal before moving, a guard's stop in the
