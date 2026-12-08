@@ -1737,7 +1737,7 @@ def keep_way_home(arm: Arm) -> None:
         log.info("    the way home: none to keep (no planned path ran) -- the put-back will plan")
         save_state(s)
         return
-    pts, durs, tilt_cap, carrying = way
+    pts, durs, tilt_cap, carrying = way[:4]            # (last_travel also carries velocities and accelerations)
     save_state(dict(s, way_home=dict(points=[[round(float(v), 4) for v in p] for p in pts],
                                      durations=[round(float(d), 5) for d in durs], tilt_cap=tilt_cap,
                                      carrying=bool(carrying), world=stand_world()["obstacles"])))
