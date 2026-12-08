@@ -776,14 +776,23 @@ def precheck(arm: Arm, parts: list, before: str) -> None:
 
 
 def start_in_world(e: Exception) -> bool:
-    """A plan refused because the arm starts inside a box of the planner's padded world -- the fork's stand."""
-    return "INVALID_START_STATE_WORLD_COLLISION" in str(e) and "fork_stand" in str(e)
+    """A plan refused because the arm starts inside a box of the planner's padded world (fork_stand or table), by the
+    boxes the refusal names (arm.start_collision, the update_scene prefix stripped); a refusal naming no box matches the
+    fork stand alone, as before."""
+    from rammp_feeding.arm import start_collision
+    msg = str(e)
+    if "INVALID_START_STATE_WORLD_COLLISION" not in msg:
+        return False
+    hits = start_collision(msg)
+    if hits:
+        return any(k.split("/")[-1] in ("fork_stand", "table") for k, _ in hits)
+    return "fork_stand" in msg
 
 
 def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Exception | str | None = None,
                already_m: float = 0.0) -> float:
-    """After a plan refused for a start inside the planner's padded fork stand (start_in_world): straight up in
-    acquisition.scoop.extra_lift_step_m steps, each a guarded straight move (our boxes, the arm's links), until the
+    """After a plan refused for a start inside the planner's padded fork stand or table (start_in_world): straight up
+    in acquisition.scoop.extra_lift_step_m steps, each a guarded straight move (our boxes, the arm's links), until the
     wrist and gripper are planner_margin clear of every box as the planner pads it (Arm.planner_gap) -- and, where the
     refusal is given (refused), at least its reported depth + planner_margin: the planner's word over our spheres
     (2026-12-07 campaign, chain c0017: ours 12 mm clear, the planner's "fork_stand (0 mm)", nothing risen, the swing
@@ -794,7 +803,8 @@ def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Except
     cap, step = float(S.get("extra_lift_max_m", 0.10) or 0.0), float(S.get("extra_lift_step_m", 0.01) or 0.01)
     cap = max(0.0, cap - already_m)
     need, up = planner_margin(), 0.0
-    depth = max([mm for k, mm in start_collision(str(refused)) if k.split("/")[-1] == "fork_stand"] or [-1.0])
+    depth = max([mm for k, mm in start_collision(str(refused))
+                 if k.split("/")[-1] in ("fork_stand", "table")] or [-1.0])
     at_least = min(cap, depth / 1000.0 + need) if depth >= 0 else 0.0
     first = arm.planner_gap(arm.q())
     got = first

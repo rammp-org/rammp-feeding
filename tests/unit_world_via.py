@@ -27,6 +27,7 @@ from unit_motion import setting  # noqa: E402
 from planner_world import PAD, from_file, from_update_scene, rotation  # noqa: E402
 from unit_test import site  # noqa: E402
 
+FILE = {"planner.world_via": "file"}
 UPDATE = {"planner.world_via": "update_scene"}
 class Rec:
     """A robot that records what reaches the planner: set_world's file (as the planner reads it), set_obstacles' boxes."""
@@ -76,11 +77,16 @@ class WorldVia(unittest.TestCase):
             w = self.meal()
             rec = Rec()
             scene.write_world(rec, w)
+            with setting(UPDATE):                       # update_scene when set: no world file written
+                rec_u = Rec()
+                scene.write_world(rec_u, w)
         layers = [str(v) for v in (cfg.planner.get("base_layers", None) or [])]
         want = yaml.safe_dump(dict(w, layers=layers) if layers else w)   # (write_world before planner.world_via)
         self.assertEqual(rec.texts, [want])
         self.assertEqual(rec.paths, [str(cfg.planner.world_file_in_planner or Path(str(cfg.planner.world_file)))])
         self.assertEqual(rec.sent, [])                  # (no UpdateScene, no client made)
+        self.assertEqual(rec_u.files, [])
+        self.assertEqual(len(rec_u.sent), 1)
 
     def test_the_meal_reaches_the_planner_the_same_either_way(self):
         with setting({"utensil.pick.use": True}):
@@ -90,7 +96,8 @@ class WorldVia(unittest.TestCase):
                 self.assertIn(k, names)
             for world in (w, fork.stand_world()):       # the meal's, and the stand routine's (no stand, the table low)
                 rec = Rec()
-                scene.write_world(rec, world)
+                with setting(FILE):
+                    scene.write_world(rec, world)
                 with setting(UPDATE):
                     scene.write_world(rec, world)
                 f, u = from_file(rec.files[0]), from_update_scene(rec.sent[0])
