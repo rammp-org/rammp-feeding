@@ -105,11 +105,12 @@ planner:                         # the shared planner: the arm's paths; the uten
                                 # in (its planner.yaml's layers, the seat and the person, stay in every world). The
                                 # kitchen engines' planner_base_layers. []: none (a robot whose planner has no such
                                 # file refuses a world that lists it)
-  world_via: update_scene       # how our boxes reach the planner (rammp-deployments #271). update_scene (default):
-                                # our boxes over RAMMP-CuRobo 2.1's /rammp_curobo/update_scene (ros.update_scene_service),
-                                # the whole list each push (replace), no file and no mount; the robot's own boot world
-                                # (its floor, what base_layers lists again) stays beside them, so base_layers is not sent.
-                                # /reset clears them at command end. file: legacy world file + set_world (shared mount).
+  world_via: file               # how our boxes reach the planner (rammp-deployments #271). file: the world file above
+                                # and set_world (needs the shared folder mounted). update_scene: the same boxes over
+                                # RAMMP-CuRobo 2.1's /rammp_curobo/update_scene (ros.update_scene_service), the whole
+                                # list each push (replace), no file and no mount; the robot's own boot world (its floor,
+                                # what base_layers lists again) stays beside them, so base_layers is not sent. /reset
+                                # clears them as it ends a set_world. Default file until a robot run has compared both
   update_scene:
     prefix: feeding_            # each box's name in the planner (it refuses a name its own world already has) ...
     own_names: [pedestal]       # ... but these, sent under their own: the planner leaves a box named exactly pedestal

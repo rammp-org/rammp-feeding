@@ -809,7 +809,7 @@ WORLD_VIA = ("file", "update_scene")
 def world_via() -> str:
     """planner.world_via: how our boxes reach the planner (file: a world file and set_world; update_scene: the
     planner's UpdateScene, no file). Anything else is refused before anything is sent."""
-    via = str(cfg.planner.get("world_via", "update_scene") or "update_scene")
+    via = str(cfg.planner.get("world_via", "file") or "file")
     if via not in WORLD_VIA:
         raise ValueError("planner.world_via is %r: one of %s" % (via, ", ".join(WORLD_VIA)))
     return via

@@ -71,22 +71,22 @@ class WorldVia(unittest.TestCase):
         scene.measured_mouth(np.array([0.30, 0.55, 0.62]), np.array([math.sin(math.radians(20)), -1.0, 0.0]))
         return scene.world()
 
-    def test_the_default_is_update_scene_and_file_fallback_works(self):
-        self.assertEqual(scene.world_via(), "update_scene")
+    def test_the_default_is_the_file_as_before(self):
+        self.assertEqual(scene.world_via(), "file")
         with setting({"utensil.pick.use": True}):
             w = self.meal()
             rec = Rec()
             scene.write_world(rec, w)
-            self.assertEqual(rec.files, [])             # default update_scene never writes a world file
-            self.assertEqual(len(rec.sent), 1)
-            with setting(FILE):
-                rec_f = Rec()
-                scene.write_world(rec_f, w)
+            with setting(UPDATE):                       # update_scene when set: no world file written
+                rec_u = Rec()
+                scene.write_world(rec_u, w)
         layers = [str(v) for v in (cfg.planner.get("base_layers", None) or [])]
         want = yaml.safe_dump(dict(w, layers=layers) if layers else w)   # (write_world before planner.world_via)
-        self.assertEqual(rec_f.texts, [want])
-        self.assertEqual(rec_f.paths, [str(cfg.planner.world_file_in_planner or Path(str(cfg.planner.world_file)))])
-        self.assertEqual(rec_f.sent, [])                # (file fallback: no UpdateScene)
+        self.assertEqual(rec.texts, [want])
+        self.assertEqual(rec.paths, [str(cfg.planner.world_file_in_planner or Path(str(cfg.planner.world_file)))])
+        self.assertEqual(rec.sent, [])                  # (no UpdateScene, no client made)
+        self.assertEqual(rec_u.files, [])
+        self.assertEqual(len(rec_u.sent), 1)
 
     def test_the_meal_reaches_the_planner_the_same_either_way(self):
         with setting({"utensil.pick.use": True}):
