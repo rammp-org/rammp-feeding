@@ -318,6 +318,7 @@ class Arm:
         #                         the robot's gripper_position
         self.last_run = None                            # the last travel's timed path (points, durations): retrace
         self._settled = None                            # the last planned path's end, reached (start_escape)
+        self._lead = 0                                  # (travel: the escape step's points before the plan proper)
         self.last_travel = None                         # the same, kept past the settle that ends it (fork.py: the
                                                         # pick's way home, for utensil.pick.retrace_put_back)
         cal_tff = cfg.camera.mount.get("tool_from_flange_m", None)
@@ -421,15 +422,24 @@ class Arm:
         return path, None
 
     # ------------------------------------------------------------------ running a path
+    @staticmethod
+    def _spline_cfg() -> dict:
+        return dict(M.get("spline", None) or {})
+
     def run(self, path: Sequence[Sequence[float]], label: str, dps: float | None = None,
             durations: Sequence[float] | None = None, torque_limit: float | None = None, torque_stop: bool = True,
             tilt_cap: float | None = None, check: Callable | None = None, impedance: str | None = None,
-            path_tolerance_deg: float = float(M.path_tolerance_deg), offset_rad=None) -> float:
+            path_tolerance_deg: float = float(M.path_tolerance_deg), offset_rad=None,
+            velocities: Sequence[Sequence[float]] | None = None,
+            accelerations: Sequence[Sequence[float]] | None = None,
+            carrying: bool = False) -> float:
         """Execute a joint path from where the arm is (path[0] must be within near_pose_deg of it), at a cruise of
-        `dps` deg/s on the furthest joint (or at the given segment durations), watched as above. check(q, tau, t) ->
-        a reason to stop, or None. impedance: the motion.impedance entry to run it compliant; offset_rad: its springs'
-        setpoints this much under the path from its second point on (force.payload_offset: what the tool carries).
-        Returns its seconds."""
+        `dps` deg/s on the furthest joint (or at the given segment durations), watched as above. When motion.spline.use
+        is enabled, un-timed paths keep their waypoints (a straight line runs the joints check_world checked) and are
+        timed by C4 quintic B-spline S-curves, (positions, velocities, accelerations) passed to ExecuteJointTrajectory so
+        kinova-gen3-ros2 runs quintic Hermite interpolation.
+        check(q, tau, t) -> a reason to stop, or None. impedance: the motion.impedance entry to run it compliant;
+        offset_rad: its springs' setpoints this much under the path from its second point on. Returns its seconds."""
         if len(path) < 2:
             return 0.0
         self.last_run = None                            # (a later move: the kept path no longer leads back from here)
@@ -438,8 +448,34 @@ class Arm:
         q_now = fold(np.degrees(raw))
         if max_step(q_now, path[0]) > float(M.near_pose_deg):
             raise MoveError("%s: the arm is %.1f deg from the path's start -- not moving" % (label, max_step(q_now, path[0])))
+        SP = self._spline_cfg()
+        spline_on = bool(SP.get("use", False))
+        v_deg = np.asarray(velocities, float) if velocities is not None else None
+        a_deg = np.asarray(accelerations, float) if accelerations is not None else None
         if durations is None:
-            durations = time_scale(path, joint_cap(dps or float(M.free_space.dps)), float(M.joint_accel_dps2))
+            v_lim = joint_cap(dps or float(M.free_space.dps))
+            a_lim = float(M.joint_accel_dps2)
+            if spline_on:
+                from rammp_feeding import spline
+                if carrying:
+                    v_lim = min(v_lim, float(SP.get("carrying_dps", 45.0)))
+                    a_lim = min(a_lim, float(SP.get("carrying_accel_dps2", 30.0)))
+                jmax = float(SP.get("carrying_jerk_dps3", 120.0) if carrying else SP.get("jerk_dps3", 250.0))
+                dr = float(SP.get("carrying_decel_ratio", 0.70) if carrying else SP.get("decel_ratio", 0.75))
+                if len(path) >= 3:                     # (a straight line, checked as these waypoints: kept exactly,
+                    got = spline.spline_retime(        # only timed and given derivatives)
+                        path, v_lim, a_lim, jmax=jmax, sample_s=float(M.trajectory_sample_s), decel_ratio=dr,
+                        keep_waypoints=True, max_stretch=2.5)
+                else:
+                    got = spline.spline_timing(path, v_lim, a_lim, jmax=jmax, sample_s=float(M.trajectory_sample_s),
+                                               decel_ratio=dr)
+                if got is None:
+                    log.info("    %-28s spline timing failed: timed as before", label)
+                    durations = time_scale(path, v_lim, a_lim)
+                else:
+                    path, durations, v_deg, a_deg = got
+            else:
+                durations = time_scale(path, v_lim, a_lim)
         pos, cur = [raw.copy()], raw.copy()            # the arm's own (unwrapped) radians + joint_delta's steps
         for p, q in zip(path, path[1:]):
             cur = cur + np.radians(joint_delta(p, q))
@@ -453,12 +489,23 @@ class Arm:
                 pos = pos[:1] + [p - np.asarray(offset_rad, float) for p in pos[1:]]
         times = np.concatenate([[0.0], np.cumsum(durations)])
         total = float(times[-1])
+        if spline_on and v_deg is None and bool(SP.get("annotate_custom", True)):
+            from rammp_feeding import spline
+            v_deg, a_deg = spline.annotate_derivatives(
+                path, times, joint_cap(dps or float(M.free_space.dps)), float(M.joint_accel_dps2))
         gains = dict(cfg.motion.impedance[impedance]) if impedance else None
         guard = TorqueGuard(float(torque_limit if torque_limit is not None else cfg.guards.torque_step_nm.default))
         tel = dict(t=[], q=[], tau=[])
-        traj = self.robot.execute(np.array(pos), list(times), impedance=gains,
-                                  path_tolerance_rad=math.radians(path_tolerance_deg),
-                                  goal_tolerance_rad=math.radians(float(M.goal_tolerance_deg)))
+        exec_kw = dict(impedance=gains,
+                       path_tolerance_rad=math.radians(path_tolerance_deg),
+                       goal_tolerance_rad=math.radians(float(M.goal_tolerance_deg)))
+        if v_deg is not None and len(v_deg) == len(pos):
+            params = inspect.signature(self.robot.execute).parameters
+            if "velocities_rad_s" in params:
+                exec_kw["velocities_rad_s"] = np.radians(v_deg)
+            if a_deg is not None and len(a_deg) == len(pos) and "accelerations_rad_s2" in params:
+                exec_kw["accelerations_rad_s2"] = np.radians(a_deg)
+        traj = self.robot.execute(np.array(pos), list(times), **exec_kw)
         t0, why, last, stop = time.time(), None, 0.0, None
         try:
             while not traj.done():
@@ -536,6 +583,15 @@ class Arm:
             raise MoveError("%s REFUSED: the goal is %.1f deg past a joint limit" % (label, -self.margin(goal)))
         n = max(2, int(math.ceil(travel / 2.0)))
         path = [list(np.asarray(q0) + joint_delta(q0, goal) * k / n) for k in range(n + 1)]
+        SP = self._spline_cfg()
+        if bool(SP.get("use", False)):
+            from rammp_feeding import spline
+            path, durations, vel, acc = spline.spline_timing(
+                [q0, goal], joint_cap(dps or float(M.settle_dps)), float(M.joint_accel_dps2),
+                jmax=float(SP.get("jerk_dps3", 250.0)), sample_s=float(M.trajectory_sample_s),
+                decel_ratio=float(SP.get("decel_ratio", 0.75)))
+            self.run(path, label, durations=durations, velocities=vel, accelerations=acc, **kw)
+            return
         path, durations = smooth_timing(path, joint_cap(dps or float(M.settle_dps)), float(M.joint_accel_dps2),
                                         float(M.trajectory_sample_s))
         self.run(path, label, durations=durations, **kw)
@@ -567,7 +623,7 @@ class Arm:
             log.info("    %-28s already there", label)
             return path
         self.check_world(path, label, inside, carrying, kw.get("tilt_cap"), links=links)
-        self.run(path, label, dps=dps_for(path, max(L, 1e-4), mps), **kw)
+        self.run(path, label, dps=dps_for(path, max(L, 1e-4), mps), carrying=carrying, **kw)
         return path
 
     def check_world(self, path, label: str, inside: Sequence[str] = (), carrying: bool = False,
@@ -792,6 +848,7 @@ class Arm:
             floor, spheres, boxes = self._checks(carrying)
             best, why = None, ""
             for k in range(int(FS.replans) + 1):
+                self._lead = 0
                 try:                                  # to goal's tool pose (level: its tilt held on the way, a cup)
                     pos, times = self._plan(q, goal, label, level, pose)
                 except RuntimeError as e:
@@ -825,22 +882,32 @@ class Arm:
                     why = "every path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j], max_travel)
                     log.info("    %-28s re-planning (%d): joint %d turns %.0f deg in all", label, k + 1, j + 1, swept[j])
                     continue
-                best = (pos, times, path, lo, hi)
+                best = (pos, times, path, lo, hi, self._lead)
                 break
         finally:
             if getattr(self.robot, "_repush_world", None) is _push_now:
                 delattr(self.robot, "_repush_world")
         if best is None:
             raise PlanError("%s: %s -- not moving" % (label, why))
-        pos, times, path, lo, hi = best
+        pos, times, path, lo, hi, lead = best
         log.info("    %-28s planned: %d waypoints, %s tip z %.3f .. %.3f%s", label, len(path),
                  self.held_name.replace("the ", ""), lo, hi, "" if go else "  (plan only)")
         if go:
-            timed, durations = self.time_path(pos, times, path, label, dps, carrying)
-            self.run(timed, label, durations=durations,
+            vel = acc = None
+            SP = self._spline_cfg()
+            if bool(SP.get("use", False)):
+                timed, durations, vel, acc = self._time_path_spline(pos, times, path, label, dps, carrying,
+                                                                    floor, max_reach_m, spheres, boxes,
+                                                                    kw.get("tilt_cap"), goal=goal, short_way=short_way,
+                                                                    level=level, lead=lead)
+            else:
+                timed, durations = self.time_path(pos, times, path, label, dps, carrying)
+            self.run(timed, label, durations=durations, velocities=vel, accelerations=acc, carrying=carrying,
                      torque_limit=kw.pop("torque_limit", float(cfg.guards.torque_step_nm.free_space)), **kw)
             self.last_run = self.last_travel = ([[float(v) for v in p] for p in timed], [float(d) for d in durations],
-                                                kw.get("tilt_cap"), carrying)
+                                                kw.get("tilt_cap"), carrying,
+                                                None if vel is None else np.asarray(vel, float).tolist(),
+                                                None if acc is None else np.asarray(acc, float).tolist())
             self._settled = [float(v) for v in timed[-1]]
             if level or pose:                         # (a plan to the pose ends there, maybe in other joints: kept)
                 self.settle_pose(goal, label, kw.get("tilt_cap"))
@@ -878,6 +945,7 @@ class Arm:
                 return np.array([list(q), list(goal)], float), None
             pos, times = self._ask(np.asarray(P[1], float), goal, label, level, pose)
             pos = np.vstack([np.asarray(q, float)[None], np.asarray(pos, float)])
+            self._lead = 1                            # (the step onto P before the plan: not smoothed, motion.spline)
             if times is None:
                 return pos, None
             dt = max(0.2, max_step(q, P[1]) / max(1e-3, 0.25 * float(M.free_space.dps)))
@@ -927,6 +995,7 @@ class Arm:
         lead = np.asarray(densify([list(map(float, q)), list(map(float, L))],
                                   float(M.free_space.check_step_deg))[:-1], float)
         pos = np.vstack([lead, np.asarray(pos, float)])
+        self._lead = len(lead) + int(getattr(self, "_lead", 0) or 0)   # (the step off the limit: not smoothed)
         if times is None:
             return pos, None
         dt = max(0.2, step / max(1e-3, 0.25 * float(M.free_space.dps)))
@@ -1005,6 +1074,94 @@ class Arm:
                          "path (%s)", label, k + 1, n, e)
                 record.event("replan", label=label, why="post_validation", attempt=k + 1, of=n, message=str(e))
         raise AssertionError("unreachable")
+
+    def _time_path_spline(self, pos, times, path, label: str, dps: float | None, carrying: bool,
+                          floor, max_reach_m, spheres, boxes, tilt_cap, goal=None, short_way: bool = False,
+                          level: bool = False, lead: int = 0):
+        """Spline-smoothed timing for a validated planned path: returns (points, durations, vel, acc). The smoothed
+        path (bounded deviation, motion.spline.max_dev_deg) is checked again with the checks the planned path passed
+        (_recheck); failing them, the exact waypoints (keep_waypoints) are timed and checked the same way; failing
+        those too, the path is timed as before (time_path, unsmoothed), logged and recorded (spline_fallback). lead:
+        the points of a step put before the plan proper (_from_limit's step off a joint limit, start_escape's onto a
+        clear pose): not smoothed with the plan, run first as one segment from rest to rest along its straight joint
+        line, the plan smoothed from its end."""
+        from rammp_feeding import spline
+        FS, SP = M.free_space, self._spline_cfg()
+        vmax, amax = joint_cap(dps or float(FS.dps)), float(M.joint_accel_dps2)
+        RT = FS.get("retime", None) or {}
+        cv, ca = vmax, amax
+        if RT.get("dps", None) is not None:
+            cv = np.minimum(cv, joint_cap(float(RT.dps)))
+        if RT.get("accel_dps2", None) is not None:
+            ca = min(ca, float(RT.accel_dps2))
+        if carrying:
+            cv = np.minimum(cv, float(SP.get("carrying_dps", RT.get("carrying_dps", 45.0))))
+            ca = min(ca, float(SP.get("carrying_accel_dps2", RT.get("carrying_accel_dps2", 30.0))))
+        dr = float(SP.get("carrying_decel_ratio", 0.70) if carrying else SP.get("decel_ratio", 0.75))
+        jmax = float(SP.get("carrying_jerk_dps3", 120.0) if carrying else SP.get("jerk_dps3", 250.0))
+        keep_wp = bool(SP.get("keep_waypoints", False))
+        max_dev = float(SP.get("max_dev_deg", 0.25))
+        max_str = float(SP.get("max_stretch", 1.8))
+        lead = int(lead) if 0 < int(lead) < len(pos) - 1 else 0
+        rest = pos[lead:]
+        why = "no spline timing"
+        for keep in ([True] if keep_wp else [False, True]):
+            got = spline.spline_retime(
+                rest, cv, ca, decel_ratio=dr, jmax=jmax, sample_s=float(M.trajectory_sample_s),
+                keep_waypoints=keep, max_dev_deg=max_dev, max_stretch=max_str)
+            if got is None:
+                continue
+            pts, durs, vel, acc = got
+            if lead:                                  # (the step first: a quintic from rest at q to rest at its end)
+                pts, durs, vel, acc = self._lead_step(pos[0], pos[lead], cv, ca, pts, durs, vel, acc)
+            try:
+                self._recheck(pts, goal, floor, max_reach_m, spheres, boxes, tilt_cap, short_way, level)
+            except MoveError as e:
+                why = str(e)
+                log.info("    %-28s spline path failed the planned path's checks (%s)%s", label, e,
+                         "" if keep else ": its exact waypoints instead")
+                record.event("spline_recheck", label=label, keep_waypoints=keep, why=why)
+                continue
+            before = planner_timing(pos, times, vmax, amax)
+            log.info("    %-28s spline: %.1f s (planner stretched: %s)%s", label, sum(durs),
+                     "%.1f s" % sum(before[1]) if before else "none", " carrying" if carrying else "")
+            record.event("spline_timed", label=label, seconds=round(float(sum(durs)), 3), carrying=carrying,
+                         before_s=round(float(sum(before[1])), 3) if before else None,
+                         keep_waypoints=keep, lead=lead, caps=[round(float(np.max(cv)), 2), round(float(ca), 2)])
+            return pts, durs, vel, acc
+        log.warning("    %-28s spline timing not used (%s): the planned path timed as before", label, why)
+        record.event("spline_fallback", label=label, why=why)
+        pts, durs = self.time_path(pos, times, path, label, dps, carrying)
+        return pts, durs, None, None
+
+    @staticmethod
+    def _lead_step(q, L, cv, ca, pts, durs, vel, acc):
+        """The step q -> L put before a smoothed plan starting at rest at L: one quintic segment with zero velocity
+        and acceleration at both ends (it stays on the straight joint line, monotonic: no joint passes q or L), timed
+        under the joint caps (peak speed 1.875 d/T, peak acceleration 5.774 d/T^2)."""
+        d = np.abs(np.asarray(joint_delta(q, L), float))
+        cvj = np.broadcast_to(np.asarray(cv, float), d.shape)
+        T = max(0.2, float((1.875 * d / cvj).max()), math.sqrt(5.774 * float(d.max()) / float(ca)))
+        z = np.zeros((1, len(d)))
+        pts = [np.asarray(q, float)] + [np.asarray(p, float) for p in pts]
+        return (pts, [T] + [float(x) for x in durs], np.vstack([z, np.asarray(vel, float)]),
+                np.vstack([z, np.asarray(acc, float)]))
+
+    def _recheck(self, pts, goal, floor, max_reach_m, spheres, boxes, tilt_cap, short_way: bool, level: bool):
+        """The checks travel gives a planned path, on another path to the same goal (the smoothed one): check_path
+        (our tip floor, reach, tilt, the held object against our boxes), the short way round the base (short_way),
+        and the joints' summed turn. MoveError for the first that fails. (The planner's own check of the arm's links
+        against its world is not repeated: it has no service that checks a given path.)"""
+        FS = M.free_space
+        P = [list(map(float, p)) for p in pts]
+        self.check_path(P, floor, max_reach_m, spheres, boxes, tilt_cap)
+        if short_way and goal is not None and not self._short_way(P, goal):
+            raise MoveError("the smoothed path goes round the far side")
+        swept = sweep(P)
+        j = int(swept.argmax())
+        cap = float(FS.get("max_joint_travel_level_deg", FS.max_joint_travel_deg) if level else FS.max_joint_travel_deg)
+        if swept[j] > cap:
+            raise MoveError("the smoothed path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j], cap))
 
     def time_path(self, pos, times, path, label: str, dps: float | None = None,
                   carrying: bool = False) -> tuple[list, list[float]]:
@@ -1097,6 +1254,8 @@ class Arm:
             return False
         pts, durs = [list(p) for p in way[0]][::-1], list(way[1])[::-1]
         tilt_cap, carrying = (list(way) + [None, False])[2:4]
+        vel = (-np.asarray(way[4], float)[::-1]) if len(way) > 4 and way[4] is not None else None
+        acc = (np.asarray(way[5], float)[::-1]) if len(way) > 5 and way[5] is not None else None
         q = self.q()
         d = max_step(q, pts[0])
         if d > float(M.free_space.retrace_onto_deg):
@@ -1110,7 +1269,8 @@ class Arm:
             return False
         if d > float(M.near_pose_deg):
             self.goto(pts[0], "onto " + label, tilt_cap=tilt_cap)
-        self.run(pts, label, durations=durs, torque_limit=float(cfg.guards.torque_step_nm.free_space), tilt_cap=tilt_cap)
+        self.run(pts, label, durations=durs, velocities=vel, accelerations=acc, carrying=carrying,
+                 torque_limit=float(cfg.guards.torque_step_nm.free_space), tilt_cap=tilt_cap)
         return True
 
     # ------------------------------------------------------------------ the tool's force, from the joint torques

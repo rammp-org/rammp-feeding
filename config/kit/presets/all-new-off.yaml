@@ -17,6 +17,7 @@ set:
   delivery.sensitive_contact: false
   delivery.hold.use: false
   motion.free_space.retime.use: false       # feeding #6
+  motion.spline.use: false                  # C4 quintic B-spline trajectories
   delivery.swing_to_joints.use: false
   utensil.pick.back_look.use: false         # feeding #7
   force.stand.datum: false                  # feeding #17 (touch)
