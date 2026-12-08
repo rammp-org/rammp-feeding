@@ -284,7 +284,9 @@ motion:
     carrying_accel_dps2: 30.0   # carrying moves: accel cap (deg/s^2)
     carrying_decel_ratio: 0.70  # carrying moves: gentler arrival
     carrying_jerk_dps3: 120.0   # carrying moves: lower jerk to prevent food slip and cup liquid slosh
-    max_dev_deg: 0.25           # max spatial smoothing deviation from validated waypoints (deg; <0.5 mm at tool)
+    max_dev_deg: 0.25           # spatial smoothing's deviation from a planned path's waypoints (deg). Measured on the
+                                # robot's planner config: up to 0.27 deg per joint, 2.6 mm at the fork tip, 5.6 mm at
+                                # the cup; re-checked as the planned path was. Straight moves keep their checked waypoints
     keep_waypoints: false       # true: preserve exact input waypoints without 50 Hz uniform spline resampling
     annotate_custom: true       # add overshoot-checked (vel, acc) to custom-timed moves (poke, plunge, retrace)
     max_stretch: 1.8            # max quintic time dilation before falling back to planner_timing

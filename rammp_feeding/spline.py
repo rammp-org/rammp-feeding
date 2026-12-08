@@ -131,8 +131,9 @@ def _spatial_spline(s: np.ndarray, P: np.ndarray, max_dev_deg: float = 0.25):
     """Smooth spatial curve q(s) through unwrapped waypoints P(s) with exact endpoints q(0)=P[0], q(S)=P[-1].
 
     Removes cuRobo float32 micro-jitter via a clamped smoothing spline when max_dev_deg > 0 while
-    guaranteeing max deviation from the validated waypoints P stays <= max_dev_deg (sub-millimeter at
-    the tool). Falls back cleanly to PchipInterpolator if a sharp corner would overshoot."""
+    keeping the smoothed knots within max_dev_deg of the validated waypoints P (between knots up to about 1.5x that:
+    measured up to 0.27 deg per joint, 2.6 mm at the fork tip, 5.6 mm at the cup, for max_dev_deg 0.25; Arm re-checks
+    the result). Falls back cleanly to PchipInterpolator if a sharp corner would overshoot."""
     from scipy.interpolate import BSpline, CubicSpline, PchipInterpolator, make_smoothing_spline
     n, nj = P.shape
     if n < 3:
