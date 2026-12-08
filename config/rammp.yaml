@@ -32,9 +32,10 @@ ros:                            # the RAMMP stack's interfaces this module uses 
   detect_service: /perception/sam3/detect            # rammp-perception's SAM3: every detection (bowl, food)
   ee_state: /ee_state                                # kinova-gen3-ros2: its estimate of the force on the tool (force.*;
                                                      # subscribed only with one of those switches on)
-  base_odom: /base/odom                              # the MIB's wheel odometry (nav_msgs/Odometry, odom -> base_link),
-                                                     # read only: where the chair was at the fork's pick against where it
-                                                     # is at the put-back (utensil.pick.base_moved); null: not read
+  mib_status: /rammp/mib/status                      # the MIB's status (rammp_base_interfaces/MibStatus, 2 Hz, read
+                                                     # only, for the node's life): its ground speed says whether the chair
+                                                     # was driven since the fork's pick (utensil.pick.base_moved); null:
+                                                     # not read
   contact_thresholds: /set_contact_thresholds        # kinova-gen3-ros2: its contact thresholds (delivery.sensitive_contact)
   first_sample_s: 10.0                               # the first /joint_states (or /ee_state) a new node reads waits up to
                                                      # this from its making (DDS discovery: 0.4-1.7 s in the twin over 10

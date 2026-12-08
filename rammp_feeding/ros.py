@@ -296,13 +296,6 @@ class Robot:
         from rammp_feeding import force
         if force.in_use():                 # (every force.* switch off: /ee_state is never subscribed)
             self._subscribe_ee()
-        self._odom: tuple[float, dict] | None = None          # (arrival, the base's pose in odom: x, y, yaw)
-        if R.get("base_odom", None):       # (read only: where the chair is, for the fork's put-back)
-            try:
-                from nav_msgs.msg import Odometry
-                sub(Odometry, str(R.base_odom), self._on_odom, latched)
-            except ImportError as e:       # (never in the way of the action: the put-back goes as before)
-                log.warning("  %s not read (%s)", R.base_odom, e)
         if node is None:
             from rclpy.executors import MultiThreadedExecutor
             self._executor = MultiThreadedExecutor(num_threads=4)
@@ -450,27 +443,6 @@ class Robot:
                 raise RobotError.of("arm_driver")("no fresh force estimate on %s (none in the last %.2f s) -- is the arm node 2.0 or "
                                  "newer, and running?" % (cfg.ros.ee_state, max_age_s))
             self._sleep(0.003)
-
-    # ------------------------------------------------------------------ where the chair is (the base's odometry)
-    def _on_odom(self, m) -> None:
-        p, q = m.pose.pose.position, m.pose.pose.orientation
-        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
-        with self._lock:
-            self._odom = (time.time(), dict(x=float(p.x), y=float(p.y), yaw=float(yaw)))
-
-    def base_pose(self, wait_s: float = 1.0, max_age_s: float = 1.0) -> dict | None:
-        """The chair's pose in odom as the MIB's wheel odometry last said it (ros.base_odom): dict(x, y, yaw: rad), or
-        None where none fresher than max_age_s came within wait_s (no base, not subscribed). Never raises but the
-        action's cancel."""
-        t_end = time.time() + wait_s
-        while True:
-            with self._lock:
-                s = self._odom
-            if s is not None and time.time() - s[0] <= max_age_s:
-                return dict(s[1])
-            if time.time() > t_end:
-                return None
-            self._sleep(0.01)
 
     CONTACT_PROFILES = {"default": 0, "sensitive": 1, "loose": 2}   # SetContactThresholds.PROFILE_*
 

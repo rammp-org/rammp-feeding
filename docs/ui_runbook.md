@@ -114,7 +114,7 @@ If the bowl turns out to be out of reach after the pick, the arm says "The bowl 
 first.", puts it back, and only then says how to move ("Move closer, about 5 cm, then start the meal again").
 
 **Never drive the chair while the fork is in the gripper.** The put-back goes to where the fork was picked. If the
-chair has moved since (the wheel odometry), the put-back is refused before it moves; if it meets the holder off its
+chair has moved since (the base's own ground speed, a real drive of more than 2 cm), the put-back is refused before it moves; if it meets the holder off its
 place, it stops. Either way the panel shows **Release the fork**: hold the fork, tap it, and the fingers let go
 (nothing else moves); put the fork in its holder by hand.
 

@@ -126,13 +126,14 @@ def home_tilt_cap(*ends) -> float | None:
     return None if cap is None or not any(max_step(q, home) <= float(cfg.motion.near_pose_deg) for q in ends) else float(cap)
 
 
-def detect(robot, arm, plan: bool = False, line_up=None) -> None:
+def detect(robot, arm, plan: bool = False, line_up=None, reuse: bool = False) -> None:
     """To food_detect_start, the wrist camera centred on the bowl: on the first look's reading (coarse), then on the
     bowl as the wrist camera measures it from there (fine). Both moves end settled onto food_detect_start's joints: the
     utensil as the captured overlook holds it, the camera looking down. Between them the engine's chain is checked at
     the bowl as measured (reach.judge, reach.use): out of reach, line_up(short) guides the user until it is (the
     engine's line-up: it returns at their yes), or with no line_up (the CLI) the move is refused with what to do, the
-    arm left at the first look."""
+    arm left at the first look. reuse: scene_state.json holds the wrist camera's reading from this meal's look before
+    the pick (the engine's: fresh, the chair not driven since), so its look is not taken again."""
     from rammp_feeding import reach
     from rammp_feeding.scene_camera import refine, skip_wrist_look
     ws = scene.workspace()
@@ -158,7 +159,8 @@ def detect(robot, arm, plan: bool = False, line_up=None) -> None:
         over_bowl(arm, first)
     if plan:
         return
-    if reread or skip_wrist_look() is None:            # (perception.fork_look_bowl.skip_wrist_look: fork_look's own)
+    if reread or (not reuse and skip_wrist_look() is None):   # (fork_look_bowl.skip_wrist_look: fork_look's own;
+                                                              # reuse: the look before the pick's)
         refine(robot, arm)
     short = reach.judge(arm) if reach.on() else None
     if short is not None:

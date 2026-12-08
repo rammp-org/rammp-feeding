@@ -1690,25 +1690,65 @@ def release_step(r: Run) -> None:
 
 
 class BaseMoved(MoveError):
-    """The chair driven since the fork's pick (utensil.pick.base_moved, ros.base_odom): the put-back, which goes to
+    """The chair driven since the fork's pick (utensil.pick.base_moved, ros.mib_status): the put-back, which goes to
     where the pick was in the arm's base frame, refused before it moves."""
 
 
-def base_moved(at_pick: dict | None, now: dict | None) -> str | None:
-    """Why the put-back must not go blind: the base's pose in odom at the pick (at_pick) against now, moved past
-    utensil.pick.base_moved.max_m or turned past max_deg; None where it has not, where either is not known (no
-    odometry; the pick made by an earlier process), or the check is off."""
-    B = P().get("base_moved", None) or {}
-    if not bool(B.get("use", True)) or not at_pick or not now:
+def _bm():
+    return P().get("base_moved", None) or {}
+
+
+def base_moved_on() -> bool:
+    """utensil.pick.base_moved.use (on by default)."""
+    return bool(_bm().get("use", True))
+
+
+class DriveWatch:
+    """How far the chair has been driven, from the MIB's ground speed (MibStatus.speed, about 2 Hz): a sample counts
+    only once the speed has stayed at least min_speed_mps for more than min_s (the run's distance from its start then
+    added);
+    parked it reads 0 and nothing adds up. total() is the distance so far (None: no status seen, or none for stale_s);
+    a caller keeps total() at the pick and compares it at the put-back. feed() from the node's subscription; thread
+    safe; never the odometry's pose (parked, /base/odom wanders centimetres and degrees: 2026-12-08)."""
+
+    def __init__(self, min_speed_mps: float = 0.03, min_s: float = 0.5, stale_s: float = 3.0):
+        import threading
+        self.min_speed, self.min_s, self.stale_s = float(min_speed_mps), float(min_s), float(stale_s)
+        self._lock = threading.Lock()
+        self._total, self._run_s, self._pending, self._last = 0.0, 0.0, 0.0, None
+
+    def feed(self, speed: float, t: float) -> None:
+        with self._lock:
+            dt = 0.0 if self._last is None else max(0.0, min(float(t) - self._last, 1.0))
+            self._last = float(t)
+            v = abs(float(speed))
+            if v >= self.min_speed:
+                self._run_s += dt
+                self._pending += v * dt
+                if self._run_s > self.min_s:              # (more than min_s: at 2 Hz, two statuses in a row)
+                    self._total += self._pending
+                    self._pending = 0.0
+            else:
+                self._run_s, self._pending = 0.0, 0.0
+
+    def total(self, now: float | None = None) -> float | None:
+        with self._lock:
+            if self._last is None or (now if now is not None else time.monotonic()) - self._last > self.stale_s:
+                return None
+            return self._total
+
+
+def driven_why(at_pick: float | None, now: float | None) -> str | None:
+    """Why the put-back must not go blind: the chair driven further than utensil.pick.base_moved.max_m since the pick
+    (DriveWatch.total() then and now); None where it was not, where either is not known, or the check is off."""
+    if not base_moved_on() or at_pick is None or now is None:
         return None
-    d = math.hypot(float(now["x"]) - float(at_pick["x"]), float(now["y"]) - float(at_pick["y"]))
-    turn = abs(math.degrees(math.remainder(float(now["yaw"]) - float(at_pick["yaw"]), 2 * math.pi)))
-    if d <= float(B.get("max_m", 0.01)) and turn <= float(B.get("max_deg", 1.0)):
+    d, top = float(now) - float(at_pick), float(_bm().get("max_m", 0.02))
+    if d <= top:
         return None
-    return ("the chair has moved %.0f mm and turned %.1f deg since the fork was picked (the base's odometry; at most "
-            "%.0f mm, %.1f deg: utensil.pick.base_moved) -- its holder is not where the put-back would go; the put-back "
-            "refused before it moved" % (1000 * d, turn, 1000 * float(B.get("max_m", 0.01)),
-                                         float(B.get("max_deg", 1.0))))
+    return ("the chair was driven %.0f mm since the fork was picked (the MIB's ground speed; at most %.0f mm: "
+            "utensil.pick.base_moved) -- its holder is not where the put-back would go; the put-back refused before it "
+            "moved" % (1000 * d, 1000 * top))
 
 
 def release_by_hand(g: Gripper) -> Optional[float]:

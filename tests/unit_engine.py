@@ -7,8 +7,10 @@ engine library, its UI and the orchestrator's messages are stubbed (the image ha
 from __future__ import annotations
 
 import ast
+import math
 import re
 import sys
+import time
 import types
 import unittest
 from dataclasses import dataclass, field
@@ -1136,7 +1138,7 @@ class LineUp(unittest.TestCase):
     def test_find_bowl_hands_detect_the_line_up(self):
         got = {}
         with mock.patch("rammp_feeding.scene_camera.locate", return_value={"bowl_xy": [0.6, -0.2]}), \
-                mock.patch("rammp_feeding.cli.detect", side_effect=lambda r, a, line_up=None: got.update(f=line_up)), \
+                mock.patch("rammp_feeding.cli.detect", side_effect=lambda r, a, line_up=None, **k: got.update(f=line_up)), \
                 mock.patch.object(engine.Feeding, "_line_up") as lined:
             self.e._find_bowl("robot", "arm", lambda *a: None, (0.2, 0.4))
             got["f"]("short")
@@ -1485,7 +1487,7 @@ class ReachBeforePick(unittest.TestCase):
                 mock.patch.object(scene_camera, "from_selection", return_value=tracked), \
                 mock.patch.object(scene_camera, "site_bowl"), mock.patch.object(reach, "on", return_value=True), \
                 mock.patch.object(reach, "judge", judge), \
-                mock.patch("rammp_feeding.cli.detect", lambda r, a, line_up=None: self.detected.append(line_up)):
+                mock.patch("rammp_feeding.cli.detect", lambda r, a, line_up=None, **k: self.detected.append(line_up)):
             e._reach_before_pick(None, None)
         return judge
 
@@ -1630,7 +1632,7 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
             return st
         looks = []
 
-        def detect(robot_, arm_, plan=False, line_up=None):
+        def detect(robot_, arm_, plan=False, line_up=None, reuse=False):
             held = fork.holding()
             looks.append(held)
             log.append(("detect", held))
@@ -1644,7 +1646,7 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
             ui_.ask(short.message, [])
         self.before_short = getattr(self, "before_short", None)
         e = engine.Feeding.__new__(engine.Feeding)
-        e._fork_id, e._held_seen, e._meal, e._holding, e._base_at_pick = None, None, False, False, None
+        e._fork_id, e._held_seen, e._meal, e._holding, e._chair_at_pick = None, None, False, False, None
         e._run_ui = (ui, None)
         writes = self.writes = []
         ctx = types.SimpleNamespace(update_object=lambda *a, **k: True,
@@ -1741,12 +1743,13 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
             (state_dir() / "scene_state.json").write_text(json.dumps(st))
             return st
         e = engine.Feeding.__new__(engine.Feeding)
-        e._fork_id, e._held_seen, e._meal, e._holding, e._base_at_pick = None, None, False, False, None
+        e._fork_id, e._held_seen, e._meal, e._holding, e._chair_at_pick = None, None, False, False, None
         ui = mock.MagicMock()
         ctx = types.SimpleNamespace(update_object=lambda *a, **k: True, write_world_state=lambda **k: True,
                                     cancelled=lambda: False, checkpoint=lambda: None, progress=lambda *a, **k: None)
         e._run_ui = (ui, ctx)
         tracked = dict(bowl_xy=list(sc.bowl_xy), selected={"instance_id": "c1"})
+        refines, real_refine = [], scene_camera.refine
         with mock.patch.object(engine.Feeding, "_gripper", lambda self_: g), \
                 mock.patch.object(engine.Feeding, "_feed_loop", return_value={"bites": 0}), \
                 mock.patch("rammp_feeding.sensing.warm_face", lambda: None), \
@@ -1755,7 +1758,9 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
                 mock.patch.object(scene_camera, "site_bowl", side_effect=site), \
                 mock.patch.object(scene_camera, "locate", side_effect=lambda r, out, fresh=None: site(out)), \
                 mock.patch.object(reach, "on", return_value=True), \
-                mock.patch.object(Arm, "travel", autospec=True, side_effect=travel):
+                mock.patch.object(Arm, "travel", autospec=True, side_effect=travel), \
+                mock.patch.object(scene_camera, "refine", side_effect=lambda r, a: (
+                    refines.append(fork.holding()), real_refine(r, a))[1]):
             got = e._start_meal(robot, Arm(robot), ctx, lambda *a: None, ui)
         labels = [t for t in travels]
         self.assertEqual(labels[:2], [("to look at the bowl", False), ("to food_detect_start", False)], labels)
@@ -1765,6 +1770,7 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
         self.assertTrue(got["put_down"], got)
         self.assertFalse(fork.holding())
         ui.ask.assert_not_called()                                       # (in reach: no line-up)
+        self.assertEqual(refines, [False])                               # (one wrist look, before the pick: reused)
 
     def test_no_tapped_bowl_the_meal_as_before_and_still_no_chair_move_held(self):
         from rammp_feeding import fork, reach
@@ -1775,10 +1781,11 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
         self.assertNotIn(("detect", False), self.log)                   # (nothing to look at before the pick)
 
     # ---- the put-back the chair has moved from, through the real execute
-    def put_back(self, moved_by=None, met_the_stand=False, tap=None):
-        """finish_feeding through Feeding._execute on the fake arm with the fork held: the chair driven by moved_by
-        (dx, dy, dyaw rad in odom) since the pick, or the put-back's way in stopped as tonight (met_the_stand). tap: the
-        button the failure panel's question returns."""
+    def put_back(self, since_pick=(), met_the_stand=False, tap=None):
+        """finish_feeding through Feeding._execute on the fake arm with the fork held: the MIB's ground speed since
+        the pick (since_pick: (m/s, seconds) runs, fed at its 2 Hz into the engine's fork.DriveWatch), or the put-back's
+        way in stopped as tonight (met_the_stand). tap: the button the failure panel's question returns. -> the error
+        raised, or the result."""
         from fake_robot import FakeRobot, Scene
         from rammp_feeding import fork, scene
         from rammp_feeding.arm import Arm, MoveError
@@ -1789,9 +1796,9 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
         self.assertTrue(fork.holding())
         e = engine.Feeding.__new__(engine.Feeding)
         e.mock, e._holding, e._fork_id, e._held_seen, e._run_ui, e._meal = False, False, "fork_1", "fork", None, False
-        e._base_at_pick = robot.base_pose()
-        if moved_by is not None:
-            robot.base = dict(x=moved_by[0], y=moved_by[1], yaw=moved_by[2])
+        e._chair = watch = fork.DriveWatch(0.03, 0.5)
+        feed(watch, ((0.0, 1.0),) + tuple(since_pick), pick_after_s=1.0, at_pick=lambda t: setattr(
+            e, "_chair_at_pick", watch.total(now=t)))
         panel = self.panel = {"asked": []}
         tapped = tap
 
@@ -1842,11 +1849,15 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
                 mock.patch.object(engine.Feeding, "_gripper", lambda self_: g), \
                 mock.patch.object(fork, "put_down", side_effect=put_down), \
                 self.assertLogs("rammp", "WARNING"):
-            with self.assertRaises(_Error) as got:
-                e._execute("finish_feeding", {}, ctx)
+            try:
+                got = e._execute("finish_feeding", {}, ctx)
+            except _Error as err:
+                got = err
+            if met_the_stand or since_pick:                              # (the assertLogs: one line at least)
+                engine.log.warning("the put-back's test done")
         self.goals_during = robot.goals[n0:]
         self.robot = robot
-        return got.exception
+        return got
 
     def test_the_put_back_meeting_a_moved_stand_ends_on_a_panel_with_release(self):
         from rammp_feeding import fork, ui_text
@@ -1882,7 +1893,7 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
 
     def test_the_chair_driven_since_the_pick_refuses_the_put_back_before_it_moves(self):
         from rammp_feeding import fork, ui_text
-        got = self.put_back(moved_by=(0.05, 0.0, 0.0), tap=None)
+        got = self.put_back(since_pick=((0.0, 60.0), (0.25, 2.0), (0.0, 30.0)), tap=None)   # (driven 0.5 m)
         self.assertEqual(got.code, "chair_moved")
         self.assertTrue(got.recoverable)
         self.assertEqual(self.goals_during, [])                          # (refused before anything moved)
@@ -1896,21 +1907,79 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
         self.assertEqual(lines[4], ui_text.RELEASE_TODO)
         self.assertIsNone(CHAIR_MOVE.search(text), text)
 
-    def test_turned_too(self):
-        got = self.put_back(moved_by=(0.0, 0.0, 0.05), tap=None)        # (2.9 deg)
-        self.assertEqual(got.code, "chair_moved")
-
-    def test_within_the_limits_or_not_known_the_put_back_goes(self):
+    def test_parked_for_five_minutes_with_tonights_odometry_drift_the_put_back_goes(self):
+        """2026-12-08 ~03:00, Snorlax parked (MIB IDLE, its speed 0.0000 at every status): /base/odom read x -1.9195 ->
+        -1.9242 -> -1.9257 m, y 5.3938 -> 5.3969 -> 5.3984 m, yaw -26.0 -> -24.9 -> -24.3 deg in 40 s (twist 5-9 mm/s);
+        over a minute it wandered 2 cm and 2.5 deg and back. Two poses' difference would have refused this put-back;
+        the MIB's speed says parked."""
         from rammp_feeding import fork
+        odom = [(-1.9195, 5.3938, -25.999), (-1.9242, 5.3969, -24.864), (-1.9257, 5.3984, -24.344)]
+        moved = math.hypot(odom[2][0] - odom[0][0], odom[2][1] - odom[0][1])
+        self.assertGreater(moved, 0.007)                                 # (the poses' drift: past the old 1 cm / 1 deg
+        self.assertGreater(abs(odom[2][2] - odom[0][2]), 1.0)            # within a minute)
+        got = self.put_back(since_pick=((0.0, 300.0),))
+        self.assertIsInstance(got, dict, got)
+        self.assertTrue(got["put_down"])
+        self.assertFalse(fork.holding())
+        self.assertNotIn("asked", [k for k, v in self.panel.items() if v])
+
+    def test_a_short_blip_of_speed_is_not_a_drive_but_a_real_drive_is(self):
+        from rammp_feeding import fork
+        w = fork.DriveWatch(0.03, 0.5)
+        feed(w, ((0.0, 2.0), (0.05, 0.5), (0.0, 120.0), (0.2, 0.5), (0.0, 5.0)))   # (one status over each time)
+        self.assertEqual(w.total(), 0.0)
+        feed(w, ((0.2, 1.5), (0.0, 2.0)))                                # (a drive: 1.5 s at 0.2 m/s)
+        self.assertAlmostEqual(w.total(), 0.3, places=3)
+        self.assertIsNotNone(fork.driven_why(0.0, w.total()))
+        self.assertIsNone(fork.driven_why(0.0, 0.02))                    # (max_m 0.02: at most)
+        self.assertIsNone(fork.driven_why(None, 1.0))                    # (not known: as before)
+
+    def test_no_status_or_a_stale_one_is_not_known_and_the_put_back_goes(self):
+        from rammp_feeding import fork
+        w = fork.DriveWatch(0.03, 0.5, stale_s=3.0)
+        self.assertIsNone(w.total())
+        w.feed(0.0, time.monotonic() - 10.0)
+        self.assertIsNone(w.total())                                     # (the MIB silent 10 s: not known)
         e = engine.Feeding.__new__(engine.Feeding)
-        e._base_at_pick = dict(x=1.0, y=2.0, yaw=0.3)
-        for now in (dict(x=1.005, y=2.0, yaw=0.3), None):
-            robot = types.SimpleNamespace(base_pose=lambda now=now: now)
-            e._check_base(robot)
-        e._base_at_pick = None
-        e._check_base(types.SimpleNamespace(base_pose=lambda: dict(x=9.0, y=9.0, yaw=0.0)))
-        self.assertIsNone(fork.base_moved(dict(x=0, y=0, yaw=3.14), dict(x=0, y=0, yaw=-3.14)))   # (the wrap)
-        self.assertIsNotNone(fork.base_moved(dict(x=0, y=0, yaw=0), dict(x=0.011, y=0, yaw=0)))
+        e._chair, e._chair_at_pick = w, 0.0
+        e._check_base(None)                                              # (no refusal)
+        e._chair = None
+        e._check_base(None)
+
+    def test_the_before_pick_reading_reused_once_when_fresh(self):
+        from rammp_feeding import fork
+        from unit_motion import setting
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._chair = w = fork.DriveWatch(0.03, 0.5)
+        feed(w, ((0.0, 1.0),))
+        e._bowl_looked = (time.time() - 20.0, w.total())
+        self.assertTrue(e._looked_fresh())
+        self.assertFalse(e._looked_fresh())                              # (once)
+        e._bowl_looked = (time.time() - 20.0, w.total())
+        feed(w, ((0.3, 1.0),))                                           # (driven since: looked at again)
+        self.assertFalse(e._looked_fresh())
+        with setting({"perception.fork_look_bowl.max_age_s": 10.0}):
+            e._bowl_looked = (time.time() - 20.0, w.total())             # (older than fork_look's rule)
+            self.assertFalse(e._looked_fresh())
+
+
+def feed(watch, runs, pick_after_s=None, at_pick=None):
+    """The MIB's status at 2 Hz into a fork.DriveWatch: runs of (speed m/s, seconds), ending now (or on from the last
+    status fed); at_pick(t) called
+    once pick_after_s have been fed."""
+    total = sum(d for _, d in runs)
+    t = time.monotonic() - total
+    if watch._last is not None:                                         # (a second call: on from the last status)
+        t = max(t, watch._last)
+    fed = 0.0
+    for speed, d in runs:
+        for _ in range(int(round(d * 2))):
+            t += 0.5
+            fed += 0.5
+            watch.feed(speed, t)
+            if at_pick is not None and pick_after_s is not None and abs(fed - pick_after_s) < 1e-9:
+                at_pick(t)
+    return None
 
 
 class CupHeld(unittest.TestCase):

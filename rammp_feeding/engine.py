@@ -277,10 +277,13 @@ class Feeding(CapabilityEngine):
         self._fork_id = None                                 # the fork's world-state object while we say it is held
         self._held_seen = None                               # the held object's class, as availability() last saw it
         self._run_ui = None                                  # the running action's (RunUI, ctx): the line-up's panel
-        self._base_at_pick = None                            # the chair's odometry as the fork was picked (in memory
-                                                             # only: a new process does not know it, the put-back as before)
+        self._chair = None                                   # fork.DriveWatch on the MIB's speed (the node's life)
+        self._chair_at_pick = None                           # its total() as the fork was picked (in memory only: a new
+                                                             # process does not know it, the put-back as before)
+        self._bowl_looked = None                             # (time, chair total): the empty arm's look before the pick
         if not self.mock:
             self._publish_scene_pose()
+            self._watch_chair()
 
     # ------------------------------------------------------------------ the engine contract
     def availability(self, instance_id, world_state):
@@ -563,6 +566,7 @@ class Feeding(CapabilityEngine):
         set to hold it, issue #8), the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out,
         then the fork put back (gripper.holding cleared)."""
         from rammp_feeding import sensing
+        self._bowl_looked = None
         self._reach_before_pick(robot, arm, step)    # (the bowl out of reach: lined up before the fork moves)
         sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
         step("pick_up_fork", 0.05, "Picking up the fork")
@@ -571,7 +575,7 @@ class Feeding(CapabilityEngine):
             return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
         self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
                                                      # its way home, the steps after the grip: a no-op then)
-        self._base_at_pick = self._base_pose(robot)  # (where the chair was: the put-back goes back to this pick's place)
+        self._chair_at_pick = self._chair_total()    # (the put-back goes back to this pick's place: driven since?)
         fork_id = self._fork_id
         if picked.get("home") is not False:
             arm.hold(None)                           # already left the holder (then_home true): restore full world for detect
@@ -639,6 +643,7 @@ class Feeding(CapabilityEngine):
             step("detect", 0.02, "Looking at the bowl")
         log.info("  reach before the pick: the bowl looked at with nothing held, as the meal will after the pick")
         detect(robot, arm, line_up=lambda s: self._line_up(robot, arm, s, 0.02))
+        self._bowl_looked = (time.time(), self._chair_total())   # (the meal's look after the pick reuses it, fresh)
         record.event("reach_before_pick", look=True, in_reach=True)
 
     def _feed_loop(self, robot, arm, ctx, step, ui) -> dict:
@@ -820,7 +825,7 @@ class Feeding(CapabilityEngine):
             log.info("  world state: the gripper holds the fork (%s)", self._fork_id)
         else:
             self._fork_id = None
-            self._base_at_pick = None
+            self._chair_at_pick = None
             ctx.write_world_state(gripper={"holding": None})
             log.info("  world state: the gripper holds nothing")
 
@@ -853,11 +858,21 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.scene_camera import locate
         record.end_session()
         step("locate", pct[0], "Finding the bowl")
-        st = locate(robot, record.session("meal"), fresh=seen)
+        reuse, st = self._looked_fresh(), None
+        if reuse:                                        # (the wrist camera's reading from the look before the pick)
+            from rammp_feeding.config import read_json, state_dir
+            try:
+                st = read_json(state_dir() / "scene_state.json")
+            except (OSError, ValueError) as e:
+                log.warning("the look before the pick not read back (%s): the bowl located again", e)
+                reuse = False
+        if not reuse:
+            st = locate(robot, record.session("meal"), fresh=seen)
         step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
         from rammp_feeding import reach
         try:
-            detect(robot, arm, line_up=lambda short: self._line_up(robot, arm, short, pct[1]))
+            detect(robot, arm, line_up=lambda short: self._line_up(robot, arm, short, pct[1]),
+                   **({"reuse": True} if reuse else {}))
         except reach.OutOfReach as e:
             if not self._fork_held():
                 raise
@@ -875,6 +890,23 @@ class Feeding(CapabilityEngine):
             food_check.forget()
         food_check.crops.start(robot, arm, lambda: getattr(self, "_holding", None), record.session("meal"))
         return st
+
+    def _looked_fresh(self) -> bool:
+        """The empty arm's look before this meal's pick (_reach_before_pick) still good for the meal: no older than
+        perception.fork_look_bowl.max_age_s (fork_look's own rule) and the chair not driven since (fork.DriveWatch;
+        not known: by age alone, as fork_look's). Once: the next look reads again. Saves the second wrist look after
+        the pick (about 3 s on Snorlax)."""
+        from rammp_feeding import fork
+        from rammp_feeding.config import cfg
+        looked, self._bowl_looked = getattr(self, "_bowl_looked", None), None
+        if looked is None:
+            return False
+        age = time.time() - looked[0]
+        driven = fork.driven_why(looked[1], self._chair_total())
+        fresh = age <= float(cfg.get("perception.fork_look_bowl.max_age_s", 300.0) or 0.0) and driven is None
+        log.info("  the bowl as the wrist camera read it before the pick, %.0f s ago: %s", age,
+                 "reused, not looked at again" if fresh else "looked at again (%s)" % (driven or "too old"))
+        return fresh
 
     def _line_up(self, robot, arm, short, pct: float) -> None:
         """The bowl out of the chain's reach from where the chair stands (reach.judge, between detect's two moves): box
@@ -925,27 +957,42 @@ class Feeding(CapabilityEngine):
         raise EngineError("bowl_out_of_reach", "%s -- %s -- %s%s" % (e, ui_text.FORK_BACK_FIRST, ui_text.TOLD, told),
                           recoverable=True) from e
 
-    @staticmethod
-    def _base_pose(robot) -> dict | None:
-        """The chair's pose in odom (ros.Robot.base_pose: the MIB's wheel odometry), or None where not known."""
-        read = getattr(robot, "base_pose", None)
-        if read is None:
-            return None
+    def _watch_chair(self) -> None:
+        """The MIB's status for the node's life (ros.mib_status, read only, best effort): its ground speed into
+        fork.DriveWatch (utensil.pick.base_moved), so a drive between the pick and the put-back is known across actions.
+        Never in the way of the engine: no topic, no message type, nothing watched (the put-back as before)."""
+        from rammp_feeding import fork
+        from rammp_feeding.config import cfg
+        topic = cfg.ros.get("mib_status", None)
+        if not topic or not fork.base_moved_on():
+            return
         try:
-            return read()
-        except Exception as e:  # noqa: BLE001              (not known: the put-back goes as before)
-            log.info("  the base's odometry not read (%s)", e)
-            return None
+            from rammp_base_interfaces.msg import MibStatus
+            from rclpy.qos import qos_profile_sensor_data
+            B = fork._bm()
+            self._chair = fork.DriveWatch(float(B.get("min_speed_mps", 0.03)), float(B.get("min_s", 0.5)))
+            self.create_subscription(MibStatus, str(topic), lambda m: self._chair.feed(m.speed, time.monotonic()),
+                                     qos_profile_sensor_data)
+            log.info("  the chair's drives watched on %s (utensil.pick.base_moved)", topic)
+        except Exception as e:  # noqa: BLE001
+            self._chair = None
+            log.warning("  %s not watched (%s: %s): the put-back cannot tell a chair driven since the pick", topic,
+                        type(e).__name__, e)
+
+    def _chair_total(self) -> float | None:
+        """How far the chair has been driven so far (fork.DriveWatch.total), or None where not known."""
+        watch = getattr(self, "_chair", None)
+        return None if watch is None else watch.total()
 
     def _check_base(self, robot) -> None:
-        """Before a put-back: fork.BaseMoved (chair_moved, the put-back refused before it moves) where the base's
-        odometry says the chair was driven since the pick (utensil.pick.base_moved); else nothing (moved too little,
-        or not known: the put-back goes as before, its torque guard the last defence)."""
+        """Before a put-back: fork.BaseMoved (chair_moved, the put-back refused before it moves) where the MIB's ground
+        speed says the chair was driven since the pick (utensil.pick.base_moved); else nothing (driven too little, or
+        not known: the put-back goes as before, its torque guard and Release the fork the last defence)."""
         from rammp_feeding import fork, record, ui_text
-        at, now = getattr(self, "_base_at_pick", None), self._base_pose(robot)
-        why = fork.base_moved(at, now)
+        at, now = getattr(self, "_chair_at_pick", None), self._chair_total()
+        why = fork.driven_why(at, now)
         if at is not None and now is not None:
-            record.event("base_since_pick", at_pick=at, now=now, moved=why is not None)
+            record.event("chair_since_pick", driven_m=round(now - at, 3), refused=why is not None)
         if why:
             raise ui_text.tag(fork.BaseMoved(why), "engine_check")
 

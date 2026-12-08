@@ -341,13 +341,20 @@ the fork held, the user moved the chair and the put-back met the stand where the
 - **After the pick**, a bowl out of reach (the look, its line-up, or the move over it refused) puts the fork back
   first ("The bowl is too far. Putting the fork back first."), then fails `bowl_out_of_reach` with the move:
   "Move closer, about 5 cm, then start the meal again." No panel says to move the chair while the fork is held.
-- **The put-back** goes to where the pick was in the arm's base frame. The engine reads the MIB's wheel odometry
-  (`ros.base_odom`, `/base/odom`, read only) at the pick and before the put-back; the chair driven past
-  `utensil.pick.base_moved` (1 cm, 1 deg) refuses it before it moves (`chair_moved`, recoverable). That, or the
+- **The meal reuses the before-pick look**: once, when it is no older than `perception.fork_look_bowl.max_age_s`
+  (300 s, fork_look's own rule) and the chair was not driven since, the meal after the pick takes that wrist-camera
+  reading instead of looking again (about 3 s saved); otherwise it locates and looks as before.
+- **The put-back** goes to where the pick was in the arm's base frame. The engine follows the MIB's ground speed
+  (`ros.mib_status`, `/rammp/mib/status`, `MibStatus.speed`, about 2 Hz, read only) and adds up distance only while it
+  stays at least `utensil.pick.base_moved.min_speed_mps` (0.03 m/s) for more than `min_s` (0.5 s: two statuses). Driven
+  further than `max_m` (2 cm) since the pick refuses the put-back before it moves (`chair_moved`, recoverable). Not the
+  odometry: parked, `/base/odom`'s pose wanders 2 cm and 4 deg and back and its twist reaches 0.06 m/s and 8 deg/s,
+  while the MIB's speed reads 0.0000 (Snorlax, 2026-12-08, three samples over 6.5 min). A turn on the spot (no ground
+  speed) is not seen; the put-back's torque stop and Release the fork remain for it. That, or the
   put-back's way in stopped with "the block met the stand", ends on a failure panel with **Release the fork** (button
   id `release_fork`, the panel's own: no new action): the fingers close to `utensil.pick.gripper_closed` at
   `utensil.pick.gripper_force`, nothing else moves, and `gripper.holding` and the fork's state are cleared; the person
-  puts the fork in its holder by hand. Not known (no odometry, or the pick made by an earlier process): the put-back
+  puts the fork in its holder by hand. Not known (no MIB status for 3 s, or the pick made by an earlier process): the put-back
   goes as before.
 
 **`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper. From 0.8.6,
