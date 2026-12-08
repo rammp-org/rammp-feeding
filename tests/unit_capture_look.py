@@ -196,8 +196,21 @@ class Captured(unittest.TestCase):
         t0 = time.monotonic()
         with setting({"reach.search_s": 0.5}), self.assertLogs("rammp", "WARNING") as logs:
             self.assertIsNone(reach.nearest(self.arm, BOWL, goes=slow))
-        self.assertLess(time.monotonic() - t0, 0.8)
-        self.assertRegex("\n".join(logs.output), "stopped looking")
+        tries = int(round(float(reach.cfg.reach.max_m) / float(reach.cfg.reach.step_m)))
+        self.assertLess(time.monotonic() - t0, 0.8 + 0.05 * tries)   # (then the bowl straight nearer, one try a step)
+        self.assertRegex("\n".join(logs.output), "straight nearer tried on")
+
+    def test_out_of_time_the_bowl_straight_nearer_is_still_found(self):
+        """2026-12-08 02:24: the rings ran out of time at 4 cm and the user was told no move within 30 cm; the bowl
+        straight nearer, tried on, finds the move the next start found in 1.8 s."""
+        def slow(arm, xy):
+            time.sleep(0.05)
+            return None if xy[0] <= BOWL[0] - 0.079 else "no"
+        with setting({"reach.search_s": 0.2}), self.assertLogs("rammp", "WARNING"):
+            move = reach.nearest(self.arm, BOWL, goes=slow)
+        self.assertIsNotNone(move)
+        self.assertAlmostEqual(move[1], 0.0)
+        self.assertLess(move[0], -0.079)
 
     def test_a_reading_whose_look_does_not_go_is_read_again_from_where_the_view_was_posed(self):
         from rammp_feeding import cli

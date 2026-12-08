@@ -330,6 +330,33 @@ UI, or after `reach.line_up_s` (300 s), the action fails `not_lined_up` with the
 run is logged and the meal goes on as before. `reach.use: false` turns it off. `rammp reach [X Y]` prints the same
 answer for the bowl as last read (never moves); `rammp detect` refuses at the first look with it.
 
+From 0.8.55 the line-up runs only with nothing in the gripper (2026-12-08, Snorlax: told "Move closer, about 5 cm" with
+the fork held, the user moved the chair and the put-back met the stand where the chair had left it):
+
+- **Before the pick** (`reach.before_pick_look`, on by default): with a tapped bowl (`perception.bowl_from_selection`)
+  the empty arm looks at it exactly as the meal does after the pick (`rammp detect`: the first look, the wrist camera's
+  reading, the chain) and lines the chair up there; the fork is picked only after Start. Only a bowl no chair move
+  within `reach.max_m` brings in is refused flat (`bowl_out_of_reach`, nothing moved). When the search for that move
+  runs out of `reach.search_s`, the bowl straight nearer the arm is tried on out to `reach.max_m` before saying so.
+- **After the pick**, a bowl out of reach (the look, its line-up, or the move over it refused) puts the fork back
+  first ("The bowl is too far. Putting the fork back first."), then fails `bowl_out_of_reach` with the move:
+  "Move closer, about 5 cm, then start the meal again." No panel says to move the chair while the fork is held.
+- **The meal reuses the before-pick look**: once, when it is no older than `perception.fork_look_bowl.max_age_s`
+  (300 s, fork_look's own rule) and the chair was not driven since, the meal after the pick takes that wrist-camera
+  reading instead of looking again (about 3 s saved); otherwise it locates and looks as before.
+- **The put-back** goes to where the pick was in the arm's base frame. The engine follows the MIB's ground speed
+  (`ros.mib_status`, `/rammp/mib/status`, `MibStatus.speed`, about 2 Hz, read only) and adds up distance only while it
+  stays at least `utensil.pick.base_moved.min_speed_mps` (0.03 m/s) for more than `min_s` (0.5 s: two statuses). Driven
+  further than `max_m` (2 cm) since the pick refuses the put-back before it moves (`chair_moved`, recoverable). Not the
+  odometry: parked, `/base/odom`'s pose wanders 2 cm and 4 deg and back and its twist reaches 0.06 m/s and 8 deg/s,
+  while the MIB's speed reads 0.0000 (Snorlax, 2026-12-08, three samples over 6.5 min). A turn on the spot (no ground
+  speed) is not seen; the put-back's torque stop and Release the fork remain for it. That, or the
+  put-back's way in stopped with "the block met the stand", ends on a failure panel with **Release the fork** (button
+  id `release_fork`, the panel's own: no new action): the fingers close to `utensil.pick.gripper_closed` at
+  `utensil.pick.gripper_force`, nothing else moves, and `gripper.holding` and the fork's state are cleared; the person
+  puts the fork in its holder by hand. Not known (no MIB status for 3 s, or the pick made by an earlier process): the put-back
+  goes as before.
+
 **`finish_feeding`** puts the fork back: the way out after a Stop or a failure that left it in the gripper. From 0.8.6,
 with the arm at or near the user (`deliver.at_user`: the utensil level, pointing the delivery look's way, in front of
 it or within `delivery.retract.near_look_m` of it) it first goes back the way it came (the bite loop's retract:
@@ -512,7 +539,8 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   rose and the bite failed with food on the fork.
 - `reach.before_pick_tolerance_m` (0.0): `start_meal` judges the tapped bowl (`perception.bowl_from_selection`) with
   the reach chain before the fork is picked, and refuses `bowl_out_of_reach` (nothing moved, nothing held, which way
-  and how far to move) where the move into reach is longer than this.
+  and how far to move) where the move into reach is longer than this. From 0.8.55 only with
+  `reach.before_pick_look: false`; on (the default), the empty arm looks and lines up before the pick instead.
 - `utensil.pick.reach`: the holder's way in and up must also keep both of its planned ends (over the opening, the
   lift's end) `planner.joint_limit_margin_rad` + 0.1 deg from every limit, else `fork_out_of_reach` before anything
   moves (a lift ending inside the planner's margin leaves the next move refused `START_IN_LIMIT_MARGIN`, the fork
