@@ -9,8 +9,10 @@ planned from a tip 88 mm under the mouth's), the way back refused 1.1 s later (1
   - the bite: a trip during the wait ends it at once (within a second of the status, not the 5 s settle) with
     ContactStop; nothing planned, nothing run
   - every move: travel refused before anything is planned; the back-off's let-go wait and the force's settle end too
-  - the path-start check: with no stop latched, the arm that moved by itself is the arm driver's (not "unknown"), the
-    recorded 1.7 deg said; latched, said as the stop
+  - the path-start check: latched now, said as the stop; latched in the last 30 s (cleared since), the arm driver's;
+    never seen latched, as before (no fault to clear); a goal ended -11, the stop
+  - the real wiring: ros.Robot.joint_sample, the first status waited for (an arm latched before the watch began), no
+    diagnostic_msgs (logged once, not watched), the engine's one watch for its node's life, _fell_back's re-raise
   - the panel: what happened, Source: arm driver, the joint and its torque, the fork in the gripper and near the user
     (judged at the trip's pose: the sunk arm fails at_user's level test), support the arm, /clear_faults, Put the fork
     back; the engine's code contact_stop, never a retry
@@ -60,7 +62,7 @@ class DriverRobot(FakeRobot):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        self.contact = Watch(5.0)
+        self.contact = Watch(5.0, first_wait_s=0.0)         # (the engine's watch: its first status long arrived)
         self.planned = 0
 
     def joint_sample(self, wait_s: float = 2.0):
@@ -183,15 +185,119 @@ class AtTheMouth(unittest.TestCase):
         q = arm.q()
         path = [q, list(np.asarray(q) + [0, 0, 0, 0, 0, 2.0, 0])]
         robot.raw = np.radians(np.asarray(q) + [0, 0, 0, 0, 0, -1.7, 0])
-        with self.assertRaises(MoveError) as c:
+        with self.assertRaises(MoveError) as c:              # (no stop seen: as before 0.8.56, not the driver's)
             arm.run(path, "back to food_detect_start")
-        self.assertIn("1.7 deg from the path's start", str(c.exception))
-        self.assertEqual(ui_text.source_of("delivery_failed", c.exception, "deliver"), "arm_driver")
+        self.assertEqual(str(c.exception), "back to food_detect_start: the arm is 1.7 deg from the path's start -- not "
+                                           "moving")
+        self.assertNotEqual(ui_text.source_of("delivery_failed", c.exception, "deliver"), "arm_driver")
         self.assertIn("the arm 1.7 deg off its path's start", ui_text.facts(str(c.exception)))
         robot.contact.update(NAME, latched_at(q))
-        with self.assertRaises(ContactStop):
+        with self.assertRaises(ContactStop):                 # (latched now: the stop)
             arm.run(path, "back to food_detect_start")
+        robot.contact.update(NAME, dict(ECHO_SETTLING, phase="armed"))
+        with self.assertRaises(MoveError) as c:              # (latched in the last 30 s, cleared since: the driver's)
+            arm.run(path, "back to food_detect_start")
+        self.assertEqual(ui_text.source_of("delivery_failed", c.exception, "deliver"), "arm_driver")
+        self.assertIn("contact stop was latched", str(c.exception))
         self.assertEqual(robot.moves, [])
+
+    def test_the_drivers_minus_11_result(self):
+        """A goal the driver ended with -11 (its contact stop, the status not yet arrived): ContactStop, not a
+        MoveError a recovery would catch."""
+        robot, arm = at_the_mouth()
+        q = arm.q()
+        real = robot.execute
+
+        def execute(*a, **k):
+            t = real(*a, **k)
+            t.result = lambda: (-11, "CONTACT_STOP")
+            return t
+        robot.execute = execute
+        with self.assertRaises(ContactStop) as c:
+            arm.run([q, list(np.asarray(q) + [0, 0, 0, 0, 0, 2.0, 0])], "a small move")
+        self.assertIn("the driver ended it: -11 CONTACT_STOP", str(c.exception))
+
+
+class RealWiring(unittest.TestCase):
+    """The wiring itself, not a copy: ros.Robot.joint_sample, the first status's wait, the subscription without
+    diagnostic_msgs, the engine's watch for its node's life and _fell_back."""
+
+    def robot(self, contact):
+        from rammp_feeding.ros import Robot
+        r = object.__new__(Robot)                            # (its state and reads, no rclpy, as tests/unit_test.py)
+        r.check, r._lock, r._ee, r._made = (lambda: None), threading.Lock(), None, time.time()
+        r._joint = (time.time(), np.zeros(7), np.zeros(7))
+        r._joint_stamp = -1.0
+        r._subscribe_ee = lambda: None
+        if contact is not None:
+            r.contact = contact
+        return r
+
+    def test_ros_robot_joint_sample_raises_the_latched_stop(self):
+        w = Watch(5.0, first_wait_s=0.0)
+        r = self.robot(w)
+        r._joint = (time.time(), np.zeros(7), np.zeros(7))
+        r.joint_sample()
+        w.update(NAME, latched_at([0.0] * 7))
+        with self.assertRaises(ContactStop):
+            r.joint_sample()
+        r2 = self.robot(None)                                # (no watch: as 0.8.55)
+        r2.joint_sample()
+
+    def test_an_arm_latched_before_the_watch_began_is_known_at_the_first_check(self):
+        w = Watch(5.0, first_wait_s=1.5)
+        threading.Timer(0.6, lambda: w.update(NAME, latched_at([0.0] * 7))).start()   # (the driver's ~1 Hz status)
+        t = time.time()
+        with self.assertRaises(ContactStop):
+            w.check("the first goal")
+        self.assertLess(time.time() - t, 1.2)
+        w2 = Watch(5.0, first_wait_s=0.3)                    # (no status at all: on after the wait, as before)
+        w2.check()
+        w2.check()
+
+    def test_no_diagnostic_msgs_logged_once_and_not_watched(self):
+        import sys
+        from unittest import mock
+        contact_stop._IMPORT_SAID.clear()
+        subs = []
+        with mock.patch.dict(sys.modules, {"diagnostic_msgs": None, "diagnostic_msgs.msg": None}), \
+                self.assertLogs("rammp", "WARNING") as logs:
+            self.assertFalse(contact_stop.subscribe(lambda *a: subs.append(a), "/diagnostics", Watch()))
+            self.assertFalse(contact_stop.subscribe(lambda *a: subs.append(a), "/diagnostics", Watch()))
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(subs, [])
+
+    def test_the_engine_watches_for_its_nodes_life_and_gives_each_robot_the_same(self):
+        import sys
+        import types
+        from unittest import mock
+        import unit_engine  # noqa: F401  (the engine library stubbed)
+        from rammp_feeding import engine
+        msg = types.ModuleType("diagnostic_msgs.msg")
+        msg.DiagnosticArray = type("DiagnosticArray", (), {})
+        subs = []
+        e = engine.Feeding.__new__(engine.Feeding)
+        e.create_subscription = lambda *a: subs.append(a)
+        with mock.patch.dict(sys.modules, {"diagnostic_msgs": types.ModuleType("diagnostic_msgs"),
+                                           "diagnostic_msgs.msg": msg}):
+            e._watch_contact()
+        self.assertIsInstance(e._contact, Watch)
+        self.assertEqual(subs[0][1], "/diagnostics")
+        self.assertEqual(subs[0][2], e._contact.on_diagnostics)
+        import inspect
+        self.assertIn("contact=", inspect.getsource(engine.Feeding._robot))
+
+    def test_fell_back_reraises_the_stop_without_moving(self):
+        import unit_engine  # noqa: F401
+        from unittest import mock
+        from rammp_feeding import engine
+        e = engine.Feeding.__new__(engine.Feeding)
+        stop = ContactStop("the plunge", contact_stop.parse(latched_at([0.0] * 7)))
+        with mock.patch.object(engine.Feeding, "_back_over_bowl") as back:
+            with self.assertRaises(ContactStop) as c:
+                e._fell_back("pickup_retry", "level", stop, None, None)
+        self.assertIs(c.exception, stop)
+        back.assert_not_called()
 
 
 class ThePanel(unittest.TestCase):

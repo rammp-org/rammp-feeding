@@ -80,11 +80,14 @@ def words(where: str, trip: dict) -> str:
 class Watch:
     """The last "Contact detection" status the driver published (update: from /diagnostics' callback)."""
 
-    def __init__(self, max_age_s: float = 5.0):
-        self.max_age_s = float(max_age_s)
+    def __init__(self, max_age_s: float = 5.0, first_wait_s: float = 1.5):
+        self.max_age_s = float(max_age_s)       # (the driver's diagnostic_updater publishes every status at 1 Hz,
+        self.first_wait_s = float(first_wait_s)  # changed or not: a latched stop is re-said each second)
+        self._made = time.time()
         self._lock = threading.Lock()
         self._last: dict | None = None           # parse()'s, with t (arrival, time.time())
         self._quiet = 0
+        self._latched_t: float | None = None     # the last latched status's arrival
 
     def update(self, name: str, values: dict, t: float | None = None) -> None:
         if not str(name).endswith(TASK):
@@ -93,6 +96,8 @@ class Watch:
         with self._lock:
             was = self._last is not None and self._last["phase"] == "latched"
             self._last = rec
+            if rec["phase"] == "latched":
+                self._latched_t = rec["t"]
         if rec["phase"] == "latched" and not was:
             log.warning("  the arm driver reports a contact stop: %s", words("now", rec))
         elif was and rec["phase"] != "latched":
@@ -112,9 +117,22 @@ class Watch:
             return None
         return rec
 
+    def latched_within(self, s: float) -> bool:
+        """A latched status seen in the last s seconds (latched now, or cleared since)."""
+        t = self._latched_t
+        return t is not None and time.time() - t <= float(s)
+
+    def first(self) -> None:
+        """Within first_wait_s of the watch's start, wait for the driver's first status (about 1 Hz): an arm already
+        latched when the watch began is known before anything moves. Nothing seen by then: go on (the driver's
+        diagnostics not published -- as before the watch)."""
+        while self._last is None and time.time() - self._made < self.first_wait_s:
+            time.sleep(0.05)
+
     def check(self, where: str = "the arm") -> None:
         if self._quiet:
             return
+        self.first()
         rec = self.latched()
         if rec is not None:
             raise ContactStop(where, rec)
@@ -131,8 +149,31 @@ class Watch:
                 self._quiet -= 1
 
 
+_IMPORT_SAID = []
+
+
+def subscribe(create_subscription, topic: str, watch: Watch) -> bool:
+    """watch fed from `topic` (diagnostic_msgs/DiagnosticArray, read only) through create_subscription(type, topic,
+    callback, qos). No diagnostic_msgs in the image: logged once, False (no watch: the engine as 0.8.55)."""
+    try:
+        from diagnostic_msgs.msg import DiagnosticArray
+    except ImportError as e:
+        if not _IMPORT_SAID:
+            _IMPORT_SAID.append(True)
+            log.warning("  the arm driver's contact stop not watched: diagnostic_msgs not importable (%s)", e)
+        return False
+    create_subscription(DiagnosticArray, str(topic), watch.on_diagnostics, 10)
+    return True
+
+
 def watch_of(robot) -> Watch | None:
     return getattr(robot, "contact", None) if isinstance(getattr(robot, "contact", None), Watch) else None
+
+
+def latched_recently(robot, s: float = 30.0) -> bool:
+    """The robot's watch saw the driver's stop latched in the last s seconds (no watch: False)."""
+    w = watch_of(robot)
+    return w is not None and w.latched_within(s)
 
 
 def check(robot, where: str = "the arm") -> None:

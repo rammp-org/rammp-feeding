@@ -450,13 +450,15 @@ class Arm:
         q_now = fold(np.degrees(raw))
         if max_step(q_now, path[0]) > float(M.near_pose_deg):
             from rammp_feeding import contact_stop
-            contact_stop.check(self.robot, label)          # (the driver's stop latched since: said as that)
-            # The arm moved by itself since the path was planned from where it was: the driver not holding it (its
-            # contact stop floats it -- Snorlax 2026-12-08 02:44, 1.7 deg in 1.1 s with the fork at the mouth) or it was
-            # pushed. The arm driver's, not "unknown".
-            raise tag(MoveError("%s: the arm is %.1f deg from the path's start -- not moving (it moved by itself since "
-                                "the path was planned: not held by the arm driver -- its contact stop? its log -- or "
-                                "pushed)" % (label, max_step(q_now, path[0]))), "arm_driver")
+            contact_stop.check(self.robot, label)          # (the driver's stop latched now: said as that)
+            off = max_step(q_now, path[0])
+            if contact_stop.latched_recently(self.robot):
+                # The driver's stop seen latched in the last 30 s (cleared since, or its status gone stale): the arm
+                # floated off the path while it was (Snorlax 2026-12-08 02:44, 1.7 deg in 1.1 s at the mouth).
+                raise tag(MoveError("%s: the arm is %.1f deg from the path's start -- not moving (it moved by itself "
+                                    "since the path was planned: the arm driver's contact stop was latched)" % (label, off)),
+                          "arm_driver")
+            raise MoveError("%s: the arm is %.1f deg from the path's start -- not moving" % (label, off))
         SP = self._spline_cfg()
         spline_on = bool(SP.get("use", False))
         v_deg = np.asarray(velocities, float) if velocities is not None else None

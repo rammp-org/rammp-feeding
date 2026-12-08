@@ -1427,6 +1427,48 @@ class FromTheUser(unittest.TestCase):
         self.assertIn("Source: Stop button", panel["stopped_note"])
         self.assertNotIn("done", panel)
 
+    def test_a_failure_away_from_the_user_with_the_fork_held_keeps_away(self):
+        """PR #98 review: the contact stop's near-at-trip must not turn _near_user's False (away from the user) into
+        not-known for any other failure: through the real _execute, the fork held over home, a force-guard stop says
+        the away wording."""
+        import numpy as np
+        from rammp_feeding import fork, scene, ui_text
+        from rammp_feeding.arm import MoveError
+        robot, arm, g = self.at_the_mouth()
+        robot.raw = np.radians(scene.captured("home"))                  # (the fork held, the arm away from the user)
+        self.assertTrue(fork.holding())
+        panel = {}
+
+        class UI:
+            user_stopped = False
+
+            def __init__(self, *a, **k):
+                pass
+
+            def motion(self, message, work, stopped_note=None):
+                return work()
+
+            def moving(self, *a, **k):
+                pass
+
+            def error(self, text):
+                panel["error"] = text
+        e = engine.Feeding.__new__(engine.Feeding)
+        e.mock, e._holding, e._fork_id, e._held_seen, e._run_ui, e._meal = False, False, "fork_1", "fork", None, True
+        ctx = types.SimpleNamespace(update_object=lambda *a, **k: True, write_world_state=lambda **k: True,
+                                    cancelled=lambda: False, checkpoint=lambda: None, progress=lambda *a, **k: None)
+        held = ui_text.tag(MoveError("over the bowl STOPPED: force 9.0 N"), "force_guard")
+        with mock.patch.object(engine, "RunUI", UI), \
+                mock.patch.object(engine.Feeding, "_label", lambda self_, a: "Start the meal"), \
+                mock.patch.object(engine.Feeding, "_robot", lambda self_, roles, check: robot), \
+                mock.patch.object(engine.Feeding, "_start_meal", side_effect=held), \
+                self.assertLogs("rammp", "WARNING"):
+            with self.assertRaises(_Error):
+                e._execute("start_meal", {}, ctx)
+        lines = panel["error"].split("\n")
+        self.assertEqual(lines[4], ui_text.FORK_HELD_AWAY, panel["error"])
+        self.assertNotIn("The arm is near you.", lines[2])
+
     def test_every_feeding_method_the_engine_calls_is_defined(self):
         """Every self._name / Feeding._name engine.py uses is a method of Feeding or an attribute it sets (but the
         engine library's own: _group, _assigned_token, _ui_update_panel) -- #42 called a _fork_held it had deleted."""

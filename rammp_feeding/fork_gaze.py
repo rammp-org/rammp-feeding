@@ -130,8 +130,11 @@ def aim(robot, snapshot: dict | None = None) -> dict:
     where there is one (wrist_bowl), else the tracker's; the holder: its track, else where it was last found. Never
     raises."""
     try:
-        found, why = tracks(robot, snapshot)
         known = holder_known()
+        if known is None:                                   # (2026-12-08: the tapped "food container" was the holder:
+            return dict(none="the holder's place is not known (no stand in utensil_state.json): the bowl's track "
+                             "cannot be told from the holder's")       # taken as the bowl, the aim 12 cm off)
+        found, why = tracks(robot, snapshot)
         wb = wrist_bowl()
         if not found and wb is None:
             return dict(none=why)
@@ -191,8 +194,11 @@ def plan(robot, arm, snapshot: dict | None = None) -> dict:
     a = aim(robot, snapshot)
     if "none" in a:
         return _fallback(a["none"])
-    z = float(cfg.workspace.table_height_m)
-    q, how = joints(arm, a["aim"], z)
+    try:
+        z = float(cfg.workspace.table_height_m)
+        q, how = joints(arm, a["aim"], z)
+    except Exception as e:  # noqa: BLE001                  (fork_look unread, the IK, the arm's joints: never in the way)
+        return _fallback("the look could not be solved (%s: %s)" % (type(e).__name__, e))
     if q is None:
         return _fallback(how)
     log.info("  the look at the fork's holder, aimed from the tracker: %s -> the view's centre at (%.3f, %.3f) on the "

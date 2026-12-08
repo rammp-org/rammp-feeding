@@ -123,6 +123,24 @@ class Gaze(Base):
         f.write_text(json.dumps(dict(bowl_xy=list(BOWL), source="selection", t=time.time())))
         self.assertIsNone(real())
 
+    def test_the_holders_place_unknown_the_saved_look(self):
+        """2026-12-08: the tapped "food container" was the holder; with its place not known it cannot be told from
+        the bowl, so the saved look, not an aim 12 cm off."""
+        s = snap("food_container_12788", rec("food_container_12788", HOLDER[:2]))
+        with mock.patch.object(fork_gaze, "holder_known", return_value=None), self.assertLogs("rammp", "INFO") as logs:
+            g = fork_gaze.plan(Tf(), self.arm, s)
+        self.assertIn("none", g)
+        self.assertRegex("\n".join(logs.output), r"FALLBACK.*holder's place is not known")
+
+    def test_a_solve_that_raises_the_saved_look(self):
+        s = snap("", rec("a", BOWL), rec("b", HOLDER[:2]))
+        for where in ("captured_aim", "joints"):
+            with mock.patch.object(fork_gaze, where, side_effect=FileNotFoundError("no fork_look.json")), \
+                    self.assertLogs("rammp", "INFO") as logs:
+                g = fork_gaze.plan(Tf(), self.arm, s)
+            self.assertIn("none", g, where)
+            self.assertRegex("\n".join(logs.output), r"FALLBACK.*could not be solved.*FileNotFoundError")
+
     def test_no_tracks_or_no_selection_the_captured_look_said(self):
         for s in (snap("x"), {}):
             with self.assertLogs("rammp", "INFO") as logs:
