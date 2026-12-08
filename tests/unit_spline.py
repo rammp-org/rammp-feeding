@@ -16,7 +16,7 @@ from fake_robot import FakeRobot, Scene  # noqa: E402
 from rammp_feeding import arm as arm_mod, config, record, scene, spline  # noqa: E402
 from rammp_feeding.arm import Arm, MoveError, optimal_timing  # noqa: E402
 from rammp_feeding.config import cfg  # noqa: E402
-from rammp_feeding.geometry import joint_delta, max_step  # noqa: E402
+from rammp_feeding.geometry import fold, joint_delta, max_step  # noqa: E402
 from unit_test import site  # noqa: E402
 
 PATHS = np.load(ROOT / "tests" / "data" / "snorlax_planned_paths.npz")
@@ -232,6 +232,116 @@ class ArmSplineIntegrationTests(unittest.TestCase):
                 mock.patch.object(arm, "check_path", side_effect=fail_once_on_resample):
             arm.travel(scene.captured("deliver"), "swing", tilt_cap=float(cfg.delivery.swing_max_tilt_deg))
         self.assertEqual(calls["retime"], [False, True])
+
+    def test_a_straight_move_runs_the_waypoints_it_was_checked_on(self):
+        """straight() checks its IK line (check_world) and then runs it: with smoothing on, the positions sent are
+        those checked ones (only timed, velocities and accelerations added), not a resampled curve."""
+        robot, arm = _at_overlook()
+        T0, R0 = arm.tool()
+        checked = []
+        real = arm.check_world
+
+        def spy(path, *a, **kw):
+            checked.append([list(map(float, p)) for p in path])
+            return real(path, *a, **kw)
+        with setting({"motion.spline.use": True}), mock.patch.object(arm, "check_world", side_effect=spy):
+            for d, label in ((np.array([0.0, 0.0, 0.03]), "up 3 cm"), (np.array([0.02, -0.03, -0.01]), "aside")):
+                ran = arm.straight(arm.tool()[0] + d, R0, 0.05, label)
+                sent = robot.goals[-1]
+                self.assertIsNotNone(sent["velocities"])
+                got = np.array([fold(q) for q in np.degrees(sent["positions"])])
+                self.assertEqual(got.shape, np.asarray(checked[-1]).shape)
+                np.testing.assert_allclose(got, np.array([fold(q) for q in checked[-1]]), atol=1e-6)
+                np.testing.assert_allclose(got, np.array([fold(q) for q in ran]), atol=1e-6)
+                # (between the waypoints the driver's quintic stays on the tool's line)
+                te = np.linspace(0.0, sent["times"][-1], 400)
+                qd = np.degrees(spline.eval_quintic(sent["positions"], sent["velocities"], sent["accelerations"],
+                                                    sent["times"], te)[0])
+                a, b = arm.tool(checked[-1][0])[0], arm.tool(checked[-1][-1])[0]
+                u = (b - a) / np.linalg.norm(b - a)
+                off = max(float(np.linalg.norm((arm.tool(q)[0] - a) - np.dot(arm.tool(q)[0] - a, u) * u)) for q in qd)
+                self.assertLess(off, 2e-4, label)
+
+    @staticmethod
+    def _limit_planner(robot, lim6_deg: float):
+        """plan_joints refusing, as RAMMP-CuRobo 2.1.0 does, a start with joint 6 inside 0.100 rad of lim6_deg."""
+        from rammp_feeding.ros import RobotError
+        real = robot.plan_joints
+
+        def plan(q, g_, *a, **k):
+            room = math.radians(lim6_deg - abs(q[5]))
+            if room < 0.1:
+                raise RobotError("cuRobo found no collision-free path: START_IN_LIMIT_MARGIN: start: arm_joint_6 is "
+                                 "%.3f rad from its position limit [%.3f, %.3f], inside joint_limit_margin_rad 0.100"
+                                 % (max(room, 0.0), -math.radians(lim6_deg), math.radians(lim6_deg)))
+            return real(q, g_, *a, **k)
+        return plan
+
+    def test_the_step_off_a_joint_limit_is_not_smoothed_toward_the_limit(self):
+        """A start inside the planner's joint-limit margin is stepped off it first (arm._from_limit, #92). With
+        smoothing on, the escaping joint never moves past its start toward the limit, and the step is run on its own
+        (rest to rest) before the smoothed plan: smoothed with the plan, a goal that turns joint 6 back made a 127 s
+        move of a 5.5 s path."""
+        home = np.array(scene.captured("home"))
+        lim6 = abs(home[5]) + math.degrees(0.098)
+        toward = np.sign(home[5])
+        for d6 in (0.0, -0.3 * toward, -5.0 * toward):        # (joint 6 back to its start, near it, well off)
+            sc = Scene()
+            site(sc)
+            robot = FakeRobot(sc, scene.captured("home"))
+            arm = Arm(robot)
+            robot.raw = np.radians(home)
+            goal = list(home + [20.0, -10.0, 0, 15.0, 0, d6, 0])
+            events = []
+            with setting({"motion.spline.use": True}), \
+                    mock.patch.object(robot, "plan_joints", self._limit_planner(robot, lim6)), \
+                    mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+                arm.travel(goal, "back over the holder")
+            self.assertEqual([k for k, _ in events if k == "limit_escape"], ["limit_escape"])
+            timed = [d for k, d in events if k == "spline_timed"]
+            self.assertEqual(len(timed), 1, events)
+            self.assertGreater(timed[0]["lead"], 0)
+            self.assertLess(timed[0]["seconds"], 2.0 * timed[0]["before_s"])
+            sent = next(g for g in robot.goals if g["velocities"] is not None and len(g["positions"]) > 5)
+            te = np.linspace(0.0, sent["times"][-1], 20000)
+            q6 = np.degrees(spline.eval_quintic(sent["positions"], sent["velocities"], sent["accelerations"],
+                                                sent["times"], te)[0])[:, 5]
+            self.assertLessEqual(float((toward * (q6 - home[5])).max()), 1e-6, d6)   # (never past its start)
+            esc = np.degrees(sent["positions"][1, 5])                                 # (the step's end, at rest)
+            self.assertGreater(toward * (home[5] - esc), math.degrees(0.002) + 0.4)
+            np.testing.assert_allclose(sent["velocities"][:2], 0.0, atol=1e-12)
+            np.testing.assert_allclose(sent["accelerations"][:2], 0.0, atol=1e-12)
+
+    def test_a_smoothed_path_failing_the_planned_checks_runs_the_planned_path(self):
+        """The smoothed path and its exact-waypoint fallback get the planned path's checks (_recheck); both failing,
+        the planned path runs as before, positions only (spline_fallback)."""
+        robot, arm = _at_overlook()
+        tried, events = [], []
+
+        def refuse(pts, *a, **kw):
+            tried.append(len(pts))
+            raise MoveError("simulated: the smoothed path round the far side")
+        with setting({"motion.spline.use": True}), mock.patch.object(arm, "_recheck", side_effect=refuse), \
+                mock.patch.object(record, "event", lambda kind, **d: events.append((kind, d))):
+            arm.travel(scene.captured("deliver"), "swing", tilt_cap=float(cfg.delivery.swing_max_tilt_deg))
+        self.assertEqual(len(tried), 2)                            # (smoothed, then its exact waypoints)
+        self.assertEqual([k for k, _ in events if k == "spline_recheck"], ["spline_recheck"] * 2)
+        self.assertEqual([k for k, _ in events if k == "spline_fallback"], ["spline_fallback"])
+        swing = next(g for g in robot.goals if len(g["positions"]) > 10)
+        self.assertIsNone(swing["velocities"])
+
+    def test_the_recheck_is_the_planned_paths_checks(self):
+        """_recheck refuses what travel refuses a plan for: the joints' summed turn past max_joint_travel_deg, and the
+        far side round the base with short_way."""
+        robot, arm = _at_overlook()
+        floor, spheres, boxes = arm._checks(False)
+        q = arm.q()
+        far = [list(np.asarray(q) + [k, 0, 0, 0, 0, 0, 0]) for k in np.linspace(0.0, 250.0, 60)]
+        with self.assertRaisesRegex(MoveError, "turns joint 1"):
+            arm._recheck(far, far[-1], lambda x, y: -math.inf, None, None, None, None, False, False)
+        with mock.patch.object(arm, "_short_way", return_value=False):
+            with self.assertRaisesRegex(MoveError, "far side"):
+                arm._recheck(far[:3], far[2], lambda x, y: -math.inf, None, None, None, None, True, False)
 
 
 if __name__ == "__main__":
