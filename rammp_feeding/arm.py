@@ -882,8 +882,9 @@ class Arm:
                 self.settle(goal, label)
         return path
 
-    def _plan(self, q, goal, label: str, level: bool, pose: bool):
-        """_ask, and a start the planner refuses for lying a little inside its static chair layers
+    def _plan(self, q, goal, label: str, level: bool, pose: bool, _from_limit: bool = False):
+        """_ask; a start inside the planner's joint-limit margin (START_IN_LIMIT_MARGIN) stepped off it first
+        (_limit_escape, limit_escape); and a start the planner refuses for lying a little inside its static chair layers
         (INVALID_START_STATE_WORLD_COLLISION, "start collides with seat/armrest (3 mm)": the arm resting a few tenths
         of a degree off a captured pose, its tracking error) planned from that clear pose instead, a straight joint
         step from here onto it put first (start_escape: at most motion.free_space.start_escape.max_deg away, only for
@@ -892,6 +893,10 @@ class Arm:
         try:
             return self._ask(q, goal, label, level, pose)
         except RuntimeError as e:
+            if not _from_limit:
+                L = self._limit_escape(q, str(e))
+                if L is not None:                     # (a start inside the planner's joint-limit margin: off it first)
+                    return self._from_limit(q, L, goal, label, level, pose, str(e))
             P = self._escape_to(q, str(e))
             if P is None:
                 raise
@@ -908,6 +913,56 @@ class Arm:
                 return pos, None
             dt = max(0.2, max_step(q, P[1]) / max(1e-3, 0.25 * float(M.free_space.dps)))
             return pos, np.concatenate([[0.0], np.asarray(times, float) - float(times[0]) + dt])
+
+    def _limit_escape(self, q, message: str) -> list[float] | None:
+        """Joints a start the planner refused for lying inside its joint-limit margin (RAMMP-CuRobo's
+        START_IN_LIMIT_MARGIN: "arm_joint_6 is 0.098 rad from its position limit [-2.090, 2.090], inside
+        joint_limit_margin_rad 0.100") may step straight onto: every limited joint nearer its limit than that margin +
+        limit_escape.extra_deg moved away from it to there, nothing else moved -- the margin and the named joint's limit
+        the planner's own, from its message. None: another refusal, limit_escape off, or a step past
+        limit_escape.max_deg (Snorlax 2026-12-07 20:45: Stop at the poke's rise end, J6 0.098 rad from its limit,
+        finish_feeding refused four times, the fork left in the hand)."""
+        E = M.free_space.get("limit_escape", None) or {}
+        got = start_in_limit_margin(message)
+        if got is None or not E.get("use", True):
+            return None
+        j0, lo, hi, margin_rad = got
+        need = math.degrees(margin_rad) + float(E.get("extra_deg", 0.5))
+        lims = dict(self.limits)
+        if j0 in lims:                                # (the planner's limit for the joint it names)
+            lims[j0] = min(lims[j0], math.degrees(min(-lo, hi)))
+        to = [float(v) for v in q]
+        for j, lim in lims.items():
+            if lim - abs(to[j]) < need:
+                to[j] = math.copysign(lim - need, to[j])
+        step = max_step(q, to)
+        if step < 1e-6 or step > float(E.get("max_deg", 5.0)):
+            if step > 1e-6:
+                log.info("    the planner's joint-limit margin: %.1f deg off it is more than limit_escape.max_deg %.1f",
+                         step, float(E.get("max_deg", 5.0)))
+            return None
+        return to
+
+    def _from_limit(self, q, L, goal, label: str, level: bool, pose: bool, message: str):
+        """The plan from L (_limit_escape's joints), with the straight joint step from q onto it first, densified
+        (motion.free_space.check_step_deg) so travel checks it as it runs -- our tip floor, the held object against our
+        boxes, the tilt -- and guarded as the path is. Event limit_escape."""
+        step = float(max_step(q, L))
+        moved = [j + 1 for j in range(7) if abs(float(q[j]) - float(L[j])) > 1e-6]
+        log.info("    %-28s the planner refused a start inside its joint-limit margin (%s): joint(s) %s stepped %.2f deg "
+                 "off it first", label, message.split(" — ")[0][-120:], moved, step)
+        record.event("limit_escape", label=label, joints=moved, step_deg=round(step, 3), message=message[:300])
+        if not (level or pose) and max_step(L, goal) < 1e-6:
+            return np.array([list(q), list(L)], float), None
+        pos, times = self._plan(np.asarray(L, float), goal, label, level, pose, _from_limit=True)
+        lead = np.asarray(densify([list(map(float, q)), list(map(float, L))],
+                                  float(M.free_space.check_step_deg))[:-1], float)
+        pos = np.vstack([lead, np.asarray(pos, float)])
+        if times is None:
+            return pos, None
+        dt = max(0.2, step / max(1e-3, 0.25 * float(M.free_space.dps)))
+        lead_t = np.linspace(0.0, dt, len(lead) + 1)[:-1]
+        return pos, np.concatenate([lead_t, np.asarray(times, float) - float(times[0]) + dt])
 
     def _escape_to(self, q, message: str):
         """(name, joints) of the clear pose a refused start may step onto (_plan), or None: the start refused only for
@@ -1154,11 +1209,28 @@ _START_HIT = re.compile(r"([\w./-]+) \((\d+(?:\.\d+)?) mm\)")
 
 def start_collision(message: str) -> list[tuple[str, float]]:
     """The planner's start-state refusal's boxes and depths (RAMMP-CuRobo's "[start collides with seat/armrest (3 mm),
-    person/lap (1 mm)]"): [(key, mm)], [] for any other refusal or a start refused for no named box."""
+    person/lap (1 mm)]"): [(key, mm)], [] for any other refusal or a start refused for no named box. Strips
+    planner.update_scene.prefix (feeding_fork_stand -> fork_stand), so the names match under file and update_scene."""
     if "INVALID_START_STATE_WORLD_COLLISION" not in message or "[start collides with " not in message:
         return []
     part = message.split("[start collides with ", 1)[1].split("]", 1)[0]
-    return [(k, float(mm)) for k, mm in _START_HIT.findall(part)]
+    prefix = str((cfg.planner.get("update_scene", None) or {}).get("prefix", "feeding_") or "")
+    return [(k[len(prefix):] if prefix and k.startswith(prefix) else k, float(mm))
+            for k, mm in _START_HIT.findall(part)]
+
+
+_LIMIT_MARGIN = re.compile(r"START_IN_LIMIT_MARGIN.*?\b\w*?joint_(\d+) is [-+0-9.e]+ rad from its position limit "
+                           r"\[([-+0-9.e]+), ([-+0-9.e]+)\], inside joint_limit_margin_rad ([-+0-9.e]+)")
+
+
+def start_in_limit_margin(message: str) -> tuple[int, float, float, float] | None:
+    """The planner's refusal of a start inside its joint-limit margin (RAMMP-CuRobo's START_IN_LIMIT_MARGIN, "start:
+    arm_joint_6 is 0.098 rad from its position limit [-2.090, 2.090], inside joint_limit_margin_rad 0.100"): (the joint's
+    index from 0, its lower and upper limit rad, the margin rad), or None for any other refusal."""
+    m = _LIMIT_MARGIN.search(message)
+    if m is None:
+        return None
+    return int(m.group(1)) - 1, float(m.group(2)), float(m.group(3)), float(m.group(4))
 
 
 def post_validation_limits(message: str) -> bool:

@@ -245,6 +245,12 @@ bite loop (`Feeding._pick_checked`) acts on it:
 | empty | (`retry`, on) back over the bowl, looks again, stabs a **different** piece, no press; up to `max_tries` (3) stabs a bite; then the question: "Couldn't pick a piece up after 3 tries." (code `pickup_empty`), New bite the default |
 | small | (`top_up`, on) one more piece stabbed onto it, once a bite, then on |
 
+From 0.8.45, when the wiggle is unsure at the lift (refused before it moved, or its frames unread) and
+`food_check.nn.use` is on, the learned check's verdict on one wrist frame there is used instead: food goes on to the
+user, empty stabs another piece as the wiggle's empty does, and unsure goes on as before (event
+`food_check_fallback`). On Snorlax (2026-12-07 20:41-20:44) the wiggle was refused at 4 of 6 lifts with a joint
+2.9-4.4 deg from its limit (at least 5.0), and the lift's verdict was unsure with the net never asked.
+
 Each empty stab is a `bite_failed` event with stage `wiggle`, and the panel's step says "That one didn't come up.
 Trying another piece.". Where a stab came up empty is remembered (`perception.avoid_radius_m`, 20 mm): the ranking
 puts pieces there after every other ("tried at hh:mm, skipped" in the pieces-ranked lines) while any other is
@@ -269,9 +275,20 @@ plans on the spot (event `poke_ready`, `ahead` and why). The yellow ring goes on
 | OVER | straight line at `over_speed_mps`, as classic | the arm's world checks before it starts, the default torque-step guard; the force estimate checked fresh before it starts (stale or unsettled: REFUSED, nothing moved) |
 | poke, fast | straight down at `fast_mps` (0.12 m/s) after a `ramp_m` start | the force along the fork (`/ee_state`, moving baseline where `force.moving` is on) over `above_food_n` (3 N) while above the piece's top: stopped, the bite fails back over the bowl; a torque step over `guards.torque_step_nm.default` |
 | poke, slow | `slow_zone_m` (25 mm) above the floor bound at `slow_mps` (0.03 m/s), a smoothstep between | the force along the fork over `in_food_n` (8 N) once in the piece: the floor met, the poke ends there, kept for the meal (`persist_floor`), the rise from there; a torque step over `plunge_in_food` |
-| rise | straight up to the tips `acquisition.scoop.turn_after_tip_clears_m` over the bowl's top at `rise_mps`, turned `tilt_deg` (the break's -3) about the tips over the first `tilt_up_m` and back to straight down by `tilt_back_frac` | the scoop's torque-step guard, the arm's world checks (carrying) before it starts |
-| wiggle | `food_check.wiggle` with the fork straight down (fork_wiggle's own) | the free-space torque-step guard; refused with nothing moved where its checks fail |
-| level | the scoop's continuation from the rise's top (turn to level over the bowl's centre, the lift), pre-checked | the scoop's guards |
+| rise | straight up to the tips `acquisition.scoop.turn_after_tip_clears_m` over the bowl's top at `rise_mps`, turned `tilt_deg` (the break's -3) about the tips over the first `tilt_up_m` and back to straight down by `tilt_back_frac` -- or, from 0.8.48, ending turned toward the scoop's turn where straight down would not do (below) | the scoop's torque-step guard, the arm's world checks (carrying) before it starts |
+| wiggle | `food_check.wiggle` with the fork where the rise ended (fork_wiggle's own) | the free-space torque-step guard; refused with nothing moved where its checks fail |
+| level | the scoop's continuation from the rise's top (turn to level over the bowl's centre, the lift), pre-checked; from an end tilt, the rest of the turn | the scoop's guards |
+
+From 0.8.48 the rise must end where the next moves can start (`poke.end_tilted_rise`). Every limited joint must be
+at least the planner's own joint-limit margin (`planner.joint_limit_margin_rad`, 5.73 deg) +
+`acquisition.precheck.end_extra_deg` (0.5) from its limit, because the turn to level, or a way back after Stop, may
+be planned from there. With the food check's wiggle on, the wiggle must also plan there. If straight down does not
+meet both, the fork ends the rise turned `end_tilt_step_deg` (1) more at a time toward the scoop's turn, at most
+`end_tilt_max_deg` (8), and the turn to level then goes on from that tilt (event `poke_end_tilt`). On Snorlax
+(2026-12-07 20:41-20:44) J6 ended 2.9-4.4 deg from its limit at 4 of 6 rise ends: the wiggle was refused there, and
+after Stop so was the planner. Turning the fork 3 deg toward the turn buys 3-3.5 deg of J6. Neither the elbow (null
+space, under 0.5 deg) nor the fork's yaw (J7) changes J6. A poke that cannot end clear within the cap is refused
+before anything moves, and another piece is tried.
 
 The floor bound is `workspace.table_height_m + bowl.floor_above_table_m + utensil.punch_floor_margin_m` (or this meal's
 touched floor + the margin). No under-tip depth read (`under_read: true` keeps it, logged only), no break, no scoop
@@ -317,7 +334,16 @@ answer for the bowl as last read (never moves); `rammp detect` refuses at the fi
 with the arm at or near the user (`deliver.at_user`: the utensil level, pointing the delivery look's way, in front of
 it or within `delivery.retract.near_look_m` of it) it first goes back the way it came (the bite loop's retract:
 straight back to the delivery look, then the planned way to food_detect_start), then puts the fork back; `start_meal`'s
-own put-back does the same.
+own put-back does the same. From 0.8.48, with the fork's tip over the bowl and under our free-space floor there (a meal
+stopped in the poke, the rise, the wiggle or the scoop), it first rises straight up out of the bowl
+(`Feeding._out_of_bowl`). From inside the bowl, every way back over the holder, and the way up to fork_look, took the
+tip under our floor.
+
+The campaign harness (`tests/campaign/harness.py`, `harness_drink.py`) takes a `stop` in a layout (`{"label": regex,
+"nth": n, "frac": f}`): the n-th move whose label matches is stopped that fraction along it, or with `frac` 1.0 just
+after it ends (at the mouth, after the approach), as the screen's Stop does. The flow's last action (`finish_feeding`,
+`put_down_drink`) then runs from where the arm stopped. `layouts.py --stop` samples such layouts (`--drink` for
+pick_up_drink and give_sip).
 
 **The user's boxes** (`user_head`, `user_torso`, round the measured mouth) are in the planner's world from the mouth's
 measurement until the retract reaches food_detect_start (from 0.8.6): dropped there, and at the start of any action
@@ -452,6 +478,15 @@ Four more, each **off by default and not yet tried on the robot** (off: as befor
   post-validation refuses for speed or acceleration on every nudged ask (`validation_replans`) from here: from home
   + 1 deg on every joint, the move to fork_look was refused three times (J2 25.8 > 25 rad/s^2), and from home it
   plans. Rammp-drinking plans through the same `Arm`, so it gets this too.
+- `motion.free_space.limit_escape` (`use` true, `extra_deg` 0.5, `max_deg` 5): a start the planner refuses as
+  `START_IN_LIMIT_MARGIN` ("arm_joint_6 is 0.098 rad from its position limit [-2.090, 2.090], inside
+  joint_limit_margin_rad 0.100") is stepped off the limit first. Every limited joint nearer its limit than the
+  planner's margin + `extra_deg` moves straight away from it to there, with nothing else moved. The margin and the
+  named joint's limit come from the planner's own message. Then the plan is made from there. The step and the plan
+  run as one path, the step sampled every `check_step_deg`, checked (tip floor, the held object against our boxes,
+  the tilt) and guarded as every path is (event `limit_escape`). A step past `max_deg` is refused as before. On
+  Snorlax (2026-12-07 20:45) a Stop at the poke's rise end left J6 0.098 rad from its limit, and `finish_feeding`
+  was refused four times with the fork in the hand. Rammp-drinking gets this too. (0.8.48)
 - `utensil.pick.back_via_look` (true): when every plan of the fork's way back over its holder is refused by our tip
   floor, the arm goes up to `fork_look` first (the pick's own look, as the seat's put-back goes) and then plans that
   move once more (event `fork_way_back`, route `via fork_look`). The planner keeps the arm off its boxes but does not
@@ -484,7 +519,9 @@ planned as one motion and checked as they will run, so a refusal comes with noth
 the plunge with a message naming the part, the joint or link, the limit or box and how far along (event `precheck`;
 every clear check logs the nearest joint margin and, with `arm_links`, the nearest the arm came to a box). `use`
 (true): the checks the scoop and the lift already got only once the plunge (and the scoop) had moved -- our tip floor,
-the utensil against our boxes, joint limits -- run before it; a clear bite moves exactly as before. Off by default and
+the utensil against our boxes, joint limits -- run before it; a clear bite moves exactly as before. From 0.8.48 it
+also refuses a motion that ends with a limited joint nearer its limit than the planner's joint-limit margin +
+`end_extra_deg`: a planned move or the wiggle starts where it ends. Off by default and
 not yet tried on the robot: `joint_margin_deg` (0): every limited joint at least this far from its limit over the
 whole motion; `arm_links` (false): the arm's links, the 2F-85 and the fork's block (`planner.arm_spheres`) kept out of
 our boxes (the fork's stand where the pick left it, the user) on OVER, the plunge, the scoop and the lift -- the

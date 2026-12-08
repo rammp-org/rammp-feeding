@@ -89,10 +89,11 @@ def timed(dist: list[float], v) -> list[float]:
     return [(dist[k] - dist[k - 1]) / v(0.5 * (dist[k] + dist[k - 1])) for k in range(1, len(dist))]
 
 
-def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
+def rise_path(arm: Arm, q0, end_tilt: float = 0.0) -> tuple[list, list[float], float]:
     """From q0 (the tines in the bowl): straight up until the tips are acquisition.scoop.turn_after_tip_clears_m over
     the bowl's top (null: acquisition.poke.top_clear_m), the fork turned tilt_deg (acquisition.break.turn_deg's sign rule; default its value,
-    else 3) about the tips over the first tilt_up_m and back to its start by tilt_back_frac of the rise. (path,
+    else 3) about the tips over the first tilt_up_m and back to its start by tilt_back_frac of the rise -- and, end_tilt
+    (deg, about the base's x axis: the scoop's sign rule), turned that far by the rise's end (end_tilted_rise). (path,
     durations at rise_mps with ramp_m in and out, the rise in m)."""
     T0, R0 = arm.tool(q0)
     tip0 = T0 + R0 @ arm.tip_tool
@@ -112,7 +113,8 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
             x = s / up
         else:
             x = 1.0 - min(1.0, (s - up) / (back - up))
-        return tilt * x * x * (3 - 2 * x)
+        e = max(0.0, (s - up) / (1.0 - up)) if up < 1.0 else 1.0
+        return tilt * x * x * (3 - 2 * x) + end_tilt * e * e * (3 - 2 * e)
 
     def at(s: float):
         R = rot("x", ang(s)) @ R0
@@ -127,6 +129,53 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
     def v(x: float) -> float:
         return max(1e-3, mps * min(1.0, 0.25 + min(x, rise - x) / ramp) if ramp > 0 else mps)
     return path, timed(dist, v), rise
+
+
+_end: dict = {}                     # the last poke's rise: its end tilt (level() turns to level from there)
+
+
+def end_tilted_rise(arm: Arm, q0) -> tuple[list, list[float], float, float]:
+    """rise_path from q0, ending where the next moves can start: every limited joint at least the planner's
+    joint-limit margin + acquisition.precheck.end_extra_deg from its limit (acquire.end_margin_deg: the turn to level
+    may be planned from there, and a Stop there leaves a start the planner takes), and, with the food check's wiggle
+    on, the wiggle planned there (fork_wiggle.plan: its own joint_margin_deg). Straight down first; else the fork
+    turned end_tilt_step_deg more at a time toward the scoop's turn (acquisition.scoop.turn_deg's sign: the wrist off
+    its limit, Snorlax 2026-12-07 20:41-20:44, J6 2.9-4.4 deg from its limit at 4 of 6 rise ends, the wiggle refused
+    there; 3 deg buys 3-3.5 deg of J6), at most end_tilt_max_deg (event poke_end_tilt). (path, durations, rise m, end
+    tilt deg); MoveError (nothing moved) where none will do."""
+    from rammp_feeding import fork_wiggle
+    from rammp_feeding.acquire import end_margin_deg, scoop_turn_deg
+    need = end_margin_deg()
+    step, cap = float(K("end_tilt_step_deg", 1.0)), float(K("end_tilt_max_deg", 8.0))
+    sign = math.copysign(1.0, scoop_turn_deg())
+    wiggle, whys = fork_wiggle.on(), []
+    for k in range(int(math.floor(cap / step + 1e-9)) + 1 if step > 0 else 1):
+        t = sign * k * step
+        try:
+            up, durs, rise = rise_path(arm, q0, t)
+        except MoveError as e:
+            whys.append("%+.0f deg: %s" % (t, e))
+            continue
+        m = arm.margin(up[-1])
+        why = None
+        if m < need - 1e-6:
+            why = "a joint %.1f deg from its limit at the end (at least %.1f)" % (m, need)
+        elif wiggle:
+            try:
+                fork_wiggle.plan(arm, up[-1])
+            except (fork_wiggle.Refused, MoveError) as e:
+                why = "the wiggle there: %s" % e
+        if why is None:
+            if k:
+                log.info("    poke: the rise ends with the fork turned %+.0f deg (straight down: %s); joints >= %.1f deg "
+                         "from their limits there", t, whys[0].split(": ", 1)[1], m)
+            record.event("poke_end_tilt", tilt_deg=t, margin_deg=round(float(m), 2), need_deg=round(need, 2),
+                         tried=whys)
+            return up, durs, rise, t
+        whys.append("%+.0f deg: %s" % (t, why))
+    record.event("poke_end_tilt", tilt_deg=None, need_deg=round(need, 2), tried=whys)
+    raise MoveError("the rise cannot end clear of the joints' limits with the fork turned up to %.0f deg (%s) -- "
+                    "nothing moved" % (cap, "; ".join(whys[:1] + whys[-1:])))
 
 
 def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
@@ -152,7 +201,7 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
         raise MoveError("no continuous poke path (%s) -- nothing moved" % why)
     v, slow_at = speeds(down)
     durations = timed([down * k / n for k in range(n + 1)], v)
-    up, up_durations, rise = rise_path(arm, poke[-1])
+    up, up_durations, rise, end_tilt = end_tilted_rise(arm, poke[-1])
     precheck(arm, [("plunge", poke), ("rise", up)], "the poke")
     top_z = float(target["piece"].get("top_z", tip_z - down))
     log.info("    poke: %.0f mm down to the floor bound (z %.3f), %.2f m/s, %.2f m/s from %.0f mm; %.1f s; the rise %.0f mm, "
@@ -161,7 +210,8 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
     record.event("poke_plan", down_m=down, bound_z=bound, slow_at_m=slow_at, seconds=round(sum(durations), 2),
                  rise_m=rise, rise_s=round(sum(up_durations), 2), top_z=top_z)
     return dict(target=target, q_look=q_look, goal=goal, Rg=Rg, q_over=list(q_over), poke=poke, durations=durations,
-                down=down, top_z=top_z, bound=bound, rise=up, rise_durations=up_durations, t=time.time())
+                down=down, top_z=top_z, bound=bound, rise=up, rise_durations=up_durations, end_tilt=end_tilt,
+                t=time.time())
 
 
 # ------------------------------------------------------------------ is the plan still good at the press?
@@ -251,10 +301,12 @@ def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
             log.info("    the bowl's floor kept for this meal: z %.4f (the tines' tip where the force rose)", z)
     finally:
         fg.save()
-    up, durs = p["rise"], p["rise_durations"]
+    up, durs, end_tilt = p["rise"], p["rise_durations"], float(p.get("end_tilt", 0.0))
+    _end.clear()
     if met or max_step(arm.q(), up[0]) > float(cfg.motion.near_pose_deg):
-        up, durs, _ = rise_path(arm, arm.q())             # (from where it stopped: planned and checked again)
+        up, durs, _, end_tilt = end_tilted_rise(arm, arm.q())   # (from where it stopped: planned and checked again)
         precheck(arm, [("rise", up)], "the rise")
+    _end["tilt"] = end_tilt
     if len(up) > 1:
         rise_run(arm, [arm.q()] + up[1:], durs, links_on())
     if out is not None:
@@ -274,12 +326,14 @@ def rise_run(arm: Arm, path, durations, links: bool) -> None:
 
 
 def level(arm: Arm) -> None:
-    """From the rise's top (the fork straight down): the turn to level and the lift, as the scoop's continuation (or
-    its planned turn, acquisition.scoop.plan_level) runs them from there; pre-checked first."""
+    """From the rise's top (the fork straight down, or turned toward the scoop's turn by the rise's end tilt): the turn
+    to level and the lift, as the scoop's continuation (or its planned turn, acquisition.scoop.plan_level) runs them
+    from there, the turn going on from the end tilt to the scoop's own end; pre-checked first."""
     from rammp_feeding.acquire import Food, after_parts, after_plunge, precheck, run_after
     q = arm.q()
     T, R = arm.tool(q)
-    _, scoop = after_plunge(arm, q, T, R, Food(0.0, 0.0), with_break=False)
+    pre = float(_end.pop("tilt", 0.0))                  # (the rise ended turned this far: the turn goes on from there)
+    _, scoop = after_plunge(arm, q, T, R, Food(0.0, 0.0), with_break=False, pre_deg=pre)
     precheck(arm, after_parts(arm, None, scoop), "the turn to level")
     run_after(arm, None, scoop)
 
