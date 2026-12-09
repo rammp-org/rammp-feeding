@@ -256,18 +256,21 @@ class Hole:
     long_axis: np.ndarray               # level, unit: along its long side
     size_m: tuple[float, float]         # its short side, its long side
     depth_m: float = float("nan")       # the rim down to its floor, as the depth reads it
-    notch: Optional[np.ndarray] = None  # level, unit: across it toward the block's notch (the blue finder, where seen)
+    notch: Optional[np.ndarray] = None  # level, unit: across it toward the block's notch (where seen)
+    holder_offset_m: Optional[tuple[float, float]] = None  # [d_long, d_short] of opening from holder center (m)
 
     def to_json(self) -> dict:
         return dict(centre=[float(v) for v in self.centre], long_axis=[float(v) for v in self.long_axis],
                     size_m=[round(float(v), 4) for v in self.size_m], depth_m=round(float(self.depth_m), 4),
-                    **({} if self.notch is None else {"notch": [float(v) for v in self.notch]}))
+                    **({} if self.notch is None else {"notch": [float(v) for v in self.notch]}),
+                    **({} if self.holder_offset_m is None else {"holder_offset_m": [round(float(v), 4) for v in self.holder_offset_m]}))
 
     @classmethod
     def from_json(cls, d: dict) -> "Hole":
         return cls(np.array(d["centre"], float), np.array(d["long_axis"], float), tuple(d["size_m"]),
                    float(d.get("depth_m", float("nan"))),
-                   None if d.get("notch") is None else np.array(d["notch"], float))
+                   None if d.get("notch") is None else np.array(d["notch"], float),
+                   None if d.get("holder_offset_m") is None else tuple(float(v) for v in d["holder_offset_m"]))
 
 
 def opening(mask: np.ndarray, rim_z: float, cam, arm, q) -> Hole:
@@ -434,9 +437,26 @@ def _hole_from_dets(dets, W: np.ndarray, uv: np.ndarray, arm: Arm, q, out: Path 
             log.info("  the rim's height from the table: %.3f (the finder's %.3f)", rz, h.centre[2])
             h = opening(d.mask, rz, arm.cam, arm, q)
         if rim_mask is not None and np.count_nonzero(rim_mask) >= 50:
+            import cv2
             ft = opening(rim_mask, float(h.centre[2]), arm.cam, arm, q)
             if ft.size_m[1] >= 1.2 * max(ft.size_m[0], 1e-6):
                 h.long_axis = ft.long_axis if float(ft.long_axis @ h.long_axis) >= 0.0 else -ft.long_axis
+            # Record rigid opening-from-holder-center eccentricity (Fjork socket sits ~14 mm off-center away from notch)
+            o_c, Rc_c = scene.camera_pose(arm, q)
+            fv, fu = np.nonzero(rim_mask)
+            cc = arm.cam.colour
+            fd = np.stack([(fu - cc.cx) / cc.fx, (fv - cc.cy) / cc.fy, np.ones(len(fu))], 1) @ Rc_c.T
+            ft_xy = o_c[:2] + fd[:, :2] * ((float(h.centre[2]) - o_c[2]) / fd[:, 2])[:, None]
+            (fcx, fcy), _, _ = cv2.minAreaRect((ft_xy * 1000.0).astype(np.float32))
+            c_ft = np.array([fcx, fcy], float) / 1000.0
+            long2 = h.long_axis[:2] / max(float(np.linalg.norm(h.long_axis[:2])), 1e-9)
+            short2 = np.array([-long2[1], long2[0]])
+            diff2 = h.centre[:2] - c_ft
+            d_long, d_short = float(diff2 @ long2), float(diff2 @ short2)
+            if 0.005 <= abs(d_short) <= 0.025:
+                h.holder_offset_m = (d_long, d_short)
+                notch2 = -math.copysign(1.0, d_short) * short2
+                h.notch = np.array([notch2[0], notch2[1], 0.0])
         h.centre = h.centre + np.asarray(p.look_offset_m, float)
         h.long_axis = _turn(h.long_axis, float(p.get("look_turn_deg", 0.0)))
         inside = W[_in(d.mask, uv), 2]
@@ -1518,12 +1538,37 @@ def find_empty_holder(robot, arm: Arm, out: Path | None = None, ref_hole: Hole |
         long_axis = np.array([1.0, 0.0, 0.0])
     if ref_hole is not None and float(long_axis @ ref_hole.long_axis) < 0.0:
         long_axis = -long_axis
+    # Apply Fjork socket eccentricity (~14.2 mm off holder center, away from the fork-neck notch)
+    long2 = long_axis[:2] / max(float(np.linalg.norm(long_axis[:2])), 1e-9)
+    short2 = np.array([-long2[1], long2[0]])
+    d_long, d_short = (0.0, 0.0142)
+    if ref_hole is not None and ref_hole.holder_offset_m is not None:
+        d_long, d_short = float(ref_hole.holder_offset_m[0]), float(ref_hole.holder_offset_m[1])
+    elif ref_hole is not None and ref_hole.notch is not None:
+        d_short = -abs(d_short) if float(ref_hole.notch[:2] @ short2) >= 0.0 else abs(d_short)
+    # Cross-check socket side (+short2 vs -short2) directly on the empty holder's continuous blue rim vs black notch
+    def _edge_blue(sign: float) -> float:
+        vals = []
+        for t in np.linspace(-0.025, 0.025, 15):
+            p2 = centre_xy + t * long2 + sign * (min(rw, rh) / 2000.0 * 0.90) * short2
+            pc = Rc.T @ (np.array([p2[0], p2[1], rim_z]) - o)
+            px, py = int(round(c.fx * pc[0] / pc[2] + c.cx)), int(round(c.fy * pc[1] / pc[2] + c.cy))
+            if 2 <= py < rgb.shape[0] - 2 and 2 <= px < rgb.shape[1] - 2:
+                patch = rgb[py - 2:py + 3, px - 2:px + 3].astype(float)
+                vals.append(float((patch[:, :, 2] - patch[:, :, 0]).mean()))  # B - R (RGB order)
+        return float(np.mean(vals)) if vals else 0.0
+    bp, bn = _edge_blue(+1.0), _edge_blue(-1.0)
+    if abs(bp - bn) > 15.0:
+        d_short = abs(d_short) if bp > bn else -abs(d_short)
+    socket_xy = centre_xy + d_long * long2 + d_short * short2
     known = p.get("opening_m", None)
     depth_m = float(known[2]) if known is not None else 0.046
-    h = Hole(np.array([centre_xy[0], centre_xy[1], rim_z]) + off, long_axis,
-             (min(rw, rh) / 1000.0, max(rw, rh) / 1000.0), depth_m)
-    log.info("  empty holder visually aligned at (%.3f %.3f %.3f), yaw %.0f deg (rect %.0fx%.0f mm, sc %.2f)",
-             *h.centre, _yaw(h.long_axis), min(rw, rh), max(rw, rh), sc)
+    h = Hole(np.array([socket_xy[0], socket_xy[1], rim_z]) + off, long_axis,
+             (min(rw, rh) / 1000.0, max(rw, rh) / 1000.0), depth_m,
+             notch=np.array([*( -math.copysign(1.0, d_short) * short2 ), 0.0]),
+             holder_offset_m=(d_long, d_short))
+    log.info("  empty holder visually aligned at (%.3f %.3f %.3f), yaw %.0f deg (rect %.0fx%.0f mm, ecc %+.1f/%+.1f mm, sc %.2f)",
+             *h.centre, _yaw(h.long_axis), min(rw, rh), max(rw, rh), d_long * 1000, d_short * 1000, sc)
     record.event("empty_holder_visual", hole=h.to_json(), score=round(float(sc), 3), rect_mm=[round(rw, 1), round(rh, 1)])
     return h
 
