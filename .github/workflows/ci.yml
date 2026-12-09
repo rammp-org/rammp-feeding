@@ -100,6 +100,14 @@ jobs:
           docker run --rm --network none -v "$PWD/sim/assets/cad:/faces:ro" -v "$PWD/tests:/tests:ro" \
             rammp_feeding:ci python3 /tests/face_smoke.py
 
+      - name: Fork-holder detector on torch (no GPU here, so no TensorRT engine; tests/unit_fork_holder_model.py)
+        run: |
+          docker run --rm --network none -v "$PWD/tests:/tests:ro" rammp_feeding:ci \
+            python3 /tests/unit_fork_holder_model.py
+          docker run --rm --network none -v "$PWD/tests/data/fork_holder:/frames:ro" rammp_feeding:ci \
+            ros2 run rammp_feeding build_fork_holder_engine --engine-dir "" \
+              --image /frames/look_20261209_012507.jpg /frames/no_holder_20261209_192620.jpg
+
       - id: version
         name: Read the package version
         run: echo "version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' package.xml | head -1)" >> "$GITHUB_OUTPUT"
