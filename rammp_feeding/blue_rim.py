@@ -62,7 +62,7 @@ MOUTH_TOP = (0.0578, 0.03113)          # the mouth's outline at the block's top:
 SOCKET_DEPTH = 0.038                    # the block's top down to the socket's floor (INSERT 36 + SOCK_FLOOR_GAP 2)
 LIP_OUT_SEATED = (0.0946, 0.0713)       # ... with the block seated (the renders read 93.6 x 70.6, the OAK about 95)
 
-DEFAULTS = dict(blue_min=0.12, dark_min=12.0, min_px=150, max_candidates=6, close_px=2, max_rms_mm=1.0,
+DEFAULTS = dict(blue_min=0.12, dark_min=12.0, min_px=150, max_candidates=6, close_px=2, max_rms_mm=1.35,
                 scale_tol=0.18, height_tol_mm=25.0, min_support=0.5, margin_px=4, min_depth_px=80, occluded_rows=0,
                 range_m=(0.10, 0.80))
 

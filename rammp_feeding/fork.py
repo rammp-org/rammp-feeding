@@ -946,18 +946,29 @@ def hover_step(r: Run) -> None:
             wait([bowl])
             bowl = None
         T, R = r.arm.tool()
-        try:
-            log.info("  no fork holder in view from fork_look (%s): raising 100 mm for a wider view", e)
-            r.arm.straight(T + np.array([0.0, 0.0, 0.10]), R, float(cfg.acquisition.over_speed_mps),
-                           "higher look for the fork")
-        except MoveError:
-            raise e from None
-        bowl = bowl_look_started(r.robot, r.arm, r.out)
-        try:
-            r.h = sensing.now().opening(r.robot, r.arm, r.out)
-        finally:
-            if bowl is not None:
-                wait([bowl])
+        last_err = e
+        for shift, lbl in (([-0.08, 0.0, 0.0], "closer look for the fork"),
+                           ([0.08, 0.0, 0.0], "farther look for the fork")):
+            try:
+                log.info("  no fork holder in view from fork_look (%s): shifting %s for a wider view", last_err, shift)
+                r.arm.straight(T + np.array(shift, float), R, float(cfg.acquisition.over_speed_mps), lbl)
+            except MoveError:
+                continue
+            bowl = bowl_look_started(r.robot, r.arm, r.out)
+            try:
+                r.h = sensing.now().opening(r.robot, r.arm, r.out)
+                break
+            except RuntimeError as e2:
+                if type(e2).__name__ == "Cancelled":
+                    raise
+                last_err = e2
+            finally:
+                if bowl is not None:
+                    wait([bowl])
+                    if r.h is None:
+                        bowl = None
+        else:
+            raise last_err from None
     finally:
         if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
             wait([bowl])                               # SAM3 are done (a find that fails waits for them too)

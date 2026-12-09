@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import types
 import unittest
 
 from fixture import WORK  # noqa: F401,E402  (must precede rammp_feeding imports)
@@ -222,12 +223,32 @@ class TestThreeObstacleWorldAndNoScoop(unittest.TestCase):
             self.arm.travel(goal, "to food_detect_start")
         self.assertEqual(asked, ["joints", "pose"])
 
-        # 2. Verify tapped bowl at 64 mm from stale holder is accepted (while 30 mm is still refused)
-        fit64 = dict(bowl_xy=[0.50, -0.20], rim_radius_m=0.055, table_z=self.sc.table_z,
-                     bowl_top_z=self.sc.table_z + self.sc.rim_height)
+        # 2. Verify min_from_holder_m (0.08 m) is enforced unconditionally even when tapped=True,
+        #    and refine() excludes SAM3 candidates sitting on the fork holder
+        fit = dict(bowl_xy=[0.50, -0.20], rim_radius_m=0.055, table_z=self.sc.table_z,
+                   bowl_top_z=self.sc.table_z + self.sc.rim_height)
         with setting({"workspace.table_height_m": self.sc.table_z, "bowl.height_m": self.sc.rim_height}):
-            self.assertIsNone(scene_camera.not_the_bowl(fit64, holder_xy=[0.564, -0.20], tapped=True))
-            self.assertIsNotNone(scene_camera.not_the_bowl(fit64, holder_xy=[0.530, -0.20], tapped=True))
+            self.assertIsNotNone(scene_camera.not_the_bowl(fit, holder_xy=[0.554, -0.20], tapped=True))
+            self.assertIsNotNone(scene_camera.not_the_bowl(fit, holder_xy=[0.564, -0.20], tapped=True))
+            self.assertIsNone(scene_camera.not_the_bowl(fit, holder_xy=[0.590, -0.20], tapped=True))
+
+        # Test refine() rejects a fork-holder candidate (12 mm from holder) and picks the real bowl
+        st_path = state_dir() / "scene_state.json"
+        st_path.write_text(json.dumps({
+            "bowl_xy": [0.474, -0.074], "table_z": self.sc.table_z,
+            "bowl_top_z": self.sc.table_z + self.sc.rim_height, "rim_radius_m": 0.055,
+            "source": "selection",
+        }))
+        fake_det = types.SimpleNamespace(mask=np.ones((40, 40), bool), box=[0, 0, 40, 40], label="bowl", score=0.9)
+        holder_fit = dict(bowl_xy=[0.514, -0.065], rim_radius_m=0.044, table_z=self.sc.table_z,
+                          bowl_top_z=self.sc.table_z + self.sc.rim_height, box=[0, 0, 40, 40])
+        real_fit = dict(bowl_xy=[0.496, -0.236], rim_radius_m=0.055, table_z=self.sc.table_z,
+                        bowl_top_z=self.sc.table_z + self.sc.rim_height, box=[0, 0, 40, 40])
+        with mock.patch.object(scene_camera, "_holder_xy", return_value=[0.527, -0.062]), \
+                mock.patch.object(self.robot, "detect", return_value=[fake_det, fake_det]), \
+                mock.patch.object(scene_camera, "bowl_at", side_effect=[holder_fit, real_fit]):
+            refined = scene_camera.refine(self.robot, self.arm)
+        self.assertEqual(refined["bowl_xy"], [0.496, -0.236])
 
         # 3. Verify fjork_holder_seeds treats holder yaw mod 180 deg
         bank_path = state_dir() / "teacher_seeds.json"
