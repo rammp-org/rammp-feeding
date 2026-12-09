@@ -95,9 +95,9 @@ class TestThreeObstacleWorldAndNoScoop(unittest.TestCase):
         )
 
     def test_no_scoop_vertical_retract_and_deliver_joints_real_arm(self):
-        with setting({"acquisition.scoop.use": False, "acquisition.scoop.roll_deg": 180.0}):
+        with setting({"acquisition.scoop.use": False}):
             self.assertFalse(acquire.scoop_on())
-            # deliver_joints should NOT add scoop.roll_deg when scoop.use is false
+            # deliver_joints returns captured deliver joints directly
             q_raw = scene.captured("deliver")
             self.assertAlmostEqual(scene.deliver_joints()[6], q_raw[6], places=3)
 

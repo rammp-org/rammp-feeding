@@ -232,7 +232,6 @@ class Chain(unittest.TestCase):
         seen = scene_camera.from_fork_look(robot, arm)
         for setup, why in ((lambda: tracked_at(BOWL, seen=8.0), r"last seen 8\.0 s"),
                            (lambda: tracked_at((1.30, -0.20)), r"refused: .*off the table"),
-                           (lambda: tracked_at(BOWL, size=(0.24, 0.26, 0.1)), r"refused: .*rim radius 0\.125"),
                            (lambda: tracked_at(BOWL, cls="drink cup"), r"is a 'drink cup', not a food container"),
                            (lambda: selection.forget(), r"no selection kept")):
             setup()

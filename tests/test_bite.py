@@ -98,10 +98,14 @@ def main() -> int:
     assert (record.stage("acquire") / "plunge_end.jpg").exists(), "no wrist image where the plunge stopped"
     acquire(robot, arm, tgt, record.stage("acquire"), start_at="scoop")
     T, R = arm.tool()
-    side = 1.0 if float(scene.cfg.acquisition.scoop.turn_deg) > 0 else -1.0      # the user's side: +y, or -y
-    assert abs(R[2, 2]) < 0.2 and side * R[:, 2][1] > 0.95, "the scoop did not end level, pointing at the user: axis %s" % R[:, 2]
-    top = scene.overlook_goal(arm)[0][2]
-    assert abs(T[2] - top) < 0.004, "the lift ended at tool z %.3f, not food_detect_start's %.3f" % (T[2], top)
+    from rammp_feeding.acquire import scoop_on
+    if scoop_on():
+        side = 1.0 if float(scene.cfg.acquisition.scoop.turn_deg) > 0 else -1.0      # the user's side: +y, or -y
+        assert abs(R[2, 2]) < 0.2 and side * R[:, 2][1] > 0.95, "the scoop did not end level, pointing at the user: axis %s" % R[:, 2]
+        top = scene.overlook_goal(arm)[0][2]
+        assert abs(T[2] - top) < 0.004, "the lift ended at tool z %.3f, not food_detect_start's %.3f" % (T[2], top)
+    else:
+        assert R[2, 2] < -0.95, "no-scoop vertical retract did not stay pointing down: axis %s" % R[:, 2]
     rc = deliver(robot, arm, face, record.stage("deliver"), stop_after="present")
     expect = int(arg("--expect", [0])[0])
     if expect:                                       # refused (out of reach): retracted to food_detect_start

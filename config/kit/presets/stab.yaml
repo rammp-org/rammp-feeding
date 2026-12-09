@@ -33,9 +33,7 @@ set:
   acquisition.scoop.waypoints: 80
   acquisition.scoop.end_over: bowl_centre
   acquisition.scoop.lift_m: 0.12
-  acquisition.scoop.roll_deg: 180.0
   acquisition.scoop.turn_after_tip_clears_m: 0.05
-  acquisition.scoop.plan_level: true
   utensil.punch_floor_margin_m: 0.004
   acquisition.plunge.bite_m: 0.014
   acquisition.break.use: true

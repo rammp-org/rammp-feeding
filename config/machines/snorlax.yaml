@@ -27,7 +27,6 @@ utensil:
     prompts: [black rectangular opening, black rectangle, rectangular hole]   # the black opening in the blue block (the whole block is a rectangle too)
     opening_m: [0.024, 0.058, 0.046]  # 2026-12-04: depth 46 mm (was 38.1 by ruler); size by ruler (24 x 58 mm); the depth the engine uses when a third value is set. This OAK-D Pro reads no depth inside it
     insert_m: 0.04                    # 2026-12-04: the socket floor was touched at about 41 mm under the found rim (force: bottomed '1 mm above' a 42 mm target, 4.3-5.4 N); was 0.0265
-    floor_clear_m: 0.004              # ... its opening 1.5 in deep: 5 mm left to its floor
     gripper_open: 0.0                 # opened in the new holder until its walls stop them (about 37 mm, at 1.3 in deep)
     above_m: 0.04                     # over the opening, and the lift: as high as the arm reaches over this stand with the
     lift_m: 0.14                      # 2026-12-04: 0.07 was too low for the new home, 0.22 not reachable pointing down; was 0.07

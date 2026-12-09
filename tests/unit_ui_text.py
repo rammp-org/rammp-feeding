@@ -71,13 +71,9 @@ SAMPLES = {
                          "(food_detect_start takes joint 6 to -118.0 deg, 1.77 deg from its limit: inside the planner's "
                          "joint-limit margin (5.73 deg, planner.joint_limit_margin_rad)): Move closer, about 5 cm -- "
                          "%sMove closer, about 5 cm" % ui_text.TOLD,
-    "fork_out_of_reach": "REFUSED, nothing moved toward the fork: its holder at (0.750, 0.190) is out of the arm's "
-                         "reach (no way in from the arm's or home's arm shape with its ends 5.8 deg from every joint's "
-                         "limit (the planner's joint-limit margin)): The arm cannot reach the bowl from here -- "
-                         "%sThe arm cannot reach the bowl from here" % ui_text.TOLD,
     "exception": "'NoneType' object has no attribute 'xyz'",
 }
-STAGES = {"bowl_not_found": "locate", "fork_not_found": "find", "fork_out_of_reach": "find", "pickup_retry": "acquire",
+STAGES = {"bowl_not_found": "locate", "fork_not_found": "find", "pickup_retry": "acquire",
           "bowl_out_of_reach": "detect", "delivery_failed": "deliver", "fork_pickup_failed": "grasp"}
 LABELS = set(ui_text.SOURCES.values())
 
@@ -201,7 +197,6 @@ class MealTexts(unittest.TestCase):
             ("no_bite", True): ("No bite was felt. The food looks to be still on the fork.", "same"),
             ("declined", None): ("No open mouth was seen. The food is still on the fork.", "same"),
             ("not_now", None): ("OK, not now. The food is still on the fork.", "same"),
-            ("early_food", True): ("The arm stopped near your mouth. The food looks to be still on the fork.", "same"),
         }
         for (ended, food), (said, default) in cases.items():
             self.assertEqual(ui_text.bite_choice(ended, food), (said + tail, default), (ended, food))

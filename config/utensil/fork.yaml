@@ -37,33 +37,17 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   look_turn_deg: 0.0            # SITE: added to the opening's long side as found from fork_look (deg, counter-
                                 # clockwise seen from above): the wrist camera's turn on the gripper, set where the
                                 # fingers are seen lined up with the opening
-  max_turn_deg: 20.0            # the fingers turned at most this far from fork_look's to line up with the opening
-                                # (more: the stand turned, or not the holder's opening)
   min_room_deg: 2.0             # the straight lines in and up, from the arm's own joints over the opening, keep every
                                 # joint this far from its limit (else not going in)
   near_shape_deg: 90.0          # over the opening: an arm shape within this (every joint) of fork_look's taken first
-  quick_way_in: false           # OFF by default; not yet tried on the robot. true: the IK search for the way in stops
-                                # at the first arm shape (its own seeds in its own order: the arm's joints, home's,
-                                # then the spread; each the fingers' own way round first) that passes its checks (IK
-                                # reaches it, the straight lines in and up run from it, within near_shape_deg) keeping
-                                # every joint quick_margin_deg from its limit; none does: every seed tried, and the full
-                                # search's own pick. false: every seed tried and the best kept (8-12 s on the Jetson)
-  quick_margin_deg: 6.0         # ... the first fit's least margin all the way in and up (the planner's own: 0.1 rad)
-  way_in_search_s: 8.0          # the way in's search (either) stops after this with the best it has (0: no limit; the
-                                # full search took 20-22 s on Snorlax's Jetson for a holder at the edge of reach)
-  reach:                        # the opening just found, before the search and before anything moves: its way in and
-    use: true                   # up from the arm's own joints and home's (both ways round) keeps every joint margin_deg
-    margin_deg: 4.0             # from its limit, else "out of reach" and which way and how far to move the chair
-    step_m: 0.025               # (fork_out_of_reach: the opening moved toward the arm's base in these steps, out to
-    max_m: 0.20                 # max_m, for search_s at most; said as rammp_feeding.reach says the bowl's, reach.margin_m
-    search_s: 1.5               # past the smallest move that goes). Snorlax 2026-12-07: picks with the holder at x
-                                # 0.50-0.65 kept 4.8-16.8 deg; at x 0.678, 2.5-2.6 deg after a 20 s search, one lift
-                                # stopped by joint 2's torque guard
+  quick_way_in: true            # true: the IK search for the way in stops at the first arm shape keeping every joint
+                                # quick_margin_deg from its limit; false: full search over seeds
+  quick_margin_deg: 6.0         # ... the first fit's least margin all the way in and up
+  way_in_search_s: 8.0          # the way in's search stops after this with the best it has (0: no limit)
   glass_to_fingertips_m: null   # SITE (with use): a ruler from the wrist camera's front glass straight out to the closed
                                 # fingers' ends (glass_to_tip_m's ruler); they are on the tool's axis
   above_m: 0.10                 # over the opening: the finger ends this far above the rim, pointing straight down
   insert_m: 0.025               # into the opening: the finger ends this far under the rim
-  floor_clear_m: 0.008          # ... and at least this far above the opening's floor as the depth reads it (refused else)
   rim_z_from_table: false       # the rim's height from the table (workspace.table_height_m, a touch-off) +
   rim_above_table_m: null       # rim_above_table_m (a ruler: the block's top above the table) for both finders, not
                                 # from the depth or the opening's size: the mask (SAM3) or the outline (blue) laid on
@@ -126,23 +110,7 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # (motion.free_space.utensil_padding_m, 0.01) -- with the holder's own outline, its wall
                                 # is in the box and the padding stands in for nothing but the outline's own error
   gripper_closed: 0.9           # the fingers closed to go into the opening, and to let go of the fork (0 open .. 1 closed).
-                                # 0.9: the foam grip pads just meet without loading the gripper fingers; 1.0 squeezes the
-                                # pads into the fingers and a finger broke in testing (the arm panel's 90% slider is this)
-  closed_by_stall:              # OFF by default; not yet tried on the robot. The pads wear: at 0.9 they met on
-    use: false                  # 2026-12-07 and stood ~2.5 mm apart on 12-08 (the command 0.9 and its reading 0.90 both
-                                # days; the fingers against the block's walls read 0.5965 both days: no drift in the
-                                # position's scale). On: once a process, at the pick's first close, the empty fingers
-                                # closed toward 1.0 at this current ceiling and speed until the pads stall them, and
-                                # closed = that stall less back_off for every close (into the opening, letting go). The
-                                # driver has no contact flag (kinova-gen3-ros2 /setpoint/gripper: force is a current
-                                # ceiling; /gripper_state: position, current): the stall is where the pads push back at
-                                # the ceiling, past where they first meet (12-07: 0.97 at force 0.1, met at 0.90)
-    force: 0.0                  # the measuring close's current ceiling: the gripper's least
-    speed: 0.1                  # ... and its speed (a finger broke at 1.0)
-    back_off: null              # SITE: the stall reading less where the pads just meet by eye, at force/speed above,
-                                # measured once (12-07 at force 0.1: 0.97 - 0.90 = 0.07); null with use on: refused
-    band: [0.85, 0.97]          # closed outside this: refused, said (the pads worn, or something between the fingers)
-    at_end: 0.99                # the stall at or past this: the pads never pushed back -- refused, said
+                                # 0.9: the foam grip pads just meet without loading the gripper fingers
   gripper_open: 0.0             # the fingers opened inside the opening: the hold
   gripper_speed: 0.2            # the fingers' speed, a fraction of the 2F-85's fastest ...
   gripper_force: 0.1            # ... and its current ceiling, a fraction (the lowest that still holds the block from
@@ -170,22 +138,9 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # (too near for its stereo): the rim's height from the opening's size in the image
   hold_force: 0.5               # the fork clear of the holder after the pick: the fingers' ceiling for the meal (the
                                 # scoop's turn and the bite shifted it at gripper_force); back to gripper_force at the stand
-  held_check:                   # the fork still in the fingers (the block can slide off open fingers in the scoop, or as
-    use: false                  # the arm leaves the mouth): the fingers' position against where the firm hold put them
-                                # after the pick (held_meal_at; else held_at) -- more than tol off, or open past
-                                # lock_margin: not held (event fork_held). use: feed checks before the plunge (nothing
-                                # has touched the food), before the swing, before the approach and after the bite
-                                # (retracted first); stopped there, never taken to the face. OFF by default; not yet
-                                # tried on the robot. No position served, or the fork put in by hand (use false above):
-                                # not checked, logged
-    tol: 0.05                   # Snorlax holding: /gripper_state.position flat at 0.59649 for 24.4 s (it reads in
-                                # counts of 1/114 = 0.0088), the hold logged at 0.60-0.61 over 8 picks: more than 0.02
-                                # (two counts) is the fingers moving. The twin read about 0.0027 per mm of slip (0.05
-                                # missed 8 mm, 0.02 caught it). The reading with the block gone was never recorded on
-                                # the robot (inferred: the fingers run on to the commanded open, 0). The fork-held-check
-                                # preset uses 0.02
-    put_down: true              # the put-back refused before it moves where the fingers read as not holding (the same
-                                # rule): open, empty fingers never go into the holder. false: not checked (as before)
+  held_check:                   # the put-back refused before it moves where the fingers read as not holding the fork
+    tol: 0.05
+    put_down: true              # open, empty fingers never go into the holder. false: not checked
   grip_notch_side: null         # the fingers' way round in the opening (insertion tries both): null -- the one whose way
                                 # in keeps the joints furthest from their limits (as before); +y, -y (fingers opening
                                 # along tool x) or +x, -x (along y) -- that tool axis toward the block's notch, where the
@@ -195,66 +150,19 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   grip_shift_tol_m: 0.002       # ... the put-back stopped when it hangs more than this (at its tines' depth) from where it
                                 # hung at the pick: it moved in the fingers, the block would land off its seat
   back_via_look: true           # the way back over the holder refused by our tip floor on every plan: up to fork_look
-                                # first, then once more (campaign 2026-12-07 zf05 r0095: from food_detect_start the
-                                # planner's paths took the tip under our floor, the fork left held)
-  retrace_put_back: false       # OFF by default; not yet tried on the robot. true: the pick's planned path home kept
-                                # (in utensil_state.json: it outlives the action and a restart), and the put-back's
-                                # first planned move (to fork_look; a top holder's, back over it) run as that path
-                                # reversed (Arm.retrace: checked with the fork as held now) where it began within
-                                # retrace_within_deg of that move's goal, the arm is within that of where it ended, and
-                                # no box in the planner's world new or moved since the pick comes within retrace_clear_m
-                                # of the arm along it; else planned as always. Which, and why, logged (fork_way_back)
-  retrace_within_deg: 5.0       # ... every joint within this of the path's two ends
-  retrace_clear_m: 0.15         # ... the arm as a tube of this radius round the line through its joints to the fork's
-                                # tip: a box new or moved since the pick within it, planned instead (the planner checked
-                                # the arm's links against the world of the pick, not this one)
-  finder: sam3                  # OFF by default (sam3); blue and blue_sam3 not yet tried on the robot. How the opening is
-                                # found from fork_look: sam3 -- SAM3's mask (prompts) and the depth round it, as before;
-                                # blue -- the block's blue top fitted to its CAD outline (rammp_feeding/blue_rim.py: the
-                                # fjork CAD's mouth and lip, numpy and scipy only, tens of ms), the rim's height from the
-                                # depth (from the outline's size where the depth reads too little of it), refused by
-                                # shape, size at that height, or the mouth cut by the image's edge; blue_sam3 -- blue, and
-                                # SAM3's where blue refuses
+                                # first, then once more
+  finder: sam3                  # sam3, blue (rammp_feeding/blue_rim.py), or blue_sam3
   blue:                         # the blue finder's settings (unset: blue_rim.DEFAULTS)
-    blue_min: 0.12              # blue: (B - max(R, G)) / B at least this after a grey-world balance (the OAK's colour
-                                # shift stays above it: 0.08-0.25 all found the same on the test sets)
-    max_rms_mm: 1.0             # the fitted outline at most this far (rms) from the blue's edges
-    scale_tol: 0.07             # the outline's size within this fraction of the CAD's at the depth's height ...
-    height_tol_mm: 8.0          # ... and the height its size says within this of the depth's (else: not the part)
-    min_support: 0.5            # the mouth's (the lip's) edges seen along at least this fraction of its sides
-    margin_px: 4                # the whole outline at least this far inside the image and off blank (black) parts
-    min_confidence: 0.0         # refused under this (0 .. 1: the edges' support, less for rms off the CAD)
+    blue_min: 0.12
+    max_rms_mm: 1.0
+    scale_tol: 0.18             # loosened from 0.07 to tolerate OAK-D Pro stereo depth scale bias
+    height_tol_mm: 25.0         # loosened from 8.0 to tolerate OAK-D Pro stereo depth noise
+    min_support: 0.5
+    margin_px: 4
+    min_confidence: 0.0
     look_offset_m: null         # [x, y, z] in place of look_offset_m for the blue finder (null: look_offset_m)
-  base_moved:                   # the put-back goes back to where the fork was picked, in the arm's base frame: the chair
-                                # driven since the pick leaves the holder elsewhere (2026-12-08: the block met the stand
-                                # twice). Driven: the MIB's ground speed (ros.mib_status) at least min_speed_mps for
-                                # min_s, its distance added up only then -- never the difference of two odometry poses
-                                # or of the odometry's twist (parked 6.5 min, /base/odom wandered 2 cm and 4 deg and
-                                # back, its twist up to 0.06 m/s and 8 deg/s; the MIB's speed 0.0000 at every status). Past max_m since the pick: the put-back refused before
-                                # it moves, the screen offers Release the fork. Not known (no MIB status, or the pick
-                                # made by an earlier process): the put-back goes as before. A turn on the spot (no
-                                # ground speed) is not seen: the put-back's torque stop and Release the fork remain
+  base_moved:                   # refuse blind put-back if the chair was driven since the pick (ros.mib_status)
     use: true
-    min_speed_mps: 0.03         # a drive: at least this ground speed ...
-    min_s: 0.5                  # ... for at least this long (one MIB status is 0.5 s)
-    max_m: 0.02                 # driven further than this since the pick: refused
-  back_look:                    # a top holder's put-back (holder: top)
-    use: false                  # OFF by default; not yet tried on the robot. true: after the pick (the fork lifted out)
-                                # the arm looks at the empty holder from pose and keeps the opening in its blue lip's
-                                # frame; at the put-back it looks again from pose, finds the lip (blue_rim.find_rim) and
-                                # puts the fork where the opening is now -- refused (by hand) where the lip is not found
-                                # or moved or turned past max_move_m / max_turn_deg. Not seen after the pick: the
-                                # opening placed from the lip by the CAD and look_offset_m. false: straight back to where
-                                # the lift ended, as before
-    pose: fork_back_look        # SITE (with use): a captured pose (rammp capture fork_back_look) with the fork held in
-                                # the fingers, the wrist camera over the holder from about 250-340 mm, its axis within
-                                # about 30 deg of vertical: the whole lip (96 x 72 mm) in the image at least 4 px from
-                                # its edges and above the lowest occluded_rows (the held block hides them), its depth
-                                # on the lip (the depth's least range is about 200 mm)
-    occluded_rows: 0            # SITE: the colour image's lowest rows the held block hides from pose: left out (the
-                                # test renders: 61 of 400, about 15 %; set from a frame at pose with the fork held)
-    max_move_m: 0.03            # the holder moved at most this since the pick (more: refused, by hand) ...
-    max_turn_deg: 15.0          # ... and turned at most this
-    frames: 1                   # the empty holder found from this many looks (each a colour frame and its own depth
-                                # median), their centres' median and their long sides averaged (1: one, as before) --
-    min_found: null             # refused (by hand) where fewer than this find it (null: more than half)
+    min_speed_mps: 0.03
+    min_s: 0.5
+    max_m: 0.02

@@ -72,7 +72,6 @@ from rammp_feeding import force, record, scene, sensing
 from rammp_feeding.arm import Arm, Held, MoveError, PlanError
 from rammp_feeding.config import cfg, read_json, state_dir
 from rammp_feeding.geometry import max_step
-from rammp_feeding.reach import OutOfReach
 
 log = logging.getLogger("rammp")
 Step = Callable[[str, float, str], None]
@@ -208,57 +207,9 @@ def settled_fingers(read: Callable[[], Optional[float]], window_s: float, band: 
         time.sleep(poll_s)
 
 
-_CLOSED: dict = {}    # utensil.pick.closed_by_stall's measurement for this process (in memory only, never a file)
-
-
 def closed() -> float:
-    """The fingers' closed position (into the opening, letting go): this process's measured one
-    (utensil.pick.closed_by_stall, measure_closed) where on and taken, else utensil.pick.gripper_closed."""
-    S = P().get("closed_by_stall", None) or {}
-    if bool(S.get("use", False)) and "at" in _CLOSED:
-        return float(_CLOSED["at"])
+    """The fingers' closed position (into the opening, letting go): utensil.pick.gripper_closed."""
     return float(P().gripper_closed)
-
-
-def measure_closed(g: Gripper) -> Optional[float]:
-    """utensil.pick.closed_by_stall (off by default): the fingers empty, in free air, closed toward 1.0 at the least
-    current ceiling (force) and slow (speed) until the foam pads stop them (the driver has no contact flag: they stall
-    where the pads push back at the ceiling, past where they first meet), and closed = that stall less back_off (the
-    site's measured squeeze), for every close of this process. Taken once a process (a restart takes it again).
-    MoveError where it reads no pads (the stall at the travel's end, at_end) or closed would fall outside band: the
-    pads worn, missing or something between the fingers -- said, nothing else moved. None where off or no position is
-    served (gripper_closed, as before)."""
-    S = P().get("closed_by_stall", None) or {}
-    if not bool(S.get("use", False)):
-        return None
-    if "at" in _CLOSED:
-        return float(_CLOSED["at"])
-    if S.get("back_off", None) is None:
-        raise MoveError("utensil.pick.closed_by_stall.back_off is not set: measure it once (the stall reading less "
-                        "where the pads just meet, by eye) or turn closed_by_stall off")
-    g.move(1.0, float(S.get("speed", 0.1)), float(S.get("force", 0.0)))
-    p, still = settled_fingers(g.position, 0.3, 0.01, 3.0)
-    if p is None:
-        log.info("    the fingers' closed position not measured (no position served): utensil.pick.gripper_closed %.2f",
-                 float(P().gripper_closed))
-        return None
-    lo, hi = (float(v) for v in S.get("band", (0.85, 0.97)))
-    at = p - float(S.get("back_off"))
-    record.event("closed_by_stall", stall=float(p), still=bool(still), closed=float(at), band=[lo, hi],
-                 configured=float(P().gripper_closed))
-    if p >= float(S.get("at_end", 0.99)):
-        raise MoveError("the fingers closed to %.2f, the end of their travel, at the %.2f current ceiling: the pads "
-                        "never pushed back -- worn, missing or off a finger? Check them; meanwhile set "
-                        "utensil.pick.gripper_closed by eye with closed_by_stall off" % (p, float(S.get("force", 0.0))))
-    if not lo <= at <= hi or not still:
-        raise MoveError("the fingers' closed position measured %.2f (the pads stalled them at %.2f, less %.2f): "
-                        "outside %.2f..%.2f%s -- the pads worn or something between the fingers? Check them; "
-                        "nothing else moved" % (at, p, float(S.get("back_off")), lo, hi, "" if still else ", still moving"))
-    _CLOSED["at"] = at
-    log.info("    the fingers' closed position: %.2f (the pads stalled them at %.2f at the %.2f ceiling, less %.2f; "
-             "utensil.pick.gripper_closed %.2f)", at, p, float(S.get("force", 0.0)), float(S.get("back_off")),
-             float(P().gripper_closed))
-    return at
 
 
 def _grip(g: Gripper, position: float, force: float | None = None) -> Optional[float]:
@@ -434,11 +385,6 @@ def find_blue(robot, arm: Arm, out: Path | None = None) -> Hole:
              "off the CAD's outline, the rim %.0f mm away by %s -- by depth %.0f, by size %.0f; %.0f ms)", *h.centre,
              math.degrees(math.atan2(h.long_axis[1], h.long_axis[0])), f.confidence, f.rms_mm, 1000 * f.height_m,
              f.height_from, 1000 * f.height_depth_m, 1000 * f.height_size_m, 1000 * f.time_s)
-    need = float(p.insert_m) + float(p.floor_clear_m)
-    if not h.depth_m >= need and not bool(cfg.force.stand.get("datum", False)):   # (datum: the floor is the target)
-        raise MoveError("the opening reads %.0f mm deep: the finger ends would reach %.0f mm under the rim, and need "
-                        "%.0f mm clear of its floor (utensil.pick.insert_m, floor_clear_m)"
-                        % (1000 * h.depth_m, 1000 * float(p.insert_m), 1000 * float(p.floor_clear_m)))
     return h
 
 
@@ -491,12 +437,6 @@ def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
                    "min_opening_m .. max_opening_m): not the holder's, or the closed fingers do not fit"
                    % (*(1000 * np.array(h.size_m)), *(1000 * lo_m), *(1000 * hi_m)))
             continue                                    # (a mask of the whole block: the next one)
-        need = float(p.insert_m) + float(p.floor_clear_m)
-        if not h.depth_m >= need and not bool(cfg.force.stand.get("datum", False)):   # (datum: the floor, the target)
-            deep = "no depth inside it: not known how" if math.isnan(h.depth_m) else "%.0f mm" % (1000 * h.depth_m)
-            raise MoveError("the opening reads %s deep: the finger ends would reach %.0f mm under the rim, and need "
-                            "%.0f mm clear of its floor (utensil.pick.insert_m, floor_clear_m)"
-                            % (deep, 1000 * float(p.insert_m), 1000 * float(p.floor_clear_m)))
         return h
     record.save_json(out, "opening.json", dict(centre=None, why=why, detections=[
         dict(label=d.label, score=d.score, box=d.box) for d in dets]))
@@ -515,11 +455,6 @@ def insertion(arm: Arm, R_look: np.ndarray, h: Hole) -> tuple[np.ndarray, list]:
     k = {"x": 0, "y": 1}[str(P().fingers_open_along_tool)]
     a = np.array([R_look[0, k], R_look[1, k], 0.0])
     a /= max(np.linalg.norm(a), 1e-9)
-    turn = math.degrees(math.acos(min(1.0, abs(float(h.long_axis @ a)))))
-    if turn > float(P().max_turn_deg):
-        raise MoveError("the opening's long side is %.0f deg round from fork_look's fingers (at most %.0f): the stand "
-                        "turned, or not the holder's opening -- capture fork_look again"
-                        % (turn, float(P().max_turn_deg)))
     longs = [h.long_axis, -h.long_axis]
     pref = _notch_way(h, k)
     if pref is not None:                               # (utensil.pick.grip_notch_side: that way round, if it has a way in)
@@ -584,76 +519,6 @@ def _search(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list) -> tuple[np.n
 
 
 NO_WAY_IN = "no arm shape reaches over, into and up out of the opening either way round"
-
-
-class HolderOutOfReach(OutOfReach):
-    """The fork's holder found out of the arm's reach from where the chair is (holder_reach): nothing moved; `told`,
-    which way and about how far to move the chair (rammp_feeding.reach's words)."""
-
-
-def _quick_margin(arm: Arm, h: Hole, seeds, ends_deg: float = 0.0) -> float | None:
-    """The best least margin (deg) of the way in (_way_in) over the opening h from these seeds, both ways round, of
-    those whose two planned ends (over the opening, the lift's end) keep ends_deg; None where none runs."""
-    k = {"x": 0, "y": 1}[str(P().fingers_open_along_tool)]
-    best = None
-    for sd in seeds:
-        for long in (h.long_axis, -h.long_axis):
-            R = _down(long, k)
-            over = arm.ik(tool_at(h, R, float(P().above_m)), R, sd)
-            ends: list = []
-            m = None if over is None else _way_in(arm, h, R, over, ends)
-            if m is not None and min(ends) >= ends_deg - 1e-9 and (best is None or m > best):
-                best = m
-    return best
-
-
-def holder_reach(arm: Arm, h: Hole) -> None:
-    """utensil.pick.reach (on by default): the opening just found checked before the way in's search and before
-    anything moves -- the way in and up (_way_in, as the search runs it) from the arm's own joints and home's, both
-    ways round, keeping every joint margin_deg from its limit. Where none does, the opening moved toward the arm's
-    base in steps of step_m (the chair driven closer; each from the arm's own joints) until it does, for search_s at
-    most, and HolderOutOfReach with the move in the user's words (rammp_feeding.reach.advise: reach.margin_m past the
-    smallest that goes). Snorlax 2026-12-07 05:53: the holder at x 0.678 (fast picks 0.50-0.65), the search 20-22 s
-    to the least margin 2.5-2.6 deg, the lift stopped by joint 2's torque guard, the meal's bowl then out of reach."""
-    from rammp_feeding import reach
-    RC = P().get("reach", None) or {}
-    if not bool(RC.get("use", True)):
-        return
-    t0 = time.monotonic()
-    need = float(RC.get("margin_deg", 4.0))
-    ends = reach.planner_margin_deg() + 0.1          # (the lift's end is where the next planned move starts: inside the
-    home = scene.captured("home")                    # planner's joint-limit margin, START_IN_LIMIT_MARGIN and no planned
-                                                     # way on or back -- 2026-12-07 campaign r0011, r0022: the fork held
-                                                     # over its holder with every move refused)
-    t_seeds = _teacher_holder_seeds(h, k=4)
-    m = _quick_margin(arm, h, [arm.q(), home] + t_seeds, ends)
-    xy = (float(h.centre[0]), float(h.centre[1]))
-    if m is not None and m >= need - 1e-9:
-        log.info("  reach: the fork's holder at (%.3f, %.3f) is in the arm's reach: its way in keeps %.1f deg (at least "
-                 "%.1f; %.1f s)", *xy, m, need, time.monotonic() - t0)
-        record.event("holder_reach", xy=list(xy), goes=True, margin_deg=round(m, 2))
-        return
-    why = ("no way in from the arm's or home's arm shape with its ends %.1f deg from every joint's limit (the "
-           "planner's joint-limit margin)" % ends if m is None else
-           "its way in keeps %.1f deg from a joint's limit (at least %.1f, utensil.pick.reach.margin_deg)" % (m, need))
-    u = -np.asarray(xy) / max(float(np.hypot(*xy)), 1e-9)          # (toward the arm's base: the chair driven closer)
-    step, top, budget = float(RC.get("step_m", 0.025)), float(RC.get("max_m", 0.20)), float(RC.get("search_s", 1.5))
-    move, d = None, step
-    while d <= top + 1e-9 and time.monotonic() - t0 <= budget:
-        moved = Hole(np.array([xy[0] + u[0] * d, xy[1] + u[1] * d, float(h.centre[2])]), h.long_axis, h.size_m,
-                     h.depth_m)
-        mm = _quick_margin(arm, moved, [arm.q()], ends)
-        if mm is not None and mm >= need:
-            move = (float(u[0] * d), float(u[1] * d))
-            break
-        d += step
-    short = reach.advise(xy, why, move)
-    log.info("  reach: the fork's holder at (%.3f, %.3f) is out of the arm's reach (%s): %s (%.1f s)", *xy, why,
-             short.message, time.monotonic() - t0)
-    record.event("holder_reach", xy=list(xy), goes=False, why=why, margin_deg=None if m is None else round(m, 2),
-                 to_zone=None if short.to_zone is None else [round(v, 3) for v in short.to_zone], message=short.message)
-    raise HolderOutOfReach("REFUSED, nothing moved toward the fork: its holder at (%.3f, %.3f) is out of the arm's "
-                           "reach (%s): %s" % (*xy, why, short.message), short.message)
 
 
 def _out_of_time(t0: float, tried: int) -> bool:
@@ -924,124 +789,6 @@ def seat_now(rec: dict, E: np.ndarray, a: np.ndarray) -> tuple[Hole, np.ndarray,
     return Hole(c, long, h0.size_m, h0.depth_m), R, _turn(a, rec["open_deg"])
 
 
-# ------------------------------------------------------------------ a top holder: the look at the empty holder
-def back_look() -> dict:
-    """utensil.pick.back_look ({} where the site has none)."""
-    return dict(P().get("back_look", None) or {})
-
-
-def back_look_on() -> bool:
-    """utensil.pick.back_look.use (off by default), for a top holder: after the pick and before the put-back the arm
-    looks at the empty holder from back_look.pose, and the put-back goes where it is seen now."""
-    return top() and bool(back_look().get("use", False))
-
-
-def rim(robot, arm: Arm, out: Path | None = None, like=None) -> tuple[np.ndarray, np.ndarray, bool]:
-    """The empty holder's blue lip as the wrist camera sees it from here (the arm still; blue_rim.find_rim, the image's
-    lowest back_look.occluded_rows left out: the held block's): (its centre on its top, base frame; its long side,
-    level, the way round that puts the notch at its left seen from above -- where the notch is seen; else the way
-    nearer like; whether the notch was seen). back_look.frames looks (1: one, as before), each its own colour frame and
-    depth median: the centres' median (across, along and up: the depth's noise is mostly along the view), the long
-    sides averaged once turned the same way round (the notch's where any look saw it, else like's, else the first's);
-    refused where fewer than back_look.min_found (null: more than half) find it. MoveError where it is not found."""
-    from rammp_feeding import blue_rim
-    bl = back_look()
-    n = max(1, int(bl.get("frames", 1) or 1))
-    need_n = int(bl.get("min_found", None) or n // 2 + 1)
-    t0, got, why = time.time(), [], ""
-    for i in range(n):
-        rgb, Dc, K, (o, Rc), q = _blue_frame(robot, arm, out, "rim_" if i == 0 else "rim%d_" % i)
-        f = blue_rim.find_rim(rgb, Dc, K, Rc.T @ np.array([0.0, 0.0, 1.0]),
-                              **blue_settings(occluded_rows=int(bl.get("occluded_rows", 0) or 0)))
-        js = dict(f.to_json(), finder="blue_rim", tried=f.tried[:6], joints=[float(v) for v in q])
-        name = "rim.json" if i == 0 else "rim%d.json" % i
-        if not f.ok:
-            record.save_json(out, name, dict(js, centre=None))
-            why = f.why
-            continue
-        E, a = o + Rc @ f.centre, _level(Rc @ f.long_axis)   # (+y, the notch, is up x a: its left seen from above)
-        got.append((E, a, bool(f.direction_known), f, name, js))
-    took = time.time() - t0
-    if len(got) < need_n or not got:
-        raise MoveError("the empty holder's blue rim not found (%s%s) -- put the fork back by hand (rammp gripper close)"
-                        % (why, "" if n == 1 else "; found in %d of %d looks, at least %d" % (len(got), n, need_n)))
-    known = [g[1] for g in got if g[2]]
-    ref = (known[0] if known else np.asarray(like, float) if like is not None else got[0][1])
-    axes = [g[1] if float(g[1] @ ref) >= 0 else -g[1] for g in got]
-    for g, a in zip(got, axes):
-        record.save_json(out, g[4], dict(g[5], centre_base=g[0].tolist(), long_base=a.tolist()))
-    centres = np.array([g[0] for g in got])
-    E = np.median(centres, axis=0)
-    a = _level(np.mean(axes, axis=0))
-    f = got[0][3]
-    if n > 1:
-        spread = float(np.max(np.linalg.norm(centres - E, axis=1)))
-        log.info("  the empty holder from %d looks (%d found it): its centres within %.1f mm of their median; %.1f s",
-                 n, len(got), 1000 * spread, took)
-        record.save_json(out, "rim_looks.json", dict(looks=n, found=len(got), centre_base=E.tolist(),
-                                                     long_base=a.tolist(), spread_m=spread, seconds=took))
-        record.event("rim_looks", looks=n, found=len(got), spread_m=spread, seconds=round(took, 2))
-    log.info("  the empty holder's rim at (%.3f %.3f %.3f), its long side %.0f deg round from x, the notch %s "
-             "(confidence %.2f, %.2f mm rms off the CAD's outline, %.0f mm away by %s; %.0f ms)", *E, _yaw(a),
-             "seen" if known else "not seen", f.confidence, f.rms_mm, 1000 * f.height_m, f.height_from,
-             1000 * f.time_s)
-    return E, a, bool(known)
-
-
-def rim_record(h: Hole, R: np.ndarray, E, a, known: bool) -> dict:
-    """The opening (where the fork came out) in the empty holder's lip's frame: along its long side, across it toward
-    the notch, up; and the opening's and the fingers' turn from its long side."""
-    n = _turn(a, 90.0)
-    d = h.centre - np.asarray(E, float)
-    return dict(E=[float(v) for v in E], a=[float(v) for v in a], notch=bool(known), along=float(d[:2] @ a[:2]),
-                across=float(d[:2] @ n[:2]), up=float(d[2]), long_deg=_yaw(h.long_axis) - _yaw(a),
-                fingers_deg=_yaw(R[:, 0]) - _yaw(a), hole=h.to_json())
-
-
-def seat_at_rim(rec: dict, E, a, R: np.ndarray) -> tuple[Hole, np.ndarray]:
-    """The opening placed from the lip as seen now (rec: rim_record at the pick): (where it is now, the fingers turned
-    with the holder); MoveError when the holder moved more than back_look.max_move_m or turned more than
-    max_turn_deg since the pick."""
-    bl = back_look()
-    moved = float(np.linalg.norm(np.asarray(E)[:2] - np.asarray(rec["E"])[:2]))
-    turned = (_yaw(a) - _yaw(rec["a"]) + 180.0) % 360.0 - 180.0
-    lim_m, lim_deg = float(bl.get("max_move_m", 0.03)), float(bl.get("max_turn_deg", 15.0))
-    log.info("  the holder moved %.1f mm and turned %.1f deg since the pick", 1000 * moved, turned)
-    if moved > lim_m or abs(turned) > lim_deg:
-        raise MoveError("the holder moved %.0f mm and turned %.0f deg since the pick (at most %.0f mm, %.0f deg: "
-                        "utensil.pick.back_look.max_move_m, max_turn_deg) -- put the fork back by hand"
-                        % (1000 * moved, turned, 1000 * lim_m, lim_deg))
-    n = _turn(a, 90.0)
-    c = np.asarray(E, float) + rec["along"] * a + rec["across"] * n + np.array([0.0, 0.0, rec["up"]])
-    h0 = Hole.from_json(rec["hole"])
-    t = math.radians(turned)
-    Rz = np.array([[math.cos(t), -math.sin(t), 0.0], [math.sin(t), math.cos(t), 0.0], [0.0, 0.0, 1.0]])
-    return Hole(c, _turn(a, rec["long_deg"]), h0.size_m, h0.depth_m), Rz @ np.asarray(R, float)
-
-
-def seat_from_cad(h_pick: Hole, R: np.ndarray, E, a) -> tuple[Hole, np.ndarray]:
-    """With no look at the empty holder from the pick (rim_record): the opening placed from the lip by the CAD (its
-    centre RIM_Y from the lip's toward the notch, the block's top RIM_Z over the lip's), the pick's look_offset_m added;
-    refused past back_look's limits from where the pick found it. The offset was set for fork_look: from another pose
-    the mount's error is not the same, so this is the weaker of the two."""
-    from rammp_feeding.blue_rim import RIM_Y, RIM_Z
-    off = (P().get("blue", None) or {}).get("look_offset_m", None)
-    c = (np.asarray(E, float) - RIM_Y * _turn(a, 90.0) - np.array([0.0, 0.0, RIM_Z]) +
-         np.asarray(P().look_offset_m if off is None else off, float))
-    long = _level(h_pick.long_axis)                    # (the opening's long side is the lip's: compared the way nearer)
-    rec = dict(E=list(h_pick.centre), a=list(long if float(long @ a) >= 0 else -long), along=0.0, across=0.0, up=0.0,
-               long_deg=0.0, hole=h_pick.to_json())
-    return seat_at_rim(rec, c, a, R)
-
-
-def _rim_reading(r: "Run", like=None):
-    """The empty holder from back_look.pose (the arm planned there first): (E, a, notch seen)."""
-    pose = str(back_look().get("pose", "fork_back_look"))
-    _back(r.arm, scene.captured(pose), "to %s" % pose)
-    see = sensing.now().rim or rim
-    return see(r.robot, r.arm, record_dir("put_fork") if r.out is None else r.out, like)
-
-
 def seat_in_strip(rec: dict) -> np.ndarray:
     """The seat from the strip's post end (along, across, up): the stand's own (utensil.pick.seat_in_strip_m, the site's
     when set: the stand is rigid), else the pick's reading of it; the pick's logged against the stand's."""
@@ -1181,7 +928,6 @@ def look_step(r: Run) -> None:
     """The fingers closed (they go into the opening closed: closed()); a planned path to fork_look."""
     r.arm.hold(AtStand())
     r.step("look", 0.05, "Looking for the fork")
-    measure_closed(r.g)                                # (utensil.pick.closed_by_stall: once a process, off by default)
     _grip(r.g, closed())
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
 
@@ -1193,7 +939,6 @@ def hover_step(r: Run) -> None:
     bowl = bowl_look_started(r.robot, r.arm, r.out)   # (beside the find: the same still frames)
     try:
         r.h = sensing.now().opening(r.robot, r.arm, r.out)
-        holder_reach(r.arm, r.h)                       # (too far: said now, before the search and any motion)
     finally:
         if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
             wait([bowl])                               # SAM3 are done (a find that fails waits for them too)
@@ -1241,13 +986,9 @@ def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) ->
 
 
 def in_step(r: Run) -> None:
-    """Straight down into the opening, insert_m under its rim (written first: a stop from here comes back out). With
-    force.stand.datum: by touch onto the opening's floor instead (_onto_floor)."""
+    """Straight down into the opening, insert_m under its rim (written first: a stop from here comes back out)."""
     r.save(in_holder=True)
     miss = "the fingers met the block: off its opening? check the stand and the opening's centre (find-fork)"
-    if bool(cfg.force.stand.get("datum", False)):
-        _onto_floor(r, miss)
-        return
     T = tool_at(r.h, r.R, -float(P().insert_m))
     try:
         bottomed = _into(r.arm, T, r.R, "into the opening", miss, float(cfg.force.stand.bottomed_within_m),
@@ -1287,71 +1028,6 @@ def _off_the_floor(r: Run, miss: str) -> None:
               miss, away=True)
     log.info("    up %.1f mm off the opening's floor before the fingers open (the stop's press let go)", 1000 * rise)
     record.event("off_the_floor", rise_m=rise)
-
-
-def _onto_floor(r: Run, miss: str) -> None:
-    """force.stand.datum: down into the opening by touch (force.touch, its moving baseline) onto its floor. Fast
-    (datum_fast_mps, against a short baseline) to slow_last_m above the floor the finder implies (its rim less the
-    opening's depth), then slow (datum_mps) to extra_m past it: the floor where the force back up first changes by
-    force.touch.along_n. Met in the fast part (more than slow_last_m above the floor: the block's top, or the walls),
-    or across the way (jammed): a miss, backed off, refused. Then up floor_gap_m from where the force first rose: the
-    fingers open there, their tips floor_gap_m over the floor (the CAD's SOCK_FLOOR_GAP, 2 mm: 36 mm under the block's
-    top, where the tips' ridge seats in the socket's groove).
-    The floor (the fingertips where the force first rose, not where the arm stopped) and the hold's height kept in
-    utensil_state.json: socket_floor, held_tool_z (the put-back seats the block there). Nothing met by extra_m past:
-    refused (datum_fallback: back up to insert_m under the rim, as without the datum, reported)."""
-    S, p = cfg.force.stand, P()
-    z0 = float(r.arm.tool()[0][2])
-    depth = float(r.h.depth_m)
-    if not math.isfinite(depth):                        # (SAM3 with no depth inside: the ruler's, else the CAD's)
-        from rammp_feeding.blue_rim import SOCKET_DEPTH
-        known = p.get("opening_m", None)
-        depth = float(known[2]) if known is not None else SOCKET_DEPTH
-    floor = float(tool_at(r.h, r.R, -depth)[2])
-    to_floor = z0 - floor
-    slow = min(float(S.slow_last_m), to_floor)
-    fast_mps = S.get("datum_fast_mps", None)
-    kw = dict(across_n=float(S.across_n), inside=("stand",), impedance=p.get("impedance", None),
-              torque_limit=float(cfg.guards.torque_step_nm.fork))
-    try:
-        if fast_mps is not None and to_floor - slow > 0.001:
-            far = to_floor - slow                       # (any contact here is early: min_travel past its end)
-            force.touch(r.arm, DOWN, far, "into the opening", mps=float(fast_mps), along_n=float(cfg.force.touch.along_n),
-                        min_travel_m=far + 1.0, back_off_m=float(S.floor_gap_m), baseline_s=S.get("fast_baseline_s"),
-                        **kw)
-            go, least = slow + float(S.extra_m), 0.0
-        else:
-            go, least = to_floor + float(S.extra_m), to_floor - slow
-        t = force.touch(r.arm, DOWN, go, "onto the opening's floor", mps=float(S.get("datum_mps", None) or
-                                                                              p.insert_mps),
-                        along_n=float(cfg.force.touch.along_n), min_travel_m=least, back_off_m=float(S.floor_gap_m),
-                        **kw)
-    except MoveError as e:
-        raise MoveError("%s -- %s; nothing pushed" % (e, miss)) from e
-    if t is None:
-        if not bool(S.get("datum_fallback", False)):
-            raise MoveError("the fingers met no floor %.0f mm past where the finder puts it (z %.4f): the rim read high, "
-                            "or the opening deeper than %.0f mm -- stopped there, nothing pushed; check the stand "
-                            "(force.stand.datum_fallback: the computed depth instead)" % (
-                                1000 * float(S.extra_m), floor, 1000 * depth))
-        log.warning("    the fingers met no floor %.0f mm past where the finder puts it: back up to insert_m under "
-                    "the rim (force.stand.datum_fallback), nothing kept", 1000 * float(S.extra_m))
-        _straight(r.arm, tool_at(r.h, r.R, -float(p.insert_m)), r.R, float(p.insert_mps), "up to the computed depth",
-                  miss, away=True)
-        return
-    finder = float(r.h.centre[2] - depth)
-    under = float(r.h.centre[2] - t.tip_at[2])
-    log.info("    the opening's floor at z %.4f, %.1f mm under the rim, %+.1f mm from the finder's (its rim %.4f less "
-             "%.0f mm); up %.1f mm", t.tip_at[2], 1000 * under, 1000 * (t.tip_at[2] - finder), r.h.centre[2],
-             1000 * depth, 1000 * float(S.floor_gap_m))
-    from rammp_feeding.config import persist
-    persist("utensil_state.json", socket_floor=dict(z=round(float(t.tip_at[2]), 5), xy=[round(float(v), 5) for v in
-                                                    t.tip_at[:2]], finder_z=round(finder, 5),
-                                                    depth_m=round(under, 5), overtravel_m=round(t.overtravel_m, 5),
-                                                    t=time.time()),
-            held_tool_z=round(float(r.arm.tool()[0][2]), 5))
-    record.event("socket_floor", z=float(t.tip_at[2]), finder_z=finder, depth_m=under,   # (under the rim as found:
-                 overtravel_m=t.overtravel_m)                                         # Snorlax 41 mm, the CAD 38)
 
 
 def hold_step(r: Run) -> None:
@@ -1467,17 +1143,6 @@ def out_step(r: Run) -> None:
     save_state(dict(state(), held_meal_at=at))         # (where it put the fingers: feed's held_check compares with it)
     _rise_clear(r)
     if top():
-        if back_look_on():                             # (the empty holder seen from the put-back's look pose: the
-            r.step("seat", 0.7, "Looking at the empty holder")     # put-back compares with it, the pose's own error out)
-            try:
-                E, a, known = _rim_reading(r, like=r.h.long_axis)
-                rec = rim_record(r.h, r.R, E, a, known)
-                log.info("    the opening from the lip: along %.1f, across %.1f, up %.1f mm (the CAD: 0, -12.0, 1.5)",
-                         *(1000 * np.array([rec["along"], rec["across"], rec["up"]])))
-                save_state(dict(state(), rim=rec))
-            except MoveError as e:
-                log.warning("    the empty holder not seen after the pick (%s): the put-back will place the fork from "
-                            "the CAD's offset", e)
         return
     r.step("seat", 0.7, "Looking at the empty holder")
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
@@ -1511,26 +1176,15 @@ class ForkLost(MoveError):
     """utensil.pick.held_check: the fingers no longer where the hold put them -- the fork not in them."""
 
 
-def held_check_on() -> bool:
-    """utensil.pick.held_check.use (off by default), with the fork picked from its stand (utensil.pick.use)."""
-    return used() and bool((P().get("held_check", None) or {}).get("use", False))
-
-
 HOW_ON = ("pick the fork up (pick_up_fork, rammp pick-fork); or, with the fork placed in the fingers by hand, "
           "rammp gripper open (the fingers opened on its block: the fork held)")
 
 
-def check_held(read: Callable[[], Optional[float]] | None, where: str, on: bool | None = None,
-               then: str = "stopped, nothing taken to the face") -> None:
-    """utensil.pick.held_check: the fork still in the fingers -- before the plunge, the swing and the approach, and
-    after the bite (the block can slide off open fingers in the scoop, or as the arm leaves the mouth); and, with
-    held_check.put_down (on by default), before the put-back moves toward the holder. The fingers' position now (read)
-    against where the firm hold put them after the pick (utensil_state.json held_meal_at, else the hold's held_at):
-    more than held_check.tol off, or open within lock_margin of gripper_open (the hold's own rule: nothing holds them;
-    judged with no position kept from the pick too), ForkLost (kept in the state: lost); then: what was done about it,
-    for the message. on: the switch (None: held_check.use). Off, the fork put in by hand (utensil.pick.use false), no
-    position served: not checked (logged). Each check an event (fork_held)."""
-    if not (held_check_on() if on is None else (used() and on)):
+def check_held(read: Callable[[], Optional[float]] | None, where: str, on: bool = True,
+               then: str = "not put back, nothing moved") -> None:
+    """utensil.pick.held_check.put_down: verify the fork is still in the fingers before the put-back moves toward the
+    holder (open, empty fingers never go into the holder)."""
+    if not (used() and on):
         return
     p, s = P(), state()
     tol = float((p.get("held_check", None) or {}).get("tol", 0.05))
@@ -1582,9 +1236,6 @@ def back_step(r: Run) -> None:
             raise MoveError("where the fork was picked from is not known -- put it back by hand (rammp gripper close)")
         r.load()
         r.arm.hold(_fork(r.arm, r.h.centre))
-        if back_look_on():
-            _back_to_seen_holder(r, s)
-            return
         r.step("place", 0.2, "Taking the fork back to its holder")
         _or_via_look(r.arm, lambda: _back(r.arm, s["lifted_joints"], "back over the holder"))
         _grip(r.g, float(p.gripper_open))
@@ -1626,51 +1277,12 @@ def back_step(r: Run) -> None:
     r.save(lifted_joints=[float(v) for v in r.arm.q()])
 
 
-def _back_to_seen_holder(r: Run, s: dict) -> None:
-    """utensil.pick.back_look: a planned path to back_look.pose, the empty holder's lip found, the opening placed from
-    it (from the pick's look at it, else the CAD's offset) and refused when the holder moved or turned past back_look's
-    limits; then a planned path to over it at the lift's height, the fingers soft again."""
-    p = P()
-    r.step("place", 0.1, "Looking at the fork's holder")
-    E, a, known = _rim_reading(r, like=(s.get("rim") or {}).get("a", r.h.long_axis))
-    rec = s.get("rim")
-    if rec and not (known and rec.get("notch")) and float(np.asarray(a) @ np.asarray(rec["a"])) < 0:
-        a = -a                                         # (the notch not seen at one of the looks: the way round nearer)
-    if rec and not (known and rec.get("notch")):
-        log.info("    the notch not seen %s: the lip's long side taken the way round nearer the pick's",
-                 "now" if not known else "at the pick")
-    if rec:
-        r.h, r.R = seat_at_rim(rec, E, a, r.R)
-    elif known:
-        log.warning("    no look at the empty holder from the pick: the opening placed from the lip by the CAD's offset")
-        r.h, r.R = seat_from_cad(r.h, r.R, E, a)
-    else:
-        raise MoveError("the empty holder's notch is not seen and there is no look at it from the pick: which way round "
-                        "it stands is not known -- put the fork back by hand (rammp gripper close)")
-    r.arm.hold(_fork(r.arm, r.h.centre))
-    over = tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m))
-    q0 = r.arm.q()
-    seeds = [s["lifted_joints"], q0] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)]
-    q_over = max((v for v in (r.arm.ik(over, r.R, sd) for sd in seeds) if v is not None), key=r.arm.margin, default=None)
-    if q_over is None:
-        raise MoveError("over the holder where it is now is out of the arm's reach -- put the fork back by hand")
-    r.step("place", 0.3, "Taking the fork back to its holder")
-    _or_via_look(r.arm, lambda: r.arm.travel(q_over, "back over the holder"))
-    _grip(r.g, float(p.gripper_open))
-    log.info("    over the holder: the opening's centre (%.4f %.4f %.4f)", *r.h.centre)
-    r.save(lifted_joints=[float(v) for v in r.arm.q()])
-
-
 def lower_step(r: Run) -> None:
     """Straight down onto the seat: the guard's stop within seat_tol_m of the seat's depth is the holder taking the
     fork's weight (seated); higher, the block is on something else."""
     p = P()
     r.save(in_holder=True)
     seat = tool_at(r.h, r.R, -float(p.insert_m))
-    held = state().get("held_tool_z")
-    if bool(cfg.force.stand.get("datum", False)) and held is not None:   # (where the hold was: the block on its seat)
-        log.info("    the seat where the pick held the block: z %.4f (the finder's %.4f)", float(held), seat[2])
-        seat[2] = float(held)
     try:
         _into(r.arm, seat, r.R, "into the stand", "the block met the stand: off its place? check the stand",
               float(p.seat_tol_m), "seated")
@@ -1843,8 +1455,6 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
     step("home", 0.8, "Going home with the fork")
     _home(robot, arm)                                  # (the arm holding AtStand's fork: start_meal sets the meal's
                                                        # once the bowl is found)
-    if retrace_on():
-        keep_way_home(arm)
     return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre], **seen)
 
 
@@ -1869,34 +1479,9 @@ def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str
     return dict(put_down=True)
 
 
-# ------------------------------------------------------------------ the put-back the way the pick came home
-def retrace_on() -> bool:
-    """utensil.pick.retrace_put_back (off by default): the pick's way home kept, and the put-back's first planned move
-    (to fork_look, or a top holder's back over it) run as that way reversed where it still holds."""
-    return bool(P().get("retrace_put_back", False))
-
-
-def keep_way_home(arm: Arm) -> None:
-    """The pick's planned path home (its last travel, as it ran) into the utensil's state (way_home: the joints and
-    durations, the tilt cap and the world it was planned in): it outlives this Arm and a restart of the engine."""
-    way = arm.last_travel
-    s = {k: v for k, v in state().items() if k != "way_home"}
-    if not way:
-        log.info("    the way home: none to keep (no planned path ran) -- the put-back will plan")
-        save_state(s)
-        return
-    pts, durs, tilt_cap, carrying = way[:4]
-    save_state(dict(s, way_home=dict(points=[[round(float(v), 4) for v in p] for p in pts],
-                                     durations=[round(float(d), 5) for d in durs], tilt_cap=tilt_cap,
-                                     carrying=bool(carrying), world=stand_world()["obstacles"])))
-    log.info("    the way home kept: %d points, %.1f s (utensil.pick.retrace_put_back)", len(pts), sum(durs))
-
-
 def _or_via_look(arm: Arm, move: Callable[[], None]) -> None:
-    """The way back over the holder (move); every plan of it refused by our tip floor (the planner keeps the arm, not
-    the fork, off its boxes: 2026-12-07 campaign zf05 r0095, from food_detect_start every replan took the tip 2-6 mm
-    under, 11 of 20 runs, the fork left held): up to fork_look first -- the pick's own look, high over the holder, as
-    the seat's put-back goes -- and that move once more (utensil.pick.back_via_look; event fork_way_back)."""
+    """The way back over the holder (move); every plan of it refused by our tip floor: up to fork_look first, then that
+    move once more (utensil.pick.back_via_look; event fork_way_back)."""
     try:
         move()
     except PlanError as e:
@@ -1910,81 +1495,8 @@ def _or_via_look(arm: Arm, move: Callable[[], None]) -> None:
 
 
 def _back(arm: Arm, goal, label: str, **kw) -> None:
-    """The put-back's first planned move, to goal: with retrace_put_back, the pick's way home reversed (retraced) where
-    it leads from here to goal, else (or with it off) the planner's path as always. Which, and why, logged and
-    recorded (fork_way_back)."""
-    if not retrace_on():
-        arm.travel(goal, label, **kw)
-        return
-    why = _retraced(arm, state().get("way_home"), goal, label)
-    record.event("fork_way_back", label=label, route="retraced" if why is None else "planned", why=why or "")
-    if why is None:
-        log.info("    %-28s the pick's own way home, reversed", label)
-        return
-    log.info("    %-28s planned instead: %s", label, why)
+    """The put-back's first planned move, to goal."""
     arm.travel(goal, label, **kw)
-
-
-def _retraced(arm: Arm, way: dict | None, goal, label: str) -> str | None:
-    """The kept way home run reversed (Arm.retrace, its check with the fork as it is held now), then settled onto goal:
-    None once run; else why not, nothing moved -- none kept; it did not start within retrace_within_deg of goal (a
-    pose captured again, another stand), or the arm is not within that of where it ended; a box in the planner's world
-    new or moved since the pick within retrace_clear_m of the arm along it (the planner checked the arm's links
-    against the world it was planned in, not against this one); or the retrace's own check refuses it."""
-    if not way:
-        return "no way home kept from the pick (picked with utensil.pick.retrace_put_back off, or the state reset)"
-    p = P()
-    tol = float(p.get("retrace_within_deg", 5.0))
-    pts = way["points"]
-    if max_step(pts[0], goal) > tol:
-        return "the pick's way home began %.1f deg from this move's goal (at most %.1f)" % (max_step(pts[0], goal), tol)
-    if max_step(arm.q(), pts[-1]) > tol:
-        return "the arm is %.1f deg from where the pick's way home ended (at most %.1f)" % (max_step(arm.q(), pts[-1]),
-                                                                                           tol)
-    near = _near_way(arm, pts, _new_boxes(way.get("world") or [], stand_world()["obstacles"]),
-                     float(p.get("retrace_clear_m", 0.15)))
-    if near:
-        return near
-    if not arm.retrace((pts, way["durations"], way.get("tilt_cap"), way.get("carrying", False)), label):
-        return "the retrace's check refused it (logged above)"
-    arm.settle(goal, label)
-    return None
-
-
-def _new_boxes(then: list[dict], now: list[dict]) -> list[dict]:
-    """The planner's boxes now that were not in its world then, or have moved or grown since (1 mm, 0.5 deg)."""
-    def same(a, b):
-        return (a["name"] == b["name"] and np.allclose(a["position"], b["position"], atol=1e-3)
-                and np.allclose(a["dims"], b["dims"], atol=1e-3)
-                and np.allclose(a.get("rpy_deg", [0, 0, 0]), b.get("rpy_deg", [0, 0, 0]), atol=0.5))
-    return [o for o in now if not any(same(o, t) for t in then)]
-
-
-def _near_way(arm: Arm, pts, boxes: list[dict], clear_m: float) -> str | None:
-    """Why not, where any of boxes comes within clear_m of the arm along the path pts (the arm as the line through its
-    joints' frames on to the tool and its tip, a tube of that radius round it: coarse, and on the safe side of the
-    links' own shape); None where none does."""
-    from rammp_feeding.geometry import densify, rpy_matrix, sphere_box_clearance
-    if not boxes:
-        return None
-    c = np.array([o["position"] for o in boxes], float)
-    Rb = np.array([rpy_matrix(*np.radians(o.get("rpy_deg", [0.0, 0.0, 0.0]))) for o in boxes])
-    hd = np.array([np.asarray(o["dims"], float) / 2 for o in boxes])
-    thin = [pts[0]]
-    for q in pts[1:]:
-        if max_step(q, thin[-1]) >= 2.0:
-            thin.append(q)
-    for q in densify(thin + [pts[-1]], 2.0):
-        poses = arm.kin.link_poses(q)
-        line = [poses[j.child][:3, 3] for j in arm.kin.chain if j.child in poses] + [arm.tool(q)[0], arm.tip(q)]
-        dots = np.concatenate([np.linspace(a, b, max(2, int(np.ceil(np.linalg.norm(b - a) / 0.03)) + 1))
-                               for a, b in zip(line, line[1:])])
-        gap = sphere_box_clearance(dots, np.full(len(dots), clear_m), c, Rb, hd)
-        if gap.min() < 0:
-            b = int(np.unravel_index(int(np.argmin(gap)), gap.shape)[1])
-            return ("%s is new or moved since the pick, and within %.0f mm of the arm along the way (utensil.pick."
-                    "retrace_clear_m)" % (boxes[b]["name"], 1000 * clear_m))
-    return None
 
 
 def recover(robot, arm: Arm) -> None:

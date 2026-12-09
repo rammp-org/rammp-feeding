@@ -73,6 +73,30 @@ class NoFood(BaseException):
     over the bowl, another piece). A BaseException, as Cancelled is: no handler on the way treats it as a failure."""
 
 
+class _NoFoodTries:
+    """Count user-tapped No food retries within a bite (at most max_tries stabs), avoiding failed spots."""
+
+    def __init__(self, max_tries: int = 3):
+        self.max_tries = max(1, int(max_tries))
+        self.n = 0
+        self.say = ""
+        self.message = ""
+
+    def stabbed(self) -> None:
+        self.n += 1
+
+    def retry(self, xy) -> bool:
+        """Record an empty stab at xy; return True to try another piece, False when max_tries are spent."""
+        from rammp_feeding import perception
+        if xy is not None:
+            perception.avoid(xy)
+        if self.n >= self.max_tries:
+            self.message = "Couldn't pick a piece up after %d tries." % self.n
+            return False
+        self.say = "Trying another piece (%d of %d)" % (self.n + 1, self.max_tries)
+        return True
+
+
 class _BitePress:
     """The delivery's one panel, from the swing to the end of the wait at the mouth, updated in place (RunUI.send on
     the open goal: no new goal, so nothing for the bridge's ~30 ms accept race, #55, to drop). While it is open the
@@ -236,9 +260,6 @@ def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
         return "chair_moved", True
     if isinstance(e, NoWayOver):                     # (the bowl found, the move over it refused: its reach, said so)
         return "bowl_out_of_reach", True
-    from rammp_feeding.fork import HolderOutOfReach
-    if isinstance(e, HolderOutOfReach):              # (the holder found too far: said before the search, nothing moved)
-        return "fork_out_of_reach", True
     if isinstance(e, FileNotFoundError) or "not measured" in str(e) or "not calibrated" in str(e):
         return "not_set_up", False
     if robot_error and isinstance(e, robot_error):
@@ -623,18 +644,12 @@ class Feeding(CapabilityEngine):
             return
         look = bool(cfg.get("reach.before_pick_look", True))
         if short is not None:
-            err = float(cfg.get("reach.before_pick_tolerance_m", 0.0) or 0.0)
-            miss = (float("inf") if short.to_zone is None else
-                    float(np.hypot(*short.to_zone)) - float(cfg.get("reach.margin_m", 0.03)))
-            refused = short.to_zone is None or (not look and miss > err)
-            record.event("reach_before_pick", xy=list(short.xy), miss_m=None if miss == float("inf") else
-                         round(miss, 3), error_m=err, refused=refused, message=short.message, look=look)
+            refused = short.to_zone is None
+            record.event("reach_before_pick", xy=list(short.xy), refused=refused, message=short.message, look=look)
             if refused:
                 raise reach.NoWayOver("REFUSED before the fork was picked, nothing moved: %s" % short.line(),
                                       short.message)
             if not look:
-                log.info("  reach before the pick: %s -- within reach.before_pick_tolerance_m (%.0f mm), the pick goes "
-                         "on and the wrist camera's reading decides", short.line(), 1000 * err)
                 return
         if not look:
             return
@@ -878,14 +893,10 @@ class Feeding(CapabilityEngine):
                 raise
             self._put_back_first(robot, arm, step, e)   # (raises bowl_out_of_reach once the fork is back)
         self._meal = True
-        from rammp_feeding import food_check            # the empty fork's frame at food_detect_start, for the check
-        from rammp_feeding import fork_wiggle, perception
+        from rammp_feeding import food_check, perception
         perception.avoid_clear()                        # (a new meal: no spot where a stab came up empty yet)
         if food_check.on() and getattr(self, "_holding", False) is False:   # (never with a piece on it, or not known)
             food_check.take_reference(robot, arm)
-            if fork_wiggle.on():                        # (the same fork wiggled empty: the check after each lift's
-                step("detect", pct[1], "Checking the empty fork")   # reference; ~1.5 s once a meal)
-                food_check.wiggle_reference(robot, arm)
         else:
             food_check.forget()
         food_check.crops.start(robot, arm, lambda: getattr(self, "_holding", None), record.session("meal"))
@@ -1101,12 +1112,10 @@ class Feeding(CapabilityEngine):
             self._recover(robot, arm, to_bowl=False)
             self._find_bowl(robot, arm, step, (0.01, 0.03))
             found_s = time.time() - t0                      # (taken off the wait for an open mouth: within ~105 s still)
-        from rammp_feeding import fork_wiggle
-        tries, say = fork_wiggle.Tries(), None               # (the bite's stabs: the wiggle's and No food's alike)
+        tries, say = _NoFoodTries(), None
         while True:
             if self._holding:                               # the food still on the fork: present it again
                 self._recover(robot, arm, to_bowl=False)
-                self._wiggle_said = None
             else:
                 if say is not None:
                     step("acquire", 0.25, say)
@@ -1116,8 +1125,8 @@ class Feeding(CapabilityEngine):
                         return {"bite_taken": False, "bowl_empty": True}
                 finally:
                     self._unprepare()                        # (a plan not used: dropped with its view)
-                if poke.on():                                # the fork straight down over the bowl, food on it: the
-                    try:                                     # turn to level and the lift, as the scoop ends today
+                if poke.on():
+                    try:
                         poke.level(arm)
                     except MoveError as e:
                         self._fell_back("pickup_retry", "level", e, robot, arm)
@@ -1150,28 +1159,23 @@ class Feeding(CapabilityEngine):
             ui.moving(message, pct, name)
 
     def _carry_panel(self, step):
-        """The delivery's one panel (_BitePress), open from the swing: No food beside Stop (delivery.no_food.use),
-        the wiggle's unsure said; None with no action's UI."""
-        from rammp_feeding import ui_text
+        """The delivery's one panel (_BitePress), open from the swing: No food beside Stop (delivery.no_food.use);
+        None with no action's UI."""
         from rammp_feeding.config import cfg
         run_ui = getattr(self, "_run_ui", None)
         if run_ui is None:
             return None
-        unsure = getattr(self, "_wiggle_said", None) == "unsure"
-        p = _BitePress(*run_ui, {"ended": "waiting_for_bite", "holding": self._holding, "wiggle": getattr(
-            self, "_wiggle_said", None)}, no_food=bool(cfg.get("delivery.no_food.use", True)), unsure=unsure)
+        p = _BitePress(*run_ui, {"ended": "waiting_for_bite", "holding": self._holding},
+                       no_food=bool(cfg.get("delivery.no_food.use", True)))
         if p.with_no_food:
             self._carry = p
-            p.open(ui_text.UNSURE_CARRY if unsure else CARRY_WORDS["swing"])
+            p.open(CARRY_WORDS["swing"])
         return p
 
     def _no_food(self, robot, arm, step, tries, info) -> str:
         """No food tapped on the way or at the mouth: the arm halted where it was (NoFood); away from the user and back
-        over the bowl (deliver.retract: straight back from in front of the delivery look first -- the back-off, its
-        guards and the person's boxes -- then the planned path), then as a mis-pick (fork_wiggle.Tries: a different
-        piece, the spot remembered, counted against max_tries). Returns the step's words for the next stab, or raises
-        EngineError pickup_empty (the question) when the tries have run out."""
-        from rammp_feeding import deliver as dv, fork_wiggle
+        over the bowl, then try another piece (avoiding this spot), up to tries.max_tries."""
+        from rammp_feeding import deliver as dv
         stage = info.get("stage", "swing")
         log.warning("  [start_meal] No food tapped during the %s -- the arm stopped; back over the bowl", stage)
         carry, self._carry = getattr(self, "_carry", None), None
@@ -1181,98 +1185,26 @@ class Feeding(CapabilityEngine):
         dv.retract(robot, arm)
         self._holding = False
         xy = ((getattr(self, "_last_target", None) or {}).get("piece") or {}).get("xy")
-        what = tries.decide(fork_wiggle.EMPTY, xy, "No food tapped during the %s" % stage, said="no_food")
-        if what == fork_wiggle.GIVE_UP:
+        if not tries.retry(xy):
             self._belief = {"ended": "pickup_empty", "food": False, "stage": "no_food", "message": tries.message}
             raise EngineError("pickup_empty", "No food tapped, %d stab(s) this bite" % tries.n, recoverable=True)
         return tries.say
 
     def _pick_checked(self, robot, arm, step, scene, acquire, back_over, perceive_target, record, fork, MoveError,
                       tries=None) -> bool:
-        """A piece picked up (_pick_up), and with food_check.wiggle on, checked right after the lift (fork_wiggle):
-          food or unsure        -> on to the user (as before)
-          empty                 -> (wiggle.retry) back over the bowl, a different piece stabbed (perception.avoid: the
-                                   failed spot kept clear), no press -- up to wiggle.max_tries stabs a bite; then the
-                                   question, pickup_empty ("Couldn't pick a piece up after 3 tries.")
-          small                 -> (wiggle.top_up) one more piece stabbed onto it, once a bite, then on
-        Each empty stab is a bite_failed event (stage wiggle) and the panel's step says so. True: the bowl is empty
-        (nothing picked up, or nothing more to add). tries: the bite's (fork_wiggle.Tries; No food counts in it)."""
-        from rammp_feeding import fork_wiggle
-        tries, say = tries or fork_wiggle.Tries(), None
-        self._wiggle_said = None
-        while True:
-            if say is not None:
-                step("acquire", 0.25, say)
-            view = self._wrist_view(robot, arm)              # (the wrist camera on the screen: node.wrist_view)
-            try:
-                empty = self._pick_up(robot, arm, step, view, scene, acquire, back_over, perceive_target, record,
-                                      fork, MoveError)
-            finally:
-                if view is not None:
-                    view.close()                             # (closed before the wiggle and the swing)
-            if empty:
-                if tries.topped:                             # (the bowl ran out after a small piece: that piece goes)
-                    log.info("  [start_meal] nothing more to add to the small piece on the fork -- bringing it")
-                    return False
-                return True
-            tries.stabbed()
-            if not fork_wiggle.on():
-                return False
-            xy = ((getattr(self, "_last_target", None) or {}).get("piece") or {}).get("xy")
-            step("acquire", 0.45, "Checking the food is on the fork")
-            try:
-                verdict, n, why = fork_wiggle.check(robot, arm, "lift")
-            except (MoveError, RuntimeError) as e:            # (a guard's stop in the wiggle: as a stopped pick-up)
-                if isinstance(e, MoveError) and arm.fingers_unfit():
-                    raise
-                self._fell_back("pickup_retry", "wiggle", e, robot, arm)
-            if verdict == fork_wiggle.UNSURE:                 # (the wiggle refused or unread: the net's verdict)
-                verdict, why = self._lift_nn(robot, arm, why)
-            self._wiggle_said = verdict                      # (the carry's panel: unsure said)
-            record.event("food_check", after="lift", seen={"food": True, "small": True, "empty": False}.get(verdict),
-                         verdict=verdict, excess_px=n, tries=tries.n, topped=tries.topped)
-            what = tries.decide(verdict, xy, why)
-            if what == fork_wiggle.GO:
-                return False
-            if what == fork_wiggle.GIVE_UP:
-                self._holding = False
-                self._back_over_bowl(robot, arm)              # (where not: the next Feed's pick-up gets it there)
-                self._belief = {"ended": "pickup_empty", "food": False, "stage": "wiggle", "message": tries.message}
-                raise EngineError("pickup_empty", "the fork came up empty %d time(s) (%s)" % (tries.n, why),
-                                  recoverable=True)
-            say = tries.say                                  # (ANOTHER, TOP_UP: back over the bowl, stab again)
-            if what == fork_wiggle.ANOTHER:
-                self._holding = False
-            if not self._back_over_bowl(robot, arm):
-                if what == fork_wiggle.TOP_UP:
-                    return False                             # (can't get back: the small piece goes as it is)
-                raise EngineError("pickup_failed", "the fork came up empty and the arm could not get back over the "
-                                  "bowl", recoverable=False)
-
-    @staticmethod
-    def _lift_nn(robot, arm, wiggle_why: str) -> tuple[str, str]:
-        """The wiggle could not tell at the lift (refused before it moved -- a joint inside its margin -- or its
-        frames unread): food_check.nn's verdict on one wrist frame there instead, with food_check.nn.use (the learned
-        check reads any pose; never moves the arm). (verdict, why): FOOD / EMPTY as the net says, else UNSURE as
-        before. Snorlax 2026-12-07 20:41-20:44: the wiggle refused at 4 of 6 lifts (J6 2.9-4.4 deg from its limit,
-        at least 5.0) and the lift's verdict came from it alone -- unsure, with nn.use on and never asked (event
-        food_check_fallback)."""
-        from rammp_feeding import fork_wiggle, food_check, record
-        from rammp_feeding.config import cfg
-        if not (food_check.on() and bool(cfg.get("food_check.nn.use", False))):
-            return fork_wiggle.UNSURE, wiggle_why
+        """Pick up a piece with the wrist view open; True when the bowl is empty."""
+        tries = tries or _NoFoodTries()
+        view = self._wrist_view(robot, arm)
         try:
-            got = food_check.check(robot, arm, record.here(), after="lift")
-        except Exception as e:  # noqa: BLE001              (never in the way of the meal: unsure, as before)
-            log.warning("  food on the fork at the lift: the net failed too (%s: %s) -- unsure", type(e).__name__, e)
-            return fork_wiggle.UNSURE, wiggle_why
-        v = {food_check.FOOD: fork_wiggle.FOOD, food_check.EMPTY: fork_wiggle.EMPTY}.get(got.verdict,
-                                                                                         fork_wiggle.UNSURE)
-        log.info("  food on the fork at the lift: the wiggle could not tell (%s); the net says %s (%s)", wiggle_why,
-                 v, got.why)
-        record.event("food_check_fallback", after="lift", wiggle_why=wiggle_why, verdict=v, score=got.score,
-                     why=got.why)
-        return v, "%s; the net at the lift: %s (%s)" % (wiggle_why, v, got.why)
+            empty = self._pick_up(robot, arm, step, view, scene, acquire, back_over, perceive_target, record,
+                                  fork, MoveError)
+        finally:
+            if view is not None:
+                view.close()
+        if empty:
+            return True
+        tries.stabbed()
+        return False
 
     def _prepare(self, robot, arm) -> None:
         """acquisition.sequence poke: while the question is on the screen, the next piece found and its poke planned
@@ -1338,16 +1270,12 @@ class Feeding(CapabilityEngine):
             view.aim(target)                                     # (the yellow ring, at once)
         step("acquire", 0.25, "Picking up the food" if view is None else wrist_view.AIMING)
         try:
-            fork.check_held(self._gripper().position, "before the plunge", then="stopped, nothing moved toward the food")
-            arm.fingers = self._gripper().position
             if p is None:
                 p = poke.plan(robot, arm, target)
             poke.run(robot, arm, p, record.stage("acquire"))
         except (fork.ForkLost, fork.LiftRecovered):
             raise
         except (MoveError, RuntimeError, ValueError) as e:           # (refused before moving, or a guard's stop)
-            if isinstance(e, MoveError) and arm.fingers_unfit():
-                raise
             self._fell_back("pickup_retry", "acquire", e, robot, arm)
         return False
 
@@ -1380,13 +1308,10 @@ class Feeding(CapabilityEngine):
             view.aim(target)
         step("acquire", 0.25, "Picking up the food" if view is None else wrist_view.AIMING)
         try:
-            acquire(robot, arm, target, record.stage("acquire"),    # (the fingers' reader: held_check and the
-                    fingers=self._gripper().position)                # pre-check's arm_links; each its switch)
+            acquire(robot, arm, target, record.stage("acquire"))
         except (fork.ForkLost, fork.LiftRecovered):
             raise                                                    # (the fork not in the fingers: the meal ends)
         except (MoveError, RuntimeError, ValueError) as e:           # (refused before moving, or a guard's stop)
-            if isinstance(e, MoveError) and arm.fingers_unfit():     # (the fingers not round the fork: ends)
-                raise
             self._fell_back("pickup_retry", "acquire", e, robot, arm)
         return False
 
@@ -1419,7 +1344,6 @@ class Feeding(CapabilityEngine):
                      bite_timeout_s=float(N.bite_timeout_s), settle_s=float(N.bite_settle_s),
                      step=lambda name: (info.__setitem__("stage", name), step("deliver", *stages[name]),
                                         food_check.note_phase("deliver." + name, stages[name][1])),
-                     fingers=self._gripper().position if fork.held_check_on() else None,
                      say=lambda text: step("deliver", 0.9, text), ask=self._let_go_ask("deliver", 0.9))
 
     def _let_go_ask(self, name: str, pct: float):
@@ -1481,19 +1405,15 @@ class Feeding(CapabilityEngine):
         """What a delivery's end means for the fork and the count, and what the engine believes (self._belief: the
         next question's sentence and default, ui_text.bite_choice)."""
         from rammp_feeding import food_check
-        after = "early_bite" if rc == 0 and info.get("early_bite") else {4: "no_bite", 8: "presentation_refused"}.get(rc)
+        after = {4: "no_bite", 8: "presentation_refused"}.get(rc)
         food_check.note_phase("delivered", "rc %s%s" % (rc, " (%s)" % after if after else ""))   # (the crops' label)
         seen = self._food_on_fork(robot, arm, after) if after else None
-        if after == "early_bite" and seen is True:          # (stopped near the mouth, the food still there: not a bite)
-            self._holding = True
-            self._belief = {"ended": "early_food", "food": True}
-            return {"bite_taken": False, "food_on_fork": True}
         if after == "no_bite" and seen is False:            # (no bite felt, but the food gone: taken)
             rc = 0
-        if rc == 0:                                         # (a bite felt, Got it, or taken early on the way in)
+        if rc == 0:                                         # (a bite felt, Got it, or seen gone by food_check)
             press = getattr(self, "_press", None)
             how = ("got_it" if press is not None and press.pressed == GOT_BUTTON["button_id"] else
-                   "early" if after == "early_bite" else "food_check" if after == "no_bite" else "felt")
+                   "food_check" if after == "no_bite" else "felt")
             self._holding = False
             self._belief = {"ended": "bite", "food": seen, "how": how}
             return {"bite_taken": True}

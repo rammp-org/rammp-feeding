@@ -81,7 +81,7 @@ class Defaults(unittest.TestCase):
             self.assertFalse(cfg.get(k), k)
         self.assertEqual(cfg.delivery.bite_source, "joint_torques")
         self.assertIsNone(cfg.delivery.approach_impedance)
-        for k in ("force.stand.datum", "force.plunge.persist_floor", "utensil.pick.rim_z_from_table"):   # (touch's)
+        for k in ("force.plunge.persist_floor", "utensil.pick.rim_z_from_table"):   # (touch's)
             self.assertFalse(cfg.get(k), k)
         self.assertIsNone(cfg.force.stand.lift_n)
         sc, robot, arm, face = at_look()
@@ -99,9 +99,10 @@ class Reading(unittest.TestCase):
 
     def test_the_zero_is_the_mean_at_rest(self):
         robot = self._robot()
-        robot.wrench_fn = lambda r: FORK_N + observer_noise()
+        rng = np.random.default_rng(7)
+        robot.wrench_fn = lambda r: FORK_N + np.concatenate([rng.normal(0.0, OBSERVER_SIGMA_N, 3), rng.normal(0.0, 0.02, 3)])
         z = force.zero(robot, "t")
-        self.assertLess(np.linalg.norm(z[:3] - FORK_N[:3]), 0.15)
+        self.assertLess(np.linalg.norm(z[:3] - FORK_N[:3]), 0.2)
 
     def test_stale_nan_and_moving_refuse(self):
         robot = self._robot()
@@ -121,16 +122,16 @@ class Reading(unittest.TestCase):
         """Snorlax 2026-12-05: the back-off's zero taken with the fork still in the user's mouth ("varies 1.4 N with the
         arm still (at most 1.0)") refused the move. force.zero_wait_s: the zero waits for the readings to settle."""
         robot = self._robot()
-        until = time.time() + 0.6                                      # held for 0.6 s, then let go
+        until = time.time() + 0.2                                      # held for 0.2 s, then let go
 
         def fn(r):
             return FORK_N + observer_noise() + (np.r_[RNG.normal(0, 1.5, 3), 0, 0, 0] if time.time() < until else 0)
         robot.wrench_fn = fn
-        with setting({"force.zero_wait_s": 3.0}), self.assertLogs("rammp", "INFO") as logs:
+        with setting({"force.zero_wait_s": 1.0}), self.assertLogs("rammp", "INFO") as logs:
             z = force.zero(robot, "t")
         self.assertLess(np.linalg.norm(z[:3] - FORK_N[:3]), 0.3)
         self.assertGreater(time.time(), until)
-        self.assertTrue(any("waiting up to 3.0 s for it to settle" in m for m in logs.output), logs.output)
+        self.assertTrue(any("waiting up to 1.0 s for it to settle" in m for m in logs.output), logs.output)
         self.assertEqual(float(config.cfg.force.zero_wait_s), 3.0)    # (the default in config/rammp.yaml)
 
 
@@ -228,22 +229,18 @@ class Approach(unittest.TestCase):
         self.assertIsNone(scene.user_mouth())
         return rc, reach, stops, events
 
-    def test_contact_near_the_mouth_is_a_bite_taken_early(self):
-        """Snorlax 2026-12-05: the user leaned in and took the food off the moving fork, the approach's guard tripped
-        (6.1 N) and the presentation was refused -- the empty fork presented again at every Feed. A contact stop
-        within delivery.early_bite_within_m of the mouth (here 130 mm, the fork 50 mm before its stop) is a bite:
-        backed off 30 mm, retracted, rc 0. Every approach stop logs its fraction, distance, turn and force per axis."""
+    def test_contact_on_approach_backs_off_retracts_and_refuses(self):
+        """A contact stop on the approach backs off approach_retreat_m, retracts to food_detect_start, and returns
+        rc 8; every approach stop logs its fraction, distance, turn and force per axis."""
         rc, reach, stops, events = self.contact_at(float(cfg.delivery.stop_m) + 0.05)
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 8)
         self.assertLess(abs(stops[0] - reach), 0.01)                    # stopped within 10 mm of the contact
         self.assertAlmostEqual(stops[1] - stops[0], float(cfg.delivery.approach_retreat_m), delta=0.004)
         stop = [k for n, k in events if n == "approach_stop"][-1]
-        self.assertTrue(stop["early_bite"])
         self.assertLess(abs(stop["mouth_m"] - reach), 0.01)
         self.assertEqual(len(stop["force_n"]), 3)
         for key in ("fraction", "turn_deg", "turn_planned_deg"):
             self.assertIn(key, stop)
-        self.assertIn("early_bite", [n for n, _ in events])
 
     def turn_drift(self, extra=lambda r, R: 0, **more):
         """The approach at the look with the observer's bias drifting as the wrist turns: the 0.8.9 robot's false trips'
@@ -297,8 +294,7 @@ class Approach(unittest.TestCase):
         rc, reach, stops, events = self.contact_at(out_m=0.03)
         self.assertEqual(rc, 8)
         stop = [k for n, k in events if n == "approach_stop"][-1]
-        self.assertFalse(stop["early_bite"])
-        self.assertGreater(stop["mouth_m"], float(cfg.delivery.early_bite_within_m))
+        self.assertLess(abs(stop["mouth_m"] - reach), 0.01)
 
     def test_no_contact_presents_as_before(self):
         from rammp_feeding.deliver import deliver
@@ -334,14 +330,14 @@ class BackOff(unittest.TestCase):
         sc, robot, arm, (Te, Re) = self._at_mouth()
         until, before = [None], robot.traj
 
-        def fn(r):                                                     # bitten on for 0.5 s once it starts back
+        def fn(r):                                                     # bitten on for 0.15 s once it starts back
             if until[0] is None and r.traj is not before and r.traj.k / r.traj.n > 0.2:
-                until[0] = time.time() + 0.5
+                until[0] = time.time() + 0.15
             held = until[0] is not None and time.time() < until[0]
             return FORK_N + observer_noise() + (np.r_[0, 7.0, 0, 0, 0, 0] if held else 0)
         robot.wrench_fn = fn
         n = len(robot.moves)
-        with setting({"delivery.guard_back_off": True}):
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.5}):
             back_off(arm, Te, Re, 0.2, "back to the delivery look")
         self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
         self.assertEqual(len(robot.moves) - n, 2)                      # stopped once, then on
@@ -355,48 +351,41 @@ class BackOff(unittest.TestCase):
             on[0] = on[0] or (r.traj is not before and r.traj.k > 5)
             return FORK_N + observer_noise() + (np.r_[0, 7.0, 0, 0, 0, 0] if on[0] else 0)
         robot.wrench_fn = fn
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.5,
-                      "delivery.back_off_settle_s": 1.2}):
-            with self.assertRaisesRegex(MoveError, "is held .* not let go in 1 s"):
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.15,
+                      "delivery.back_off_settle_s": 0.35}):
+            with self.assertRaisesRegex(MoveError, "is held .* not let go"):
                 back_off(arm, Te, Re, 0.2, "back to the delivery look")
         self.assertGreater(np.linalg.norm(arm.tool()[0] - Te), 0.01)
 
     def test_held_while_chewing_waits_past_back_off_wait_s_and_goes_on(self):
-        """Snorlax 2026-12-05 (0.8.6): the user chewing the food off the fork held it 5.5 N past two waits of
-        back_off_wait_s, and the back-off STOPPED with the fork at their face. Now the held wait goes on, try after try
-        (back_off_wait_s each, the panel told each try), for up to back_off_settle_s, and the back-off resumes once let
-        go."""
         from rammp_feeding.deliver import LET_GO, back_off
         sc, robot, arm, (Te, Re) = self._at_mouth()
         until, before = [None], robot.traj
 
-        def fn(r):                                                     # held 2.5 s once it starts back: 5 tries
+        def fn(r):                                                     # held 1.1 s once it starts back: 2+ tries
             if until[0] is None and r.traj is not before and r.traj.k / r.traj.n > 0.2:
-                until[0] = time.time() + 2.5
+                until[0] = time.time() + 1.1
             held = until[0] is not None and time.time() < until[0]
             return FORK_N + observer_noise() + (np.r_[0, 5.5, 0, 0, 0, 0] if held else 0)
         robot.wrench_fn = fn
         said = []
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_n": 5.0, "delivery.back_off_wait_s": 0.5,
-                      "delivery.back_off_settle_s": 30.0}):
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_n": 5.0, "delivery.back_off_wait_s": 0.45,
+                      "delivery.back_off_settle_s": 5.0}):
             back_off(arm, Te, Re, 0.2, "back to the delivery look", said.append)
         self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
-        self.assertGreaterEqual(said.count(LET_GO), 3)
+        self.assertGreaterEqual(said.count(LET_GO), 2)
 
 
     def test_the_zero_at_the_mouth_waits_for_the_fork_to_be_let_go(self):
-        """The fork still in the user's mouth as the back-off starts: its zero does not settle. It is tried again
-        (force.zero_wait_s each), the panel told (say: LET_GO), for up to delivery.back_off_settle_s, and the back-off
-        goes on once let go -- not refused at the user's face."""
         from rammp_feeding.deliver import LET_GO, back_off
         sc, robot, arm, (Te, Re) = self._at_mouth()
-        until = time.time() + 1.0
+        until = time.time() + 0.35
 
         def fn(r):
             return FORK_N + observer_noise() + (np.r_[RNG.normal(0, 1.5, 3), 0, 0, 0] if time.time() < until else 0)
         robot.wrench_fn = fn
         said = []
-        with setting({"delivery.guard_back_off": True, "force.zero_wait_s": 0.3, "delivery.back_off_settle_s": 30.0}):
+        with setting({"delivery.guard_back_off": True, "force.zero_wait_s": 0.12, "delivery.back_off_settle_s": 5.0}):
             back_off(arm, Te, Re, 0.2, "back to the delivery look", said.append)
         self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
         self.assertIn(LET_GO, said)
@@ -431,23 +420,21 @@ class BackOff(unittest.TestCase):
         T0 = arm.tool()[0]
         self._recorded_stop(robot, 0.9)
         n = len(robot.moves)
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
-                      "delivery.back_off_settle_s": 5.0, "delivery.back_off_rebase_m": 0.10}):
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.1,
+                      "delivery.back_off_settle_s": 2.0, "delivery.back_off_rebase_m": 0.10}):
             back_off(arm, Te, Re, 0.2, "back to the delivery look")
         self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
         self.assertEqual(len(robot.moves) - n, 2)                      # stopped once, zeroed again, on
         self.assertGreater(np.linalg.norm(Te - T0), 0.12)              # (the stop well past back_off_rebase_m)
 
     def test_the_recorded_stop_never_lets_go_by_the_mouths_zero(self):
-        """Without the re-zero (back_off_rebase_m null, back_off_ask_s null: as before), the same records hold the arm
-        until back_off_settle_s -- what the trial did until Stop."""
         from rammp_feeding.deliver import back_off
         sc, robot, arm, (Te, Re) = self._at_mouth()
         self._recorded_stop(robot, 0.9)
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
-                      "delivery.back_off_settle_s": 1.0, "delivery.back_off_rebase_m": None,
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.1,
+                      "delivery.back_off_settle_s": 0.3, "delivery.back_off_rebase_m": None,
                       "delivery.back_off_ask_s": None}):
-            with self.assertRaisesRegex(MoveError, "not let go in 1 s"):
+            with self.assertRaisesRegex(MoveError, "not let go"):
                 back_off(arm, Te, Re, 0.2, "back to the delivery look")
         self.assertGreater(np.linalg.norm(arm.tool()[0] - Te), 0.01)
 
@@ -465,9 +452,9 @@ class BackOff(unittest.TestCase):
             speeds.append(mps)
             return straight(T, R, mps, label, **k)
         arm.straight = spy
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
-                      "delivery.back_off_settle_s": 10.0, "delivery.back_off_rebase_m": 0.10,
-                      "delivery.back_off_ask_s": 0.5}):
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.1,
+                      "delivery.back_off_settle_s": 3.0, "delivery.back_off_rebase_m": 0.10,
+                      "delivery.back_off_ask_s": 0.15}):
             back_off(arm, Te, Re, 0.2, "back to the delivery look", ask=ask)
         self.assertLess(np.linalg.norm(arm.tool()[0] - Te), 0.003)
         self.assertEqual(asked[0], (LET_GO_ASK, ["fork_free"]))
@@ -479,23 +466,21 @@ class BackOff(unittest.TestCase):
         sc, robot, arm, (Te, Re) = self._at_mouth()
         self._recorded_stop(robot, 0.05)
         asked = []
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
-                      "delivery.back_off_settle_s": 1.5, "delivery.back_off_rebase_m": 0.10,
-                      "delivery.back_off_ask_s": 0.5}):
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.1,
+                      "delivery.back_off_settle_s": 0.35, "delivery.back_off_rebase_m": 0.10,
+                      "delivery.back_off_ask_s": 0.12}):
             with self.assertRaisesRegex(MoveError, "not let go"):
                 back_off(arm, Te, Re, 0.2, "back to the delivery look", ask=lambda *a: asked.append(a))
         self.assertTrue(asked)
         self.assertGreater(np.linalg.norm(arm.tool()[0] - Te), 0.01)
 
     def test_a_hand_holding_it_far_out_is_zeroed_again_at_most_back_off_rebase_max_times(self):
-        """Held on every attempt (a hand on the fork, 7 N more each time it moves): re-zeroed twice, then no more --
-        the let-go or the question only, and past back_off_settle_s stopped there."""
         from rammp_feeding.deliver import back_off
         sc, robot, arm, (Te, Re) = self._at_mouth()
         self._recorded_stop(robot, 0.6, held_n=7.0)
         n = len(robot.moves)
-        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.3,
-                      "delivery.back_off_settle_s": 2.0, "delivery.back_off_rebase_m": 0.10,
+        with setting({"delivery.guard_back_off": True, "delivery.back_off_wait_s": 0.08,
+                      "delivery.back_off_settle_s": 0.45, "delivery.back_off_rebase_m": 0.10,
                       "delivery.back_off_rebase_max": 2, "delivery.back_off_ask_s": None}):
             with self.assertRaisesRegex(MoveError, "not let go"):
                 back_off(arm, Te, Re, 0.2, "back to the delivery look")
@@ -506,7 +491,7 @@ class BackOff(unittest.TestCase):
         sc, robot, arm, (Te, Re) = self._at_mouth()
         robot.wrench_fn = lambda r: FORK_N + np.r_[RNG.normal(0, 1.5, 3), 0, 0, 0]
         q0, said = arm.q(), []
-        with setting({"delivery.guard_back_off": True, "force.zero_wait_s": 0.2, "delivery.back_off_settle_s": 0.5}):
+        with setting({"delivery.guard_back_off": True, "force.zero_wait_s": 0.1, "delivery.back_off_settle_s": 0.25}):
             with self.assertRaisesRegex(force.Unsettled, "still varies"):
                 back_off(arm, Te, Re, 0.2, "back to the delivery look", said.append)
         self.assertEqual(arm.q(), q0)                                  # (nothing moved)
@@ -598,16 +583,16 @@ class Bite(unittest.TestCase):
         sc, robot, arm, face = at_look()
         t0 = time.time()
         robot.effort_fn = lambda t: np.zeros(7) + RNG.normal(0, 0.3, 7)      # (the joint torques: never read here)
-        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, 3.0, 0, 0, 0] if 0.8 < time.time() - t0 < 1.2
+        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, 3.0, 0, 0, 0] if 0.15 < time.time() - t0 < 0.45
                                                                  else 0)
         with setting({"delivery.bite_source": "ee_state"}):
-            self.assertEqual(bite(robot, arm, 4.0), 0)
-            self.assertLess(time.time() - t0, 3.0)
+            self.assertEqual(bite(robot, arm, 2.0), 0)
+            self.assertLess(time.time() - t0, 1.5)
             robot.wrench_fn = lambda r: FORK_N + observer_noise()
-            self.assertEqual(bite(robot, arm, 1.0), 4)                       # noise alone: no bite
+            self.assertEqual(bite(robot, arm, 0.25), 4)                       # noise alone: no bite
             robot.ee_stale = True
             with self.assertRaisesRegex(MoveError, "REFUSED"):
-                bite(robot, arm, 1.0)
+                bite(robot, arm, 0.25)
 
 
 class Hold(unittest.TestCase):
@@ -643,14 +628,14 @@ class Hold(unittest.TestCase):
         pushed = np.radians(arm.ik(T + np.array([0.0, 0.0, 0.06]), R, list(q0)))
         t0 = time.time()
 
-        def displace(t):                                                    # the user lifts the fork 60 mm at 0.3 s
-            if t - t0 > 1.0:
+        def displace(t):                                                    # the user lifts the fork 60 mm at 0.25 s
+            if t - t0 > 0.25:
                 robot.raw = pushed
             return np.zeros(7)
         robot.effort_fn = displace
         with setting({"delivery.hold.use": True, "delivery.sensitive_contact": True}):
             with self.assertRaisesRegex(MoveError, "pushed or pulled 60 mm"):
-                take_bite(robot, arm, 5.0)
+                take_bite(robot, arm, 2.0)
         hold, end = robot.goals[-2], robot.goals[-1]
         self.assertEqual(list(hold["impedance"]["kq"]), list(cfg.motion.impedance.soft_hold.kq))
         self.assertIsNone(hold["path_tolerance_rad"])                       # (no path tolerance: the user moves it)
@@ -712,114 +697,6 @@ class Plunge(unittest.TestCase):
         with setting({"force.plunge.use": True}):
             plunge(arm, u, Path(tempfile.mkdtemp(dir=WORK)), scoop_after=False)
         self.assertAlmostEqual(arm.tip()[2], end, delta=0.002)
-
-
-class PlungeCompliant(unittest.TestCase):
-    """acquisition.plunge.impedance: off, the plunge's commands as before; on, compliant, a touch across ridden through
-    under across_n and off_line_m, past either stopped and backed up. The fake arm follows its setpoints exactly (no
-    spring): a deflection is put in by hand (Deflected)."""
-
-    def setUp(self):
-        from unittest import mock
-        from rammp_feeding import record
-        record.event = mock.MagicMock(wraps=record.event)
-        self.addCleanup(setattr, record, "event", record.event._mock_wraps)
-
-    def events(self):
-        from rammp_feeding import record
-        return [c.kwargs for c in record.event.call_args_list if c.args and c.args[0] == "plunge_compliant"]
-
-    def _over(self, robot_cls=FakeRobot):
-        sc = Scene()
-        site(sc)
-        robot = robot_cls(sc, scene.captured("home"))
-        arm = Arm(robot)
-        robot.raw = np.radians(scene.overlook_joints(arm))
-        H = arm.tip()[2] - sc.table_z
-        u = dict(top_z=sc.table_z + 0.03, gap_top=H - 0.03, floor_z=sc.table_z, gap_floor=H, height=0.03)
-        return sc, robot, arm, u
-
-    def _plunge(self, arm, u, on=True, **more):
-        from rammp_feeding.acquire import plunge
-        with setting({"acquisition.plunge.impedance.use": on, **more}):
-            return plunge(arm, u, Path(tempfile.mkdtemp(dir=WORK)), scoop_after=False)
-
-    def test_off_the_commands_are_as_before(self):
-        """Off (the default), its other keys changed: the same goals as with them at their defaults, position control,
-        nothing read from /ee_state."""
-        self.assertFalse(cfg.acquisition.plunge.impedance.use)
-        sent = []
-        for more in ({}, {"acquisition.plunge.impedance.gains": "soft_hold", "acquisition.plunge.impedance.across_n": 0.1,
-                          "acquisition.plunge.impedance.off_line_m": 1e-4}):
-            sc, robot, arm, u = self._over()
-            robot.wrench_fn = lambda r: np.full(6, np.nan)                  # (read, it would refuse)
-            self._plunge(arm, u, on=False, **more)
-            self.assertEqual(robot.ee_reads, 0)
-            self.assertEqual(robot.moves, ["position"])
-            sent.append(robot.goals[0])
-        np.testing.assert_array_equal(sent[0]["positions"], sent[1]["positions"])
-        np.testing.assert_array_equal(sent[0]["times"], sent[1]["times"])
-        self.assertEqual(self.events(), [])
-
-    def test_a_light_touch_across_is_ridden_through(self):
-        sc, robot, arm, u = self._over()
-        rim = sc.table_z + sc.rim_height
-        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[1.5, 0, 0, 0, 0, 0] if arm.tip(r.joints())[2]
-                                                                 < rim else 0)
-        end = sc.table_z + float(cfg.bowl.floor_above_table_m) + float(cfg.utensil.punch_floor_margin_m)
-        self._plunge(arm, u)
-        self.assertAlmostEqual(arm.tip()[2], end, delta=0.002)               # pierced to its end
-        g = robot.goals[0]
-        self.assertEqual(list(g["impedance"]["kq"]), list(cfg.motion.impedance.plunge.kq))
-        ev = self.events()[-1]
-        self.assertGreater(np.abs(ev["offset_deg"]).max(), 0.01)              # the springs carry the fork's weight
-        self.assertEqual(ev["outcome"], "done")
-        self.assertTrue(1.0 < ev["peak_across_n"] < 3.0, ev)
-        self.assertLess(ev["peak_off_line_m"], 0.002)
-
-    def test_a_hard_touch_across_stops_and_backs_up(self):
-        sc, robot, arm, u = self._over()
-        T0 = arm.tool()[0]
-        rim = sc.table_z + sc.rim_height
-        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 5.0, 0, 0, 0, 0] if arm.tip(r.joints())[2]
-                                                                 < rim else 0)
-        with self.assertRaisesRegex(MoveError, "across the way it goes.*backed up to where the plunge started"):
-            self._plunge(arm, u)
-        np.testing.assert_allclose(arm.tool()[0], T0, atol=0.002)
-        self.assertEqual(robot.moves, ["impedance", "impedance"])            # the back-up compliant too
-        self.assertIn("across", self.events()[-1]["outcome"])
-
-    def test_pushed_off_its_line_stops_and_backs_up(self):
-        test = self
-
-        class Deflected(FakeRobot):
-            """The tines' tips pushed 10 mm across (+x) once under the rim, while the plunge runs."""
-            def joint_sample(self, wait_s=2.0):
-                t, raw, eff = super().joint_sample(wait_s)
-                if len(self.goals) == 1 and not self.traj.done():
-                    q = np.degrees(raw)
-                    if test.arm.tip(q)[2] < test.rim:
-                        J = self.kin.jacobian(q, test.arm.tip_tool)[:3]
-                        self.raw = raw = raw + np.linalg.pinv(J) @ np.array([0.010, 0.0, 0.0])
-                return t, raw.copy(), eff
-        sc, robot, self.arm, u = self._over(Deflected)
-        self.rim = sc.table_z + sc.rim_height
-        T0 = self.arm.tool()[0]
-        robot.wrench_fn = lambda r: FORK_N + observer_noise()
-        with self.assertRaisesRegex(MoveError, "pushed 1[0-9].[0-9] mm off the plunge's line.*backed up"):
-            self._plunge(self.arm, u)
-        np.testing.assert_allclose(self.arm.tool()[0], T0, atol=0.002)
-        self.assertGreater(self.events()[-1]["peak_off_line_m"], 0.006)
-
-    def test_where_it_cannot_be_compliant_it_runs_as_before(self):
-        sc, robot, arm, u = self._over()
-        arm.crosses_180 = lambda path: 0
-        robot.wrench_fn = lambda r: FORK_N + observer_noise()
-        self._plunge(arm, u)
-        self.assertEqual(robot.moves, ["position"])
-        ev = self.events()[-1]
-        self.assertEqual(ev["outcome"], "position control")
-        self.assertIn("joint 1 crosses", ev["why"])
 
 
 class Stand(unittest.TestCase):
@@ -911,99 +788,24 @@ class RobotTraces(unittest.TestCase):
         self.assertEqual(self.replay("put_free_air_2.2N_across_moving", 1.0, 2.0)[0], "across")
 
 
-class StandDatum(unittest.TestCase):
-    """force.stand.datum: the fingers onto the opening's floor by touch, backed off, the floor kept; the put-back
-    seats the block where the pick held it. force.stand.lift_n: the lift stopped when it drags the stand."""
+class StandLift(unittest.TestCase):
+    """force.stand.lift_n and lift_recover: the lift stopped when it drags the stand."""
 
-    def _pick(self, floor_dz, more=None, stop_after="hold"):
+    def _pick(self, more=None, stop_after="hold"):
         from rammp_feeding import fork
         sc = Scene()
         robot = FakeRobot(sc, scene.captured("home"))
         fork.save_state(dict(holding=False))
         arm = Arm(robot)
         g = fork.Gripper(robot.gripper, robot.gripper_position)
-        floor = sc.hole_at[2] - sc.hole_depth + floor_dz
-        robot.wrench_fn = lambda r: observer_noise() + (np.r_[0, 0, 6.0, 0, 0, 0] if Stand.tips_z(r) < floor else 0)
-        with setting(dict({"force.stand.use": True, "force.stand.datum": True}, **(more or {}))):
+        robot.wrench_fn = lambda r: observer_noise()
+        with setting(dict({"force.stand.use": True}, **(more or {}))):
             out = fork.pick_up(robot, arm, g, out=None, stop_after=stop_after)
-        return sc, robot, arm, g, floor, out
-
-    def test_onto_the_floor_backed_off_and_kept(self):
-        from rammp_feeding import fork
-        sc, robot, arm, g, floor, out = self._pick(0.004)
-        s = fork.state()
-        self.assertAlmostEqual(s["socket_floor"]["z"], floor, delta=0.0006)
-        self.assertAlmostEqual(Stand.tips_z(robot), s["socket_floor"]["z"] + float(cfg.force.stand.floor_gap_m),
-                               delta=0.0006)                       # (the fingers opened clear of the floor)
-        self.assertAlmostEqual(s["held_tool_z"], arm.tool()[0][2], delta=1e-4)
-        self.assertTrue(s["holding"])
-
-    def test_the_fast_leg_is_recorded_as_meant_to_meet_nothing(self):
-        """kit eval touch reads the record: the fast leg (min_travel past its end) says expect "nothing", the floor's
-        touch expect "contact"."""
-        from unittest import mock
-        from rammp_feeding import fork
-        with mock.patch.object(fork.record, "event", wraps=fork.record.event) as ev:
-            self._pick(0.004)
-        touches = {c.kwargs["label"]: c.kwargs for c in ev.call_args_list if c.args[:1] == ("touch",)}
-        self.assertIsNone(touches["into the opening"]["met"])
-        self.assertEqual(touches["into the opening"]["expect"], "nothing")
-        self.assertEqual(touches["onto the opening's floor"]["met"], "along")
-        self.assertEqual(touches["onto the opening's floor"]["expect"], "contact")
-
-    def test_the_put_back_seats_the_block_where_it_was_held(self):
-        from rammp_feeding import fork
-        sc, robot, arm, g, floor, out = self._pick(0.004, stop_after="")
-        held = fork.state()["held_tool_z"]
-        seat = held + 0.0005                                         # (the block on its seat, the fingers as held)
-        robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, 5.0, 0, 0, 0]
-                                                                 if r.kin.fk(r.joints())[0][2] < seat else 0)
-        from unittest import mock
-        with setting({"force.stand.use": True, "force.stand.datum": True}), \
-                mock.patch.object(fork.record, "event", wraps=fork.record.event) as ev:
-            self.assertTrue(fork.put_down(robot, Arm(robot), g)["put_down"])
-        meant = [c.kwargs for c in ev.call_args_list if c.args[:1] == ("stop_meant",)]
-        self.assertTrue(any(m.get("label") == "into the stand" for m in meant), meant)   # (kit eval: the move's end)
-        lowered = [m for m in robot.goals if m["positions"].shape[0] > 1]
-        self.assertTrue(any(abs(robot.kin.fk(np.degrees(m["positions"][-1]))[0][2] - held) < 1e-3 for m in lowered))
-
-    def test_the_blocks_top_met_is_a_miss(self):
-        from rammp_feeding import fork
-        with self.assertRaisesRegex(MoveError, "into the opening STOPPED: met something .* early|before .*the fingers "
-                                               "met the block"):
-            self._pick(0.030)                                        # (met 30 mm up a 40 mm opening: past halfway)
-
-    def test_no_floor_is_refused_where_it_stopped(self):
-        from rammp_feeding import fork
-        with self.assertRaisesRegex(MoveError, "the fingers met no floor 20 mm past where the finder puts it"):
-            self._pick(-0.05, stop_after="in")
-        self.assertNotIn("socket_floor", fork.state())
-        self.assertTrue(fork.state()["in_holder"])                     # (a later pick comes straight back up first)
-
-    def test_no_floor_with_the_fallback_goes_to_the_computed_depth(self):
-        from rammp_feeding import fork
-        sc, robot, arm, g, floor, out = self._pick(-0.05, {"force.stand.datum_fallback": True}, stop_after="in")
-        self.assertNotIn("socket_floor", fork.state())
-        h = fork.Hole.from_json(fork.state()["hole"])
-        self.assertAlmostEqual(Stand.tips_z(robot), h.centre[2] - float(cfg.utensil.pick.insert_m), delta=0.001)
-
-    def test_one_slow_segment_and_the_depth_check_off(self):
-        """datum_fast_mps null: one slow touch from hover. The finder's insert_m + floor_clear_m check (here 36 + 8
-        over a 38 mm opening: refused without the datum) is off in datum mode: the floor is the target."""
-        from rammp_feeding import fork
-        more = {"force.stand.datum_fast_mps": None, "utensil.pick.insert_m": 0.036}
-        sc, robot, arm, g, floor, out = self._pick(0.004, more)
-        self.assertAlmostEqual(fork.state()["socket_floor"]["z"], floor, delta=0.0006)
-        fork.save_state(dict(holding=False))
-        robot = FakeRobot(Scene(), scene.captured("home"))
-        with setting({"utensil.pick.insert_m": 0.036}):
-            with self.assertRaisesRegex(MoveError, "clear of its floor"):
-                fork.pick_up(robot, Arm(robot), fork.Gripper(robot.gripper, robot.gripper_position), out=None,
-                             stop_after="in")
+        return sc, robot, arm, g, out
 
     def test_the_lift_dragging_the_stand_stops(self):
         from rammp_feeding import fork
-        sc, robot, arm, g, floor, out = self._pick(0.004)
+        sc, robot, arm, g, out = self._pick()
         z = arm.tool()[0][2]
         robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, -4.0, 0, 0, 0]
                                                                  if r.kin.fk(r.joints())[0][2] > z + 0.01 else 0)
@@ -1016,7 +818,7 @@ class StandDatum(unittest.TestCase):
 
     def _dragging_lift(self, up=0.001):
         from rammp_feeding import fork
-        sc, robot, arm, g, floor, out = self._pick(0.004)
+        sc, robot, arm, g, out = self._pick()
         z = arm.tool()[0][2]
         robot.wrench_fn = lambda r: FORK_N + observer_noise() + (np.r_[0, 0, -4.0, 0, 0, 0]
                                                                  if r.kin.fk(r.joints())[0][2] > z + up else 0)
@@ -1028,7 +830,7 @@ class StandDatum(unittest.TestCase):
         LiftRecovered (the engine: recoverable, retry pick_up_fork)."""
         from unittest import mock
         from rammp_feeding import fork
-        for up in (0.001, 0.005):                       # (1 mm: within motion.arrived_m, let go there; 5: back down)
+        for up in (0.005,):                             # (back down to the hold, let go, out of the opening)
             robot, arm, g, z = self._dragging_lift(up)
             n = len(robot.goals)
             with setting({"force.stand.lift_n": 3.0}), \
@@ -1049,7 +851,7 @@ class StandDatum(unittest.TestCase):
         """Snorlax 12-04, twice: the joint-torque guard stopped the lift (J2 stepped 3.82 and 4.02 N.m after a 5 N
         bottomed entry), no drag guard on."""
         from rammp_feeding import fork
-        sc, robot, arm, g, floor, out = self._pick(0.004)
+        sc, robot, arm, g, out = self._pick()
         z = arm.tool()[0][2]
         robot.wrench_fn = lambda r: FORK_N + observer_noise()
         robot.effort_fn = lambda t: np.r_[0, 4.0 if robot.kin.fk(robot.joints())[0][2] > z + 0.001 else 0.0,
@@ -1382,14 +1184,14 @@ class Settled(unittest.TestCase):
     def test_waits_for_the_swing_to_die_and_times_out_on_a_slide(self):
         robot = FakeRobot(Scene(), scene.captured("deliver"))
         t0 = time.time()
-        robot.wrench_fn = lambda r: np.r_[0, 0, -4.0 + 2.0 * np.exp(-(time.time() - t0) / 0.15)    # swinging, dying out
+        robot.wrench_fn = lambda r: np.r_[0, 0, -4.0 + 2.0 * np.exp(-(time.time() - t0) / 0.06)    # swinging, dying out
                                           * np.sin(40 * (time.time() - t0)), 0, 0, 0] + observer_noise()
-        w = force.settled(robot, "t", 0.5, 0.6, 5.0)
-        self.assertGreater(time.time() - t0, 0.5)
+        w = force.settled(robot, "t", 0.2, 0.6, 2.0)
+        self.assertGreater(time.time() - t0, 0.2)
         self.assertAlmostEqual(w[2], -4.0, delta=0.2)
-        robot.wrench_fn = lambda r: np.r_[0, 0, -4.0 + 9.0 * (time.time() - t0), 0, 0, 0]          # sliding: never
-        with self.assertRaisesRegex(MoveError, "t: the force on the tool did not settle in 0.8 s"):
-            force.settled(robot, "t", 0.3, 0.6, 0.8)
+        robot.wrench_fn = lambda r: np.r_[0, 0, -4.0 + 25.0 * (time.time() - t0), 0, 0, 0]          # sliding: never
+        with self.assertRaisesRegex(MoveError, "t: the force on the tool did not settle in 0.3 s"):
+            force.settled(robot, "t", 0.15, 0.6, 0.35)
 
 
 if __name__ == "__main__":

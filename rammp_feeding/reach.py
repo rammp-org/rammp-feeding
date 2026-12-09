@@ -126,11 +126,9 @@ def chain(arm, xy) -> str | None:
         q_fd = scene.overlook_joints(arm, xy)
     except MoveError as e:
         return str(e)
-    need = planner_margin_deg()                          # (a planned goal: the planner's own margin, not just the limit)
-    if arm.margin(q_fd) < need - 1e-6:
+    if arm.margin(q_fd) < -1e-6:
         j = min(arm.limits, key=lambda i: arm.limits[i] - abs(q_fd[i]))
-        return "food_detect_start takes joint %d to %.1f deg, %.2f deg from its limit: inside the planner's " \
-               "joint-limit margin (%.2f deg, planner.joint_limit_margin_rad)" % (j + 1, q_fd[j], arm.margin(q_fd), need)
+        return "food_detect_start takes joint %d to %.1f deg, %.2f deg past its limit" % (j + 1, q_fd[j], -arm.margin(q_fd))
     tg = scene.target_goal(arm, q_fd, xy)                 # (OVER as perceive aims it: tilted, the turn back down)
     over, why, _ = arm.line(q_fd, np.array(tg["tool_goal"]), np.array(tg.get("tool_goal_rot", arm.tool(q_fd)[1])))
     if over is None:

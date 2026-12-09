@@ -680,25 +680,6 @@ class Arm:
             out.append((name, np.asarray(sp, float).reshape(-1, 4)))
         return out
 
-    def fingers_unfit(self) -> str | None:
-        """Why the gripper's spheres (planner.arm_spheres) do not stand for the fingers now: their positions outside
-        planner.arm_spheres_fingers (the fork held), read by the run's reader (self.fingers: the one held_check reads,
-        under the engine its own arm's /gripper_state), else the robot's gripper_position; None where they do. A reader
-        that serves no position: None, logged (not checked against it)."""
-        span = cfg.get("planner.arm_spheres_fingers", None)
-        read = self.fingers or getattr(self.robot, "gripper_position", None)
-        if not span:
-            return None
-        at = read() if callable(read) else None
-        if at is None:
-            log.info("    the gripper's spheres are for the fingers at %.2f..%.2f (the fork held): no position served, "
-                     "not checked against it", *span)
-            return None
-        if not float(span[0]) - 1e-6 <= float(at) <= float(span[1]) + 1e-6:
-            return ("the fingers at %.2f, outside %.2f..%.2f, the openings the gripper's spheres cover (the fork held: "
-                    "planner.arm_spheres_fingers) -- the arm's links not checked as if they were" % (at, *span))
-        return None
-
     def link_gaps(self, path, boxes, step_deg: float | None = None, planner: bool = False):
         """The arm's wrist and gripper (link_spheres) against boxes along a path as it runs (densify): (gaps m
         (samples, spheres, boxes), per sphere its link's name, the samples' joints); None with no box or no sphere.
@@ -748,11 +729,7 @@ class Arm:
 
     def check_links(self, path, boxes) -> None:
         """MoveError if a sphere of the arm's wrist or gripper (link_spheres) comes nearer a box than
-        utensil_clearance_m -- or than it already is at the path's start, where that is nearer -- or if the fingers are
-        not where those spheres stand for them (fingers_unfit)."""
-        why = self.fingers_unfit()
-        if why:
-            raise MoveError(why)
+        utensil_clearance_m -- or than it already is at the path's start, where that is nearer."""
         got = self.link_gaps(path, boxes)
         if got is None:
             return

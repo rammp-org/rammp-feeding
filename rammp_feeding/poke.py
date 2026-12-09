@@ -89,12 +89,10 @@ def timed(dist: list[float], v) -> list[float]:
     return [(dist[k] - dist[k - 1]) / v(0.5 * (dist[k] + dist[k - 1])) for k in range(1, len(dist))]
 
 
-def rise_path(arm: Arm, q0, end_tilt: float = 0.0) -> tuple[list, list[float], float]:
+def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
     """From q0 (the tines in the bowl): straight up until the tips are acquisition.scoop.turn_after_tip_clears_m over
-    the bowl's top (null: acquisition.poke.top_clear_m), the fork turned tilt_deg (acquisition.break.turn_deg's sign rule; default its value,
-    else 3) about the tips over the first tilt_up_m and back to its start by tilt_back_frac of the rise -- and, end_tilt
-    (deg, about the base's x axis: the scoop's sign rule), turned that far by the rise's end (end_tilted_rise). (path,
-    durations at rise_mps with ramp_m in and out, the rise in m)."""
+    the bowl's top (null: acquisition.poke.top_clear_m), the fork turned tilt_deg about the tips over the first
+    tilt_up_m and back to straight down by tilt_back_frac of the rise. (path, durations at rise_mps with ramp_m, rise m)."""
     T0, R0 = arm.tool(q0)
     tip0 = T0 + R0 @ arm.tip_tool
     ws = scene.workspace()
@@ -109,12 +107,8 @@ def rise_path(arm: Arm, q0, end_tilt: float = 0.0) -> tuple[list, list[float], f
     back = max(up + 1e-3, min(1.0, float(K("tilt_back_frac", 0.6))))
 
     def ang(s: float) -> float:
-        if s <= up:
-            x = s / up
-        else:
-            x = 1.0 - min(1.0, (s - up) / (back - up))
-        e = max(0.0, (s - up) / (1.0 - up)) if up < 1.0 else 1.0
-        return tilt * x * x * (3 - 2 * x) + end_tilt * e * e * (3 - 2 * e)
+        x = (s / up) if s <= up else 1.0 - min(1.0, (s - up) / (back - up))
+        return tilt * x * x * (3 - 2 * x)
 
     def at(s: float):
         R = rot("x", ang(s)) @ R0
@@ -129,53 +123,6 @@ def rise_path(arm: Arm, q0, end_tilt: float = 0.0) -> tuple[list, list[float], f
     def v(x: float) -> float:
         return max(1e-3, mps * min(1.0, 0.25 + min(x, rise - x) / ramp) if ramp > 0 else mps)
     return path, timed(dist, v), rise
-
-
-_end: dict = {}                     # the last poke's rise: its end tilt (level() turns to level from there)
-
-
-def end_tilted_rise(arm: Arm, q0) -> tuple[list, list[float], float, float]:
-    """rise_path from q0, ending where the next moves can start: every limited joint at least the planner's
-    joint-limit margin + acquisition.precheck.end_extra_deg from its limit (acquire.end_margin_deg: the turn to level
-    may be planned from there, and a Stop there leaves a start the planner takes), and, with the food check's wiggle
-    on, the wiggle planned there (fork_wiggle.plan: its own joint_margin_deg). Straight down first; else the fork
-    turned end_tilt_step_deg more at a time toward the scoop's turn (acquisition.scoop.turn_deg's sign: the wrist off
-    its limit, Snorlax 2026-12-07 20:41-20:44, J6 2.9-4.4 deg from its limit at 4 of 6 rise ends, the wiggle refused
-    there; 3 deg buys 3-3.5 deg of J6), at most end_tilt_max_deg (event poke_end_tilt). (path, durations, rise m, end
-    tilt deg); MoveError (nothing moved) where none will do."""
-    from rammp_feeding import fork_wiggle
-    from rammp_feeding.acquire import end_margin_deg, scoop_turn_deg
-    need = end_margin_deg()
-    step, cap = float(K("end_tilt_step_deg", 1.0)), float(K("end_tilt_max_deg", 8.0))
-    sign = math.copysign(1.0, scoop_turn_deg())
-    wiggle, whys = fork_wiggle.on(), []
-    for k in range(int(math.floor(cap / step + 1e-9)) + 1 if step > 0 else 1):
-        t = sign * k * step
-        try:
-            up, durs, rise = rise_path(arm, q0, t)
-        except MoveError as e:
-            whys.append("%+.0f deg: %s" % (t, e))
-            continue
-        m = arm.margin(up[-1])
-        why = None
-        if m < need - 1e-6:
-            why = "a joint %.1f deg from its limit at the end (at least %.1f)" % (m, need)
-        elif wiggle:
-            try:
-                fork_wiggle.plan(arm, up[-1])
-            except (fork_wiggle.Refused, MoveError) as e:
-                why = "the wiggle there: %s" % e
-        if why is None:
-            if k:
-                log.info("    poke: the rise ends with the fork turned %+.0f deg (straight down: %s); joints >= %.1f deg "
-                         "from their limits there", t, whys[0].split(": ", 1)[1], m)
-            record.event("poke_end_tilt", tilt_deg=t, margin_deg=round(float(m), 2), need_deg=round(need, 2),
-                         tried=whys)
-            return up, durs, rise, t
-        whys.append("%+.0f deg: %s" % (t, why))
-    record.event("poke_end_tilt", tilt_deg=None, need_deg=round(need, 2), tried=whys)
-    raise MoveError("the rise cannot end clear of the joints' limits with the fork turned up to %.0f deg (%s) -- "
-                    "nothing moved" % (cap, "; ".join(whys[:1] + whys[-1:])))
 
 
 def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
@@ -201,7 +148,7 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
         raise MoveError("no continuous poke path (%s) -- nothing moved" % why)
     v, slow_at = speeds(down)
     durations = timed([down * k / n for k in range(n + 1)], v)
-    up, up_durations, rise, end_tilt = end_tilted_rise(arm, poke[-1])
+    up, up_durations, rise = rise_path(arm, poke[-1])
     precheck(arm, [("plunge", poke), ("rise", up)], "the poke")
     top_z = float(target["piece"].get("top_z", tip_z - down))
     log.info("    poke: %.0f mm down to the floor bound (z %.3f), %.2f m/s, %.2f m/s from %.0f mm; %.1f s; the rise %.0f mm, "
@@ -210,40 +157,18 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
     record.event("poke_plan", down_m=down, bound_z=bound, slow_at_m=slow_at, seconds=round(sum(durations), 2),
                  rise_m=rise, rise_s=round(sum(up_durations), 2), top_z=top_z)
     return dict(target=target, q_look=q_look, goal=goal, Rg=Rg, q_over=list(q_over), poke=poke, durations=durations,
-                down=down, top_z=top_z, bound=bound, rise=up, rise_durations=up_durations, end_tilt=end_tilt,
-                t=time.time())
+                down=down, top_z=top_z, bound=bound, rise=up, rise_durations=up_durations, t=time.time())
 
 
 # ------------------------------------------------------------------ is the plan still good at the press?
-def thumb(rgb: np.ndarray, size: int = 64) -> np.ndarray:
-    """A grey size x size thumbnail (block means), for changed()."""
-    g = np.asarray(rgb, float).mean(axis=2)
-    H, W = g.shape
-    h, w = H // size, W // size
-    return g[:h * size, :w * size].reshape(size, h, size, w).mean(axis=(1, 3))
-
-
-def changed(a: np.ndarray, b: np.ndarray, cells: int = 8) -> float:
-    """How much two thumbnails differ where they differ most: each's own mean taken out (the light), the absolute
-    difference averaged over each of cells x cells blocks, the largest (grey levels 0..255) -- a 20 mm piece moved at
-    0.35 m reads ~10, the camera's noise ~1."""
-    d = np.abs((a - a.mean()) - (b - b.mean()))
-    n = d.shape[0] // cells
-    return float(d[:n * cells, :n * cells].reshape(cells, n, cells, n).mean(axis=(1, 3)).max())
-
-
-def stale(arm: Arm, p: dict, now_thumb: np.ndarray | None) -> str | None:
-    """Why the plan no longer holds (None: it does): the arm moved off where it was planned, the frame over the bowl
-    changed by more than stale_grey (a piece or the bowl moved, a hand in it), or it is older than max_age_s."""
+def stale(arm: Arm, p: dict) -> str | None:
+    """Why the plan no longer holds (None: it does): the arm moved off where it was planned, or it is older than
+    max_age_s."""
     d = max_step(arm.q(), p["q_look"])
     if d > float(cfg.motion.near_pose_deg):
         return "the arm %.1f deg from where it was planned" % d
     if time.time() - p["t"] > float(K("max_age_s", 120.0)):
         return "planned %.0f s ago" % (time.time() - p["t"])
-    if now_thumb is not None and p.get("thumb") is not None:
-        c = changed(now_thumb, p["thumb"])
-        if c > float(K("stale_grey", 6.0)):
-            return "the view over the bowl changed (%.1f grey levels)" % c
     return None
 
 
@@ -301,12 +226,10 @@ def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
             log.info("    the bowl's floor kept for this meal: z %.4f (the tines' tip where the force rose)", z)
     finally:
         fg.save()
-    up, durs, end_tilt = p["rise"], p["rise_durations"], float(p.get("end_tilt", 0.0))
-    _end.clear()
+    up, durs = p["rise"], p["rise_durations"]
     if met or max_step(arm.q(), up[0]) > float(cfg.motion.near_pose_deg):
-        up, durs, _, end_tilt = end_tilted_rise(arm, arm.q())   # (from where it stopped: planned and checked again)
+        up, durs, _ = rise_path(arm, arm.q())   # (from where it stopped: planned and checked again)
         precheck(arm, [("rise", up)], "the rise")
-    _end["tilt"] = end_tilt
     if len(up) > 1:
         rise_run(arm, [arm.q()] + up[1:], durs, links_on())
     if out is not None:
@@ -326,14 +249,11 @@ def rise_run(arm: Arm, path, durations, links: bool) -> None:
 
 
 def level(arm: Arm) -> None:
-    """From the rise's top (the fork straight down, or turned toward the scoop's turn by the rise's end tilt): the turn
-    to level and the lift, as the scoop's continuation (or its planned turn, acquisition.scoop.plan_level) runs them
-    from there, the turn going on from the end tilt to the scoop's own end; pre-checked first."""
+    """From the rise's top (the fork straight down): vertical retract / scoop continuation and lift; pre-checked first."""
     from rammp_feeding.acquire import Food, after_parts, after_plunge, precheck, run_after
     q = arm.q()
     T, R = arm.tool(q)
-    pre = float(_end.pop("tilt", 0.0))                  # (the rise ended turned this far: the turn goes on from there)
-    _, scoop = after_plunge(arm, q, T, R, Food(0.0, 0.0), with_break=False, pre_deg=pre)
+    _, scoop = after_plunge(arm, q, T, R, Food(0.0, 0.0), with_break=False)
     precheck(arm, after_parts(arm, None, scoop), "the turn to level")
     run_after(arm, None, scoop)
 
@@ -341,11 +261,8 @@ def level(arm: Arm) -> None:
 # ------------------------------------------------------------------ planned while the user decides
 class Prepared:
     """The next bite's poke found and planned on a thread while the question is on the screen (the arm at
-    food_detect_start, still): perceive, plan; again (at most every redetect_s) when the view over the bowl changes.
-    The wrist view (if any) shows the pieces, no ring. take(), at the press: the last finished plan if it still holds
-    (stale: the arm's joints, the frame's thumbnail -- no SAM3), else (None, why): the caller plans on the critical path.
-    The thread never moves the arm; a look in flight at the press finishes on its own and is dropped (never waited for,
-    never shown)."""
+    food_detect_start, still): perceive, plan; again (at most every redetect_s) if the arm moved or the plan aged out.
+    take(), at the press: the last finished plan if it still holds (stale: arm joints + max_age_s), else (None, why)."""
 
     def __init__(self, robot, arm: Arm, view=None, out_of=None, start: bool = True):
         self.robot, self.arm, self.view = robot, arm, view
@@ -361,12 +278,6 @@ class Prepared:
         if start:
             self._thread.start()
 
-    def _thumb(self) -> np.ndarray | None:
-        try:
-            return thumb(self.robot.cameras["camera"].frame(after=0.0, wait_s=0.5)[1])
-        except Exception:  # noqa: BLE001
-            return None
-
     def once(self) -> None:
         """One look and plan, kept unless the press came first."""
         from rammp_feeding.perception import NoTarget
@@ -376,7 +287,6 @@ class Prepared:
                 with self._lock:
                     self.plan, self.why = None, "the arm is not at food_detect_start"
                 return
-            th = self._thumb()
             try:
                 target = sensing.now().target(self.robot, self.arm, self.out_of())
             except NoTarget as e:
@@ -385,7 +295,6 @@ class Prepared:
                         self.plan, self.rc, self.why = None, e.rc, str(e)
                 return
             p = plan(self.robot, self.arm, target, q)
-            p["thumb"] = th
             with self._lock:
                 if self._quit.is_set():
                     return                                # (pressed meanwhile: dropped, the view left alone)
@@ -407,7 +316,7 @@ class Prepared:
                 p, rc = self.plan, self.rc
             if p is None and rc:
                 continue                                  # (no piece: the press says so; nothing to refresh)
-            why = stale(self.arm, p, self._thumb()) if p is not None else "none yet"
+            why = stale(self.arm, p) if p is not None else "none yet"
             if why is not None and not self._quit.is_set():
                 log.info("  poke: looked and planned again before the press (%s)", why)
                 self.once()
@@ -419,7 +328,7 @@ class Prepared:
             p, why, err = self.plan, self.why, self.error
         if p is None:
             return None, why or ("planning failed: %s" % err if err else "not planned yet")
-        s = stale(self.arm, p, self._thumb())
+        s = stale(self.arm, p)
         return (None, s) if s else (p, "")
 
     def stop(self) -> None:

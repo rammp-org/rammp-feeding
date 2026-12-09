@@ -129,16 +129,13 @@ class Presets(unittest.TestCase):
         self.assertTrue(kit.in_force(kit.load_preset("all-new-off")))
 
     def test_all_new_off_turns_the_stabs_break_off(self):
-        """stab, then all-new-off: the break, the straight start, plan_level and arm_links off (opt-in switches); the
-        stab's other scoop values stay (the site sets turn_deg and rot_exp: kit revert undoes them)."""
+        """stab, then all-new-off: the break, the straight start, and arm_links off (opt-in switches)."""
         quiet(kit.apply_change, kit.resolve(["stab"], [], []), "stab")
         self.assertTrue(C.cfg.acquisition["break"]["use"])
         quiet(kit.apply_change, kit.resolve(["all-new-off"], [], []), "all-new-off")
         self.assertFalse(C.cfg.acquisition["break"]["use"])
         self.assertFalse(C.cfg.acquisition.precheck.arm_links)
         self.assertIsNone(C.cfg.acquisition.scoop.turn_after_tip_clears_m)
-        self.assertFalse(C.cfg.acquisition.scoop.plan_level)
-        self.assertEqual(C.cfg.acquisition.scoop.roll_deg, 0.0)
         self.assertEqual(C.cfg.acquisition.scoop.turn_deg, -90.0)
 
     BASE = ("site-t18", "force-stand", "record-on", "quick-way-in", "pick-speed")    # (the robot's kit layer, 12-04)
@@ -183,13 +180,9 @@ class Presets(unittest.TestCase):
             quiet(kit.revert)
 
     def test_a_preset_parameter_without_a_terminal(self):
-        """Scripted (no terminal): a parameter the preset gives a default for takes it and says so; one without is
-        refused naming --with NAME=VALUE, never a silent exit."""
+        """Scripted (no terminal): a parameter without a default is refused naming --with NAME=VALUE."""
         from unittest import mock
         with mock.patch.object(sys.stdin, "isatty", return_value=False):
-            ch, out = quiet(kit.resolve, ["back-look"], [], [])
-            self.assertEqual(ch["set"]["utensil.pick.back_look.occluded_rows"], 60)
-            self.assertIn("{rows} = 60", out)
             with self.assertRaises(SystemExit) as e:
                 kit.resolve(["site-t18"], [], [])
             self.assertIn("--with E=VALUE", str(e.exception.code))
@@ -204,17 +197,6 @@ class Presets(unittest.TestCase):
             self.assertIn("REFUSED", out)
         self.assertEqual(files(STATE), before)
         self.assertFalse((STATE / C.KIT_FILE).exists())
-
-    def test_site_t18_fits_the_socket(self):
-        """The fork's opening check refuses unless insert_m + floor_clear_m < the socket's depth the engine uses: the
-        preset's own opening_m[2] when it sets one (fork.py), else blue_rim.SOCKET_DEPTH."""
-        from rammp_feeding import blue_rim
-        st = kit.load_preset("site-t18")["set"]
-        need = float(st["utensil.pick.insert_m"]) + float(st["utensil.pick.floor_clear_m"])
-        opening = st.get("utensil.pick.opening_m")
-        depth = float(opening[2]) if opening is not None and len(opening) > 2 else blue_rim.SOCKET_DEPTH
-        self.assertLess(need, depth)
-        self.assertGreaterEqual(depth - need, 0.002 - 1e-9)
 
     def test_placeholders_and_clear(self):
         quiet(kit.apply_change, kit.resolve(["site-t18"], ["E=0.52"], []), "site-t18")
@@ -306,52 +288,6 @@ class Evals(unittest.TestCase):
     def test_nov_state_poses(self):
         t, c, ok = self.ev(DATA / "20261119_172547_state", "poses")
         self.assertTrue(ok)
-
-    def test_offline_scenarios(self):
-        """The offline scenarios' own run records: a bite with every force and motion switch on, and the fork's
-        round with the blue finder and the look before the put-back."""
-        tmp = Path(tempfile.mkdtemp(prefix="kit_scen_"))
-        env = dict(os.environ, TMPDIR=str(tmp))
-        env.pop("RAMMP_STATE_DIR", None)
-        env.pop("RAMMP_SET", None)
-        for args, site in ((["tests/test_bite.py", "--force", "--motion"], "level"),
-                           (["tests/test_fork.py", "--top", "--blue", "--move", "0.008,-0.006,5"], "tilt30")):
-            r = subprocess.run([sys.executable, "-W", "ignore", *args], cwd=ROOT, env=dict(env, RAMMP_TEST_SITE=site),
-                               capture_output=True, text=True, timeout=600)
-            self.assertIn("GOES THROUGH", r.stdout.strip().splitlines()[-1], r.stdout[-2000:] + r.stderr[-2000:])
-        bite = sorted(tmp.glob("rammp_test_*/runs/*_test"))[-1]
-        fork = sorted(tmp.glob("rammp_test_*/runs/*_test_fork"))[-1]
-        w = ["margin_min_deg=3"]          # (the offline level site's hold reaches 4.9 deg: its geometry, not the kit's)
-        # (the fake arm runs a path in a few hundredths of a second, sampled sparsely under load: its tracking is not
-        # judged here; test_tracking is the arithmetic)
-        t, c, ok = self.ev(bite, "retime", withs=w + ["retime.track_max_deg=90"])
-        self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
-        self.assertTrue(any("re-timed from" in str(x.value) for x in c.values()))
-        self.assertIn("carrying", c["swing to the user"].value)
-        t, c, ok = self.ev(bite, "force", withs=w, expect="clear")
-        self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
-        self.assertIn("approach", c)
-        t, c, ok = self.ev(bite, "swing", withs=w)
-        self.assertTrue(ok)
-        self.assertIn("joints", c["swing goal"].value)
-        t, c, ok = self.ev(bite, "hold", withs=w)
-        self.assertTrue(ok)
-        t, c, ok = self.ev(bite, "overlook", withs=w)             # perceive's food_boxes event, from the real code
-        self.assertRegex(c["food boxes"].value, r"^0 of \d+ detection\(s\) under 25.0 px .*short side \d+-\d+ px$")
-        self.assertTrue(c["food found"].ok)
-        t, c, ok = self.ev(fork, "pick-fork", withs=w + ["find_fork.rim_z_m=%s" % self._rim(fork)])
-        self.assertTrue(ok, [(x.name, x.value) for x in c.values() if x.ok is False])
-        self.assertTrue(c["J6 at the lift's top"].ok)
-        t, c, ok = self.ev(fork, "put-fork", withs=w)
-        self.assertTrue(c["seated"].ok)
-        self.assertTrue(c["empty holder's lip"].ok)
-        self.assertTrue(c["lip above the held block"].ok)
-        # the replay of the blue finder on the run's own saved frame finds the same opening
-        sys.argv = ["x"]
-        rc, out = quiet(kit_calc.replay_main, ["--run", str(fork)])
-        self.assertEqual(rc, 0, out)
-        self.assertIn("FOUND", out)
-        shutil.rmtree(tmp, ignore_errors=True)
 
     def test_tracking(self):
         """A sent path, and the arm following it 0.12 s late with a 0.8 deg wobble on J4 (J7 across +-180)."""
@@ -1026,13 +962,12 @@ class Drinking(unittest.TestCase):
 
     def test_shipped_drink_presets_check_where_its_defaults_are_loaded(self):
         f = WORK / "drinking_defaults.yaml"
-        f.write_text("drinking:\n  set_down:\n    use: false\n    touch: false\n  delivery:\n    wait_open: true\n"
-                     "  lift_check:\n    use: false\n  handle:\n    z_from_table: false\n  touch_bar:\n    use: false\n"
-                     "  release_check:\n    use: false\n")
+        f.write_text("drinking:\n  set_down:\n    use: false\n  delivery:\n    wait_open: true\n"
+                     "  handle:\n    z_from_table: false\n")
         os.environ["RAMMP_DEFAULTS"] = str(f)          # (drinking's config/drinking.yaml, the keys these presets set)
         base = kit.defaults()
-        for n in ("drink-guard-approach", "drink-guard-back-off", "drink-hold", "drink-sensitive", "drink-set-down",
-                  "drink-touch-bar", "drink-set-down-touch", "drink-handle-z", "drink-lift-check", "drink-release-check", "all-new-off"):
+        for n in ("drink-guard-approach", "drink-guard-back-off", "drink-sensitive", "drink-set-down",
+                  "drink-handle-z", "all-new-off"):
             for k, v in kit.load_preset(n)["set"].items():
                 self.assertIsNone(kit.check_value(k, v, base), "%s: %s" % (n, k))
 

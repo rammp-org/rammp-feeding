@@ -112,29 +112,19 @@ class Chain(unittest.TestCase):
             self.assertIsNone(reach.chain(arm, MEASURED))
             self.assertIsNone(reach.judge(arm))
 
-    def test_food_detect_start_inside_the_planners_margin_is_out_of_reach(self):
-        """Snorlax 2026-12-05: the bowl found, food_detect_start's joint 6 0.097 rad from its limit, inside the
-        planner's joint_limit_margin_rad 0.100: the planner refused it (GOAL_IN_LIMIT_MARGIN). The chain holds the goal
-        to the same margin (planner.joint_limit_margin_rad), so the check refuses what the planner would: before, it
-        kept only the limit itself there and passed it."""
-        import math
+    def test_food_detect_start_past_joint_limit_is_out_of_reach(self):
+        """food_detect_start past a joint limit is refused by reach.chain."""
         _, arm = an_arm()
         xy = (0.60, -0.17)
         read_at(xy)
         with overlook(T2):
             q = scene.overlook_joints(arm, xy)
-            j = 5                                        # (joint 6 put 0.097 rad from its limit, as on the robot)
-            q[j] = math.copysign(arm.limits[j] - math.degrees(0.097), q[j])
+            j = 5
+            q[j] = math.copysign(arm.limits[j] + 1.0, q[j])
             with mock.patch.object(scene, "overlook_joints", lambda arm_, bowl_xy=None: list(q)):
                 why = reach.chain(arm, xy)
                 self.assertIsNotNone(why)
-                self.assertIn("planner's joint-limit margin", why)
-                self.assertRegex(why, r"joint 6 .* 5\.56 deg from its limit")
-                with setting({"planner.joint_limit_margin_rad": 0.0}):   # (the old rule: the limit itself)
-                    self.assertNotIn("planner's joint-limit margin", reach.chain(arm, xy) or "")
-                short = reach.judge(arm)
-                self.assertIsNotNone(short)
-                self.assertIn("planner's joint-limit margin", short.why)
+                self.assertIn("past its limit", why)
 
     def test_a_move_over_the_found_bowl_refused_says_its_reach(self):
         """The bowl found, then the planner refuses the move over it (cli.detect): reach.NoWayOver with the chain's
@@ -304,25 +294,6 @@ class HolderReach(unittest.TestCase):
         robot = FakeRobot(Scene(table_z=TABLE, bowl_xy=MEASURED, bowl_radius=RIM_R, rim_height=RIM_H,
                                 piece_xy=MEASURED), scene.captured("fork_look"))
         return Arm(robot)
-
-    def test_near_holders_go_and_a_far_one_is_refused_with_the_move(self):
-        from rammp_feeding import fork
-        arm = self.an_arm_at_fork_look()
-        with setting(self.PICK):
-            for x, y, z, lx in ((0.502, 0.040, 0.285, 0.072), (0.584, 0.016, 0.274, 0.138),
-                                (0.612, 0.060, 0.282, 0.115)):
-                t0 = time.monotonic()
-                fork.holder_reach(arm, self.hole(x, y, z, lx))           # (goes: no exception)
-                self.assertLess(time.monotonic() - t0, 0.5)
-            t0 = time.monotonic()
-            with self.assertRaisesRegex(fork.HolderOutOfReach, "its ends 5.8 deg from every joint's limit"):
-                fork.holder_reach(arm, self.hole(0.649, 0.028, 0.286, 0.089))   # (its lift ends 4.7 deg off joint 6)
-            with self.assertRaises(fork.HolderOutOfReach) as got:
-                fork.holder_reach(arm, self.hole(0.678, 0.021, 0.273, 0.123))
-            self.assertLess(time.monotonic() - t0, 0.5)                 # (~14x on the Jetson: under 2 s)
-        e = got.exception
-        self.assertRegex(e.told, r"^Move closer, about \d+ cm$")
-        self.assertIn("nothing moved", str(e))
 
     def test_the_way_in_search_stops_at_its_cap(self):
         from rammp_feeding import fork

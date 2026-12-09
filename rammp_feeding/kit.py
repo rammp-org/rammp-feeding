@@ -155,7 +155,7 @@ def defaults() -> dict:
 # same files; checked only where drinking's defaults are loaded: see drinking_known), and keys a site adds that the
 # defaults leave out (dicts the module reads with .get)
 FOREIGN = ("kit.",)
-OPEN = ("utensil.pick.blue.", "bowl.rim_radius_m", "bowl.height_m", "utensil.opening_m", "utensil.pick.back_look.",
+OPEN = ("utensil.pick.blue.", "bowl.rim_radius_m", "bowl.height_m", "utensil.opening_m",
         "arm.tool_from_flange_m", "fakes.")
 CHOICES = {"utensil.pick.finder": ("sam3", "blue", "blue_sam3"), "utensil.pick.holder": ("side", "top"),
            "delivery.bite_source": ("joint_torques", "ee_state"), "workspace.user_side": ("+y", "-y", None),
