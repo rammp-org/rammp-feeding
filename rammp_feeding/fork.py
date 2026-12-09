@@ -286,18 +286,31 @@ def opening(mask: np.ndarray, rim_z: float, cam, arm, q) -> Hole:
     return Hole(np.array([*centre, rim_z]), np.array([*long, 0.0]), (float(np.ptp(b)), float(np.ptp(a))))
 
 
-FINDERS = ("sam3", "blue", "blue_sam3")
+FINDERS = ("sam3", "blue", "blue_sam3", "model", "model_sam3")
 
 
 def find(robot, arm: Arm, out: Path | None = None) -> Hole:
     """The opening on the fork's block, as the wrist camera sees it from here (the arm still), by utensil.pick.finder:
-    sam3 (the default: SAM3's mask, find_sam3), blue (the block's blue top fitted to its CAD outline, find_blue), or
-    blue_sam3 (blue, and SAM3's where blue refuses)."""
+    sam3, blue, blue_sam3, model (learned YOLO11n-seg TensorRT), or model_sam3 (model first -> blue -> SAM3)."""
     how = str(P().get("finder", "sam3"))
     if how == "sam3":
         return find_sam3(robot, arm, out)
     if how not in FINDERS:
         raise RuntimeError("utensil.pick.finder: %s is none of %s" % (how, ", ".join(FINDERS)))
+    if how in ("model", "model_sam3"):
+        try:
+            return find_model(robot, arm, out)
+        except (MoveError, ImportError, OSError) as e:
+            if how == "model" or "deep" in str(e):
+                raise
+            log.info("    the learned fork-holder model refused (%s): falling back to blue/SAM3", e)
+            try:
+                return find_blue(robot, arm, out)
+            except MoveError as e2:
+                if "deep" in str(e2):
+                    raise
+                log.info("    the blue finder refused (%s): SAM3's instead", e2)
+                return find_sam3(robot, arm, out)
     try:
         return find_blue(robot, arm, out)
     except MoveError as e:
@@ -397,10 +410,85 @@ def find_blue(robot, arm: Arm, out: Path | None = None) -> Hole:
     return h
 
 
+def _hole_from_dets(dets, W: np.ndarray, uv: np.ndarray, arm: Arm, q, out: Path | None, why: str,
+                    rim_mask: np.ndarray | None = None, source: str = "SAM3") -> Hole:
+    """Shared mask -> 3D Hole geometry used by both find_model() and find_sam3()."""
+    from scipy.ndimage import binary_dilation
+    from rammp_feeding.perception import _in
+    p = P()
+    lo, hi = (int(v) for v in p.rim_ring_px)
+    for d in sorted(dets, key=lambda d: -d.score):
+        ring = rim_mask if rim_mask is not None else (binary_dilation(d.mask, iterations=hi) & ~binary_dilation(d.mask, iterations=lo))
+        z = W[_in(ring, uv), 2]
+        if len(z) < int(p.min_points) and rim_mask is not None:
+            ring = binary_dilation(d.mask, iterations=hi) & ~binary_dilation(d.mask, iterations=lo)
+            z = W[_in(ring, uv), 2]
+        if len(z):
+            z = z[np.abs(z - np.median(z)) < float(p.inlier_m)]
+        if len(z) < int(p.min_points):
+            why = "the rim round the opening has %d depth points (at least %d)" % (len(z), int(p.min_points))
+            continue
+        h = opening(d.mask, float(np.median(z)), arm.cam, arm, q)
+        known = p.get("opening_m", None)
+        if known is not None:
+            o = scene.camera_pose(arm, q)[0]
+            h = opening(d.mask, float(o[2] - (o[2] - h.centre[2]) * float(known[1]) / h.size_m[1]), arm.cam, arm, q)
+        rz = rim_from_table()
+        if rz is not None:
+            log.info("  the rim's height from the table: %.3f (the finder's %.3f)", rz, h.centre[2])
+            h = opening(d.mask, rz, arm.cam, arm, q)
+        h.centre = h.centre + np.asarray(p.look_offset_m, float)
+        h.long_axis = _turn(h.long_axis, float(p.get("look_turn_deg", 0.0)))
+        inside = W[_in(d.mask, uv), 2]
+        h.depth_m = (float(known[2]) if known is not None else
+                     float(h.centre[2] - np.median(inside)) if len(inside) >= int(p.min_points) else float("nan"))
+        record.save_json(out, "opening.json", dict(h.to_json(), rim_points=len(z), inside_points=len(inside),
+                                                   score=d.score, label=d.label, box=d.box, finder=source))
+        log.info("  the opening at (%.3f %.3f %.3f), %.1f x %.1f mm, %.0f mm deep, its long side %.0f deg round from "
+                 "x; the rim %d points, %s %.2f (%s)", *h.centre, *(1000 * np.array(h.size_m)), 1000 * h.depth_m,
+                 math.degrees(math.atan2(h.long_axis[1], h.long_axis[0])), len(z), source, d.score, d.label)
+        lo_m, hi_m = (np.asarray(v, float) for v in (p.min_opening_m, p.max_opening_m))
+        if np.any(np.asarray(h.size_m) < lo_m) or np.any(np.asarray(h.size_m) > hi_m):
+            why = ("the opening reads %.1f x %.1f mm, not within %.0f x %.0f .. %.0f x %.0f mm (utensil.pick."
+                   "min_opening_m .. max_opening_m): not the holder's, or the closed fingers do not fit"
+                   % (*(1000 * np.array(h.size_m)), *(1000 * lo_m), *(1000 * hi_m)))
+            continue
+        return h
+    record.save_json(out, "opening.json", dict(centre=None, why=why, finder=source, detections=[
+        dict(label=d.label, score=d.score, box=d.box) for d in dets]))
+    raise MoveError(why)
+
+
+def find_model(robot, arm: Arm, out: Path | None = None) -> Hole:
+    """Learned YOLO11n-seg fork-holder detector (fork_holder_model.py, TensorRT FP16 when built)."""
+    from types import SimpleNamespace
+    from rammp_feeding import fork_holder_model
+    from rammp_feeding.perception import world_points
+    p = P()
+    q = arm.q()
+    cam = robot.cameras["camera"]
+    since = time.time()
+    _, rgb = cam.frame(after=since)
+    D = cam.depth_median(int(p.depth_frames), since, wait_s=float(p.depth_wait_s))
+    record.save_image(out, "colour.jpg", rgb, quality=95)
+    record.save_npy(out, "depth.npy", D)
+    found, said = fork_holder_model.masks(rgb, log=lambda m: log.info("  %s", m))
+    log.info("  fork_holder_model: %s", said)
+    if "opening" not in found:
+        raise MoveError("fork_holder_model found no opening (%s)" % said)
+    sc, mask = found["opening"]
+    ys, xs = np.nonzero(mask)
+    box = [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())] if len(xs) else [0.0, 0.0, 0.0, 0.0]
+    dets = [SimpleNamespace(label="opening", score=float(sc), box=box, mask=mask)]
+    rim_mask = found["fjork_top"][1] if "fjork_top" in found else None
+    W, uv, _ = world_points(arm.cam, arm, D, q)
+    return _hole_from_dets(dets, W, uv, arm, q, out, "fork_holder_model found no valid opening",
+                           rim_mask=rim_mask, source="fork_holder_model")
+
+
 def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
     """The opening on the fork's block, as the wrist camera sees it from here (the arm still): SAM3's mask (below)."""
-    from scipy.ndimage import binary_dilation
-    from rammp_feeding.perception import _in, world_points
+    from rammp_feeding.perception import world_points
     p = P()
     q = arm.q()
     cam = robot.cameras["camera"]
@@ -411,45 +499,8 @@ def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
     record.save_npy(out, "depth.npy", D)
     dets = robot.detect("camera", [str(w) for w in p.prompts], float(p.score_threshold))
     W, uv, _ = world_points(arm.cam, arm, D, q)
-    lo, hi = (int(v) for v in p.rim_ring_px)
     why = "SAM3 found no opening (%s)" % ", ".join(str(w) for w in p.prompts)
-    for d in sorted(dets, key=lambda d: -d.score):
-        ring = binary_dilation(d.mask, iterations=hi) & ~binary_dilation(d.mask, iterations=lo)
-        z = W[_in(ring, uv), 2]
-        if len(z):
-            z = z[np.abs(z - np.median(z)) < float(p.inlier_m)]
-        if len(z) < int(p.min_points):
-            why = "the rim round the opening has %d depth points (at least %d)" % (len(z), int(p.min_points))
-            continue
-        h = opening(d.mask, float(np.median(z)), arm.cam, arm, q)
-        known = p.get("opening_m", None)               # [short, long, deep] by ruler: the rim's height from its size
-        if known is not None:                           # in the image (a stereo camera too near the block misreads it)
-            o = scene.camera_pose(arm, q)[0]
-            h = opening(d.mask, float(o[2] - (o[2] - h.centre[2]) * float(known[1]) / h.size_m[1]), arm.cam, arm, q)
-        rz = rim_from_table()
-        if rz is not None:                              # (the rim's height from the table: the mask laid on it)
-            log.info("  the rim's height from the table: %.3f (the finder's %.3f)", rz, h.centre[2])
-            h = opening(d.mask, rz, arm.cam, arm, q)
-        h.centre = h.centre + np.asarray(p.look_offset_m, float)
-        h.long_axis = _turn(h.long_axis, float(p.get("look_turn_deg", 0.0)))
-        inside = W[_in(d.mask, uv), 2]
-        h.depth_m = (float(known[2]) if known is not None else
-                     float(h.centre[2] - np.median(inside)) if len(inside) >= int(p.min_points) else float("nan"))
-        record.save_json(out, "opening.json", dict(h.to_json(), rim_points=len(z), inside_points=len(inside),
-                                                   score=d.score, label=d.label, box=d.box))
-        log.info("  the opening at (%.3f %.3f %.3f), %.1f x %.1f mm, %.0f mm deep, its long side %.0f deg round from "
-                 "x; the rim %d points, SAM3 %.2f (%s)", *h.centre, *(1000 * np.array(h.size_m)), 1000 * h.depth_m,
-                 math.degrees(math.atan2(h.long_axis[1], h.long_axis[0])), len(z), d.score, d.label)
-        lo_m, hi_m = (np.asarray(v, float) for v in (p.min_opening_m, p.max_opening_m))
-        if np.any(np.asarray(h.size_m) < lo_m) or np.any(np.asarray(h.size_m) > hi_m):
-            why = ("the opening reads %.1f x %.1f mm, not within %.0f x %.0f .. %.0f x %.0f mm (utensil.pick."
-                   "min_opening_m .. max_opening_m): not the holder's, or the closed fingers do not fit"
-                   % (*(1000 * np.array(h.size_m)), *(1000 * lo_m), *(1000 * hi_m)))
-            continue                                    # (a mask of the whole block: the next one)
-        return h
-    record.save_json(out, "opening.json", dict(centre=None, why=why, detections=[
-        dict(label=d.label, score=d.score, box=d.box) for d in dets]))
-    raise MoveError(why)
+    return _hole_from_dets(dets, W, uv, arm, q, out, why, source="SAM3")
 
 
 def insertion(arm: Arm, R_look: np.ndarray, h: Hole) -> tuple[np.ndarray, list]:

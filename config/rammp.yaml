@@ -461,6 +461,9 @@ acquisition:
 
 perception:
   score_threshold: 0.5          # SAM3
+  bowl_model:                   # learned YOLO11n-seg bowl detector (bowl_seg.pt, TRT FP16) with automatic SAM3 fallback
+    use: true
+    conf: 0.35
   wrist_bowl_error_m: 0.010     # how far the wrist camera's bowl and table (rammp detect, from food_detect_start) may be
                                 # off: once it has read them, the planner's world and our tip floor keep this as clearance
                                 # in place of the scene camera's error_m (the bowl's top stays the scene camera's)

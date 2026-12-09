@@ -322,6 +322,16 @@ class Feeding(CapabilityEngine):
                 self._reach_pub = align.LiveTopicOverlay(self)
             except Exception as e:  # noqa: BLE001
                 log.debug("  feeding reachability live topic publisher skipped: %s", e)
+            threading.Thread(target=self._warm_vision_models, name="warm_vision_models", daemon=True).start()
+
+    @staticmethod
+    def _warm_vision_models() -> None:
+        for mod_name in ("fork_holder_model", "bowl_model"):
+            try:
+                mod = __import__("rammp_feeding." + mod_name, fromlist=["warm"])
+                mod.warm(log=lambda m: log.info("  %s", m))
+            except Exception as e:  # noqa: BLE001
+                log.debug("  %s boot warm skipped: %s", mod_name, e)
 
     # ------------------------------------------------------------------ the engine contract
     def availability(self, instance_id, world_state):

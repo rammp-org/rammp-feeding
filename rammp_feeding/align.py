@@ -188,14 +188,15 @@ def compute_reach_map(arm, nx: int = 8, ny: int = 11) -> FeedingReachMap | None:
     ov_h = float(cfg.workspace.get("overlook_camera_height_m", 0.38) or 0.38)
     comfortable_deg = float(cfg.get("reach.comfortable_margin_deg", 6.0) or 6.0)
 
-    # Derive grid extents from configured table_extent_m, bounded to Kinova Gen3 vertical-plunge reach (0.28..0.74 m)
+    # Derive grid extents from configured table_extent_m, bounded to Kinova Gen3 safe feeding reach (0.35..0.74 m)
+    # Near bound 0.35 m keeps the chair clear of the table/shoulder cramp zone so "too close" triggers Move back!
     ext = cfg.workspace.get("table_extent_m", None)
-    x_lo, x_hi = (0.28, 0.74)
+    x_lo, x_hi = (0.35, 0.74)
     y_lo, y_hi = (-0.65, 0.35)
     if ext is not None:
         ex, ey = ext.get("x"), ext.get("y")
         if ex and len(ex) == 2:
-            x_lo = max(0.26, min(float(ex[0]) - 0.04, 0.32))
+            x_lo = max(0.35, min(float(ex[0]) + 0.08, 0.38))
             x_hi = min(0.74, max(float(ex[1]) - 0.15, 0.72))
         if ey and len(ey) == 2:
             y_lo = max(-0.68, float(ey[0]) - 0.05)
@@ -501,7 +502,72 @@ def render_overlay(
                         r2 = 10.0
                         draw.ellipse([p1[0] - r2, p1[1] - r2, p1[0] + r2, p1[1] + r2], outline=ARROW_COL, width=3)
 
+    # Compact top-down mini-map inset (top-right): shows full near/far/left/right reach zone uncropped!
+    _draw_topdown_inset(draw, rmap, bowl_xy=bowl_xy, cup_xy=cup_xy, base_xy=base_xy)
+
+    # 1-line status banner across top-left when a live bowl is evaluated
+    if bowl_xy is not None:
+        st, _ = rmap.check_point(bowl_xy)
+        msg, _, _ = rmap.direction_for(bowl_xy)
+        banner_fg = GREEN_EDGE if st == "green" else AMBER_EDGE if st == "amber" else RED_MARK
+        banner_txt = "ALIGNED -- READY TO START" if st in ("green", "amber") else msg.upper()
+        _draw_pill(draw, (170, 22), banner_txt, fg=banner_fg, bg=(14, 18, 22))
+
     return np.asarray(out)
+
+
+def _draw_topdown_inset(draw: ImageDraw.ImageDraw, rmap: FeedingReachMap, bowl_xy=None, cup_xy=None, base_xy=None):
+    """Draw a 156x156 top-down radar inset in the top-right corner so too-close / too-far / left / right are unmistakable."""
+    box_w, box_h = 156, 156
+    x0, y0 = SIZE[0] - box_w - 10, 10
+    draw.rounded_rectangle([x0, y0, x0 + box_w, y0 + box_h], radius=8, fill=(14, 18, 24), outline=(90, 105, 120), width=2)
+    # World bounds in arm_mount frame: x in [0.05, 0.85] (up on map), y in [-0.75, +0.45] (+y left on map)
+    wx_lo, wx_hi = 0.05, 0.85
+    wy_lo, wy_hi = -0.75, 0.45
+
+    def mpt(wx: float, wy: float) -> tuple[float, float]:
+        # +y is LEFT (smaller pixel x), +x is FORWARD (smaller pixel y)
+        u = x0 + 10 + (wy_hi - float(wy)) / (wy_hi - wy_lo) * (box_w - 20)
+        v = y0 + box_h - 14 - (float(wx) - wx_lo) / (wx_hi - wx_lo) * (box_h - 28)
+        return (max(x0 + 6, min(x0 + box_w - 6, u)), max(y0 + 16, min(y0 + box_h - 6, v)))
+
+    # Grid cells (green & amber)
+    nx, ny = len(rmap.xs), len(rmap.ys)
+    dx = float(rmap.xs[1] - rmap.xs[0]) if nx > 1 else 0.06
+    dy = float(rmap.ys[1] - rmap.ys[0]) if ny > 1 else 0.09
+    for ix in range(nx):
+        for iy in range(ny):
+            col = (35, 175, 65) if rmap.green_grid[ix, iy] else (210, 155, 25) if rmap.amber_grid[ix, iy] else None
+            if col is None:
+                continue
+            p_tl = mpt(rmap.xs[ix] + 0.5 * dx, rmap.ys[iy] + 0.5 * dy)
+            p_br = mpt(rmap.xs[ix] - 0.5 * dx, rmap.ys[iy] - 0.5 * dy)
+            draw.rectangle([min(p_tl[0], p_br[0]), min(p_tl[1], p_br[1]),
+                            max(p_tl[0], p_br[0]), max(p_tl[1], p_br[1])], fill=col)
+
+    # Near limit line (TOO CLOSE below this)
+    nl_l, nl_r = mpt(float(rmap.xs[0]), wy_hi), mpt(float(rmap.xs[0]), wy_lo)
+    draw.line([nl_l, nl_r], fill=(220, 70, 70), width=1)
+    # Arm mount (white dot) and chair center (magenta dot)
+    pa = mpt(0.08, 0.0)
+    draw.ellipse([pa[0] - 4, pa[1] - 4, pa[0] + 4, pa[1] + 4], fill=ARM_AXIS)
+    if base_xy is not None:
+        pc = mpt(0.08, float(base_xy[1]))
+        draw.rectangle([pc[0] - 8, pc[1] - 4, pc[0] + 8, pc[1] + 4], outline=BASE_MARK, width=2)
+    # Cup & Bowl dots + arrow
+    if cup_xy is not None:
+        cp = mpt(cup_xy[0], cup_xy[1])
+        draw.ellipse([cp[0] - 4, cp[1] - 4, cp[0] + 4, cp[1] + 4], outline=CYAN_MARK, width=2)
+    if bowl_xy is not None:
+        st, _ = rmap.check_point(bowl_xy)
+        bp = mpt(bowl_xy[0], bowl_xy[1])
+        col = GREEN_EDGE if st == "green" else AMBER_EDGE if st == "amber" else RED_MARK
+        if st == "red":
+            tgt, _ = rmap.nearest_target(bowl_xy)
+            if tgt is not None:
+                _draw_arrow(draw, bp, mpt(tgt[0], tgt[1]), ARROW_COL, width=2)
+        draw.ellipse([bp[0] - 5, bp[1] - 5, bp[0] + 5, bp[1] + 5], fill=col, outline=(255, 255, 255), width=1)
+    draw.text((x0 + 8, y0 + 3), "TOP VIEW", fill=(190, 205, 220))
 
 
 def _draw_pill(draw: ImageDraw.ImageDraw, center: tuple[float, float], text: str, fg, bg=(18, 22, 26)):

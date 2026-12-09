@@ -186,6 +186,23 @@ def choose(fits: list, holder_xy=None) -> tuple[dict | None, list]:
                                   np.hypot(m["bowl_xy"][0] - laid[0], m["bowl_xy"][1] - laid[1]))), fits
 
 
+def _detect_bowls(robot, cam_name: str, rgb: np.ndarray, prompts, threshold: float):
+    """Fast learned bowl_seg.pt (TRT/torch, ~5-25 ms) primary finder with automatic SAM3 fallback."""
+    bm = cfg.get("perception.bowl_model", None) or {}
+    if bool(bm.get("use", True)):
+        try:
+            from rammp_feeding import bowl_model
+            dets, said = bowl_model.detect(rgb, conf=float(bm.get("conf", bowl_model.CONF)),
+                                           log=lambda m: log.info("  %s", m))
+            log.info("  bowl_model (%s): %s", cam_name, said)
+            if dets:
+                return dets
+            log.info("  bowl_model found no bowl on %s -- falling back to SAM3", cam_name)
+        except Exception as e:  # noqa: BLE001
+            log.info("  bowl_model unavailable (%s: %s) -- falling back to SAM3", type(e).__name__, e)
+    return robot.detect(cam_name, list(prompts), float(threshold))
+
+
 def fork_look_reading(robot, arm, out: Path | None = None) -> dict:
     """from_fork_look's camera part, the arm still at fork_look: a colour frame, the depth median, SAM3 with
     perception.bowl_prompts and each mask's rim fit (the utensil's image region left out) -> dict(fits, o, q). Needs
@@ -200,7 +217,7 @@ def fork_look_reading(robot, arm, out: Path | None = None) -> dict:
     o, Rc = camera_pose(arm, q)
     pc = model.depth_points(D)
     uv = np.round(np.stack(model.pixel(pc.T), 1)).astype(int)
-    dets = robot.detect("camera", list(cfg.perception.bowl_prompts), float(cfg.perception.bowl_score_threshold))
+    dets = _detect_bowls(robot, "camera", rgb, cfg.perception.bowl_prompts, float(cfg.perception.bowl_score_threshold))
     ute = np.zeros(rgb.shape[:2], bool)
     x1, y1, x2, y2 = (int(v) for v in cfg.utensil.image_region_px)
     ute[y1:y2, x1:x2] = True
@@ -429,7 +446,7 @@ def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
     record.save_image(out, "scene_colour.jpg", rgb)
     record.save_npy(out, "scene_depth.npy", D)
     p, uv = _points(robot, D, T)
-    dets = robot.detect("scene_camera", list(PS.bowl_prompts), float(PS.score_threshold))
+    dets = _detect_bowls(robot, "scene_camera", rgb, PS.bowl_prompts, float(PS.score_threshold))
     ref = list(cfg.workspace.bowl_centre_m)                # where the operator lays the bowl
     cands = []
     for d in sorted(dets, key=lambda d: -d.score):
@@ -474,7 +491,7 @@ def refine(robot, arm) -> dict:
     ute[y1:y2, x1:x2] = True
     pc = model.depth_points(D)
     uv = np.round(np.stack(model.pixel(pc.T), 1)).astype(int)
-    dets = robot.detect("camera", list(cfg.perception.bowl_prompts), float(cfg.perception.bowl_score_threshold))
+    dets = _detect_bowls(robot, "camera", rgb, cfg.perception.bowl_prompts, float(cfg.perception.bowl_score_threshold))
     fits = [bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)) for d in dets]
     bowls = [m for m in fits if "bowl_xy" in m]
     hxy = _holder_xy()

@@ -157,7 +157,7 @@ def defaults() -> dict:
 FOREIGN = ("kit.",)
 OPEN = ("utensil.pick.blue.", "bowl.rim_radius_m", "bowl.height_m", "utensil.opening_m",
         "arm.tool_from_flange_m", "fakes.")
-CHOICES = {"utensil.pick.finder": ("sam3", "blue", "blue_sam3"), "utensil.pick.holder": ("side", "top"),
+CHOICES = {"utensil.pick.finder": ("sam3", "blue", "blue_sam3", "model", "model_sam3"), "utensil.pick.holder": ("side", "top"),
            "delivery.bite_source": ("joint_torques", "ee_state"), "workspace.user_side": ("+y", "-y", None),
            "utensil.pick.grip_notch_side": ("+y", "-y", "+x", "-x", None),
            "acquisition.break.pivot": ("tip", "piece")}
