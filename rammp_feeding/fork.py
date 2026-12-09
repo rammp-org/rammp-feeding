@@ -890,6 +890,7 @@ class Run:
     h: Optional[Hole] = None
     R: Optional[np.ndarray] = None
     bowl: Optional[dict] = None                         # the bowl seen from fork_look (bowl_from_here), this pick's
+    check_bowl: Optional[Callable[[dict | None], None]] = None   # optional empty-gripper bowl reachability check
 
     def load(self) -> None:
         s = state()
@@ -982,6 +983,8 @@ def hover_step(r: Run) -> None:
         if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
             wait([bowl])                               # SAM3 are done (a find that fails waits for them too)
     r.bowl = bowl_from_here(r.robot, r.arm, r.h, r.out, reading=bowl)
+    if r.check_bowl is not None:
+        r.check_bowl(r.bowl)
     r.R, over = insertion(r.arm, r.arm.tool()[1], r.h)
     r.arm.hold(AtStand(r.h.centre))
     r.step("grasp", 0.35, "Over the fork")
@@ -1469,13 +1472,14 @@ def then_home() -> bool:
 
 
 def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None = None, stop_after: str = "",
-            start_at: str = "", home: bool = True) -> dict:
+            start_at: str = "", home: bool = True,
+            check_bowl: Optional[Callable[[dict | None], None]] = None) -> dict:
     """The fork picked up: PICK_STEPS from start_at to stop_after (the whole routine: then home). home False (the
     meal's, with utensil.pick.then_home off): the whole routine ends where the fork was lifted clear of the holder, the
     arm still holding the stand routine's fork (AtStand: the stand's column, its world), so the caller's next planned
     move leaves the holder as the move home does; no way home kept (the put-back plans)."""
     need()
-    r = Run(robot, arm, g, out, _recorded(step))
+    r = Run(robot, arm, g, out, _recorded(step), check_bowl=check_bowl)
     if start_at in ("", "look", "hover"):
         if holding():
             raise MoveError("the gripper already holds the fork -- rammp put-fork, or rammp gripper close to take it "

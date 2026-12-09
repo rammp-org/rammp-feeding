@@ -305,9 +305,25 @@ class Feeding(CapabilityEngine):
         self._chair_at_pick = None                           # its total() as the fork was picked (in memory only: a new
                                                              # process does not know it, the put-back as before)
         self._bowl_looked = None                             # (time, chair total): the empty arm's look before the pick
+        self._user_forced_start = False                      # user tapped "Start anyway" on alignment overlay this run
+        self._world_client = None                            # live /rammp_orchestrator/get_world_state for alignment
+        try:
+            from rclpy.callback_groups import ReentrantCallbackGroup
+            from rammp_orchestrator_interfaces.srv import GetWorldState
+            from capability_engine.engine import ORCHESTRATOR
+            self._world_client = self.create_client(GetWorldState, "%s/get_world_state" % ORCHESTRATOR,
+                                                    callback_group=ReentrantCallbackGroup())
+        except Exception as e:  # noqa: BLE001
+            log.debug("  get_world_state client skipped: %s", e)
+        self._reach_pub = None
         if not self.mock:
             self._publish_scene_pose()
             self._watch_chair()
+            try:
+                from rammp_feeding import align
+                self._reach_pub = align.LiveTopicOverlay(self)
+            except Exception as e:  # noqa: BLE001
+                log.debug("  feeding reachability live topic publisher skipped: %s", e)
 
     # ------------------------------------------------------------------ the engine contract
     def availability(self, instance_id, world_state):
@@ -559,13 +575,14 @@ class Feeding(CapabilityEngine):
             return False
 
     # ------------------------------------------------------------------ the actions
-    def _fork(self, robot, arm, action_id, ctx, step) -> dict:
+    def _fork(self, robot, arm, action_id, ctx, step, check_bowl=None) -> dict:
         """pick_up_fork / put_down_fork (fork.pick_up, fork.put_down): the gripper through self.arm, its commands
         carrying the orchestrator's token. Internal now (not an orchestrator-dispatched action itself) -- called from
         start_meal (both ends) and finish_feeding (put-down only)."""
         from rammp_feeding import fork
         if action_id == "pick_up_fork":
-            return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"), home=fork.then_home())
+            return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"),
+                                home=fork.then_home(), check_bowl=check_bowl)
         return fork.put_down(robot, arm, self._gripper(), step)
 
     def _gripper(self):
@@ -608,10 +625,26 @@ class Feeding(CapabilityEngine):
             st = self._resume_bowl(robot, arm, step)
             self._holding = None
         else:
-            self._reach_before_pick(robot, arm, step)    # (the bowl out of reach: lined up before the fork moves)
+            from rammp_feeding import align
+            self._user_forced_start = False
+            self._align_before_pick(robot, arm, ctx, step, ui)
+            self._reach_before_pick(robot, arm, step)    # (legacy before_pick_look if explicitly enabled)
             sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
-            step("pick_up_fork", 0.05, "Picking up the fork")
-            picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
+            picked = None
+            for attempt in range(2):
+                step("pick_up_fork", 0.05, "Picking up the fork")
+                try:
+                    picked = self._fork(robot, arm, "pick_up_fork", ctx, step,
+                                        check_bowl=lambda b: self._check_fork_look_bowl(arm, b))
+                    break
+                except align.BowlPrePickOutOfReach as e:
+                    if attempt >= 1:
+                        raise
+                    log.warning("  [start_meal] wrist-measured bowl at (%.3f, %.3f) is out of reach (empty gripper) "
+                                "-- opening live alignment overlay", *e.xy)
+                    tapped = self._guide_align(robot, arm, ctx, ui, initial_xy=e.xy)
+                    self._user_forced_start = (tapped == "start_anyway")
+                    ui.moving("Picking up the fork", 0.05, "pick_up_fork")
             if not picked.get("holding"):
                 return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
             self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
@@ -660,6 +693,102 @@ class Feeding(CapabilityEngine):
         food_check.forget()
         food_check.crops.start(robot, arm, lambda: getattr(self, "_holding", None), record.session("meal"))
         return st
+
+    def _world_now(self, ctx, timeout_s: float = 1.5) -> dict | None:
+        """Live orchestrator world snapshot (/rammp_orchestrator/get_world_state), or None if unavailable."""
+        import json
+        from capability_engine.arm import wait_until
+        client = getattr(self, "_world_client", None)
+        if client is None or not getattr(self, "orchestrated", True):
+            return None
+        if not wait_until(client.service_is_ready, timeout_s, ctx):
+            return None
+        from rammp_orchestrator_interfaces.srv import GetWorldState
+        future = client.call_async(GetWorldState.Request())
+        if not wait_until(future.done, timeout_s, ctx) or future.result() is None:
+            return None
+        return json.loads(future.result().snapshot_json or "{}")
+
+    def _live_tracked_xy(self, robot, ctx, classes, max_age_s: float = 15.0) -> tuple[float, float] | None:
+        """Freshest tracked object XY in arm_mount frame from live orchestrator world state (or kept snapshot)."""
+        from rammp_feeding import selection
+        from rammp_feeding.config import cfg
+        base = str(cfg.arm.base_frame)
+        snap = None
+        w = self._world_now(ctx, timeout_s=1.0)
+        if w is not None:
+            k = selection.kept()
+            snap = {"instance_id": k.get("instance_id", ""), "world": w, "t": time.time()}
+        got = selection.locate(robot, base, classes, max_age_s=max_age_s, snapshot=snap)
+        if "xy" in got:
+            return (float(got["xy"][0]), float(got["xy"][1]))
+        any_got = selection.locate_any(robot, base, classes, max_age_s=max_age_s, snapshot=snap)
+        if any_got is not None and "xy" in any_got:
+            return (float(any_got["xy"][0]), float(any_got["xy"][1]))
+        return None
+
+    def _guide_align(self, robot, arm, ctx, ui, initial_xy) -> str:
+        from rammp_feeding import align
+        from rammp_feeding.config import cfg
+        bowl_classes = ["food container", "food"]
+        cup_classes = list(cfg.get("workspace.drink_cup.classes", ["drink cup", "cup", "mug"]) or ["drink cup"])
+        cup_xy = self._live_tracked_xy(robot, ctx, cup_classes, max_age_s=15.0)
+        return align.guide_alignment(
+            self, arm, ui, ctx,
+            read_xy=lambda: self._live_tracked_xy(robot, ctx, bowl_classes, max_age_s=15.0),
+            initial_xy=initial_xy,
+            cup_xy=cup_xy,
+            read_cup_xy=lambda: self._live_tracked_xy(robot, ctx, cup_classes, max_age_s=15.0),
+            budget_s=float(cfg.get("reach.line_up_s", 120.0) or 120.0),
+        )
+
+    def _align_before_pick(self, robot, arm, ctx, step, ui) -> None:
+        """URDF-derived cushioned pre-start alignment check (empty gripper, before moving).
+        Green and amber proceed immediately with zero extra click; only genuinely RED opens the live Scene Camera
+        alignment overlay (with Start anyway escape hatch if tracker is noisy)."""
+        from rammp_feeding import align, reach, record
+        from rammp_feeding.config import cfg
+        if not (reach.on() and bool(cfg.get("reach.align_before_pick", True))):
+            return
+        try:
+            rmap = align.get_reach_map(arm)
+            if rmap is None:
+                return
+            bowl_xy = self._live_tracked_xy(robot, ctx, ["food container", "food"], max_age_s=15.0)
+            if bowl_xy is None:
+                log.info("  align: no fresh tracked bowl before pick -- proceeding to fork_look")
+                return
+            st, margin = rmap.check_point(bowl_xy)
+            log.info("  align: tracked bowl at (%.3f, %.3f) -> %s (margin %.1f deg)", *bowl_xy, st, margin)
+            record.event("align_pre_pick", xy=list(bowl_xy), status=st, margin_deg=round(margin, 1))
+            if st in ("green", "amber"):
+                return
+        except Exception as e:  # noqa: BLE001
+            log.warning("  align: pre-pick check skipped (%s: %s)", type(e).__name__, e)
+            return
+        tapped = self._guide_align(robot, arm, ctx, ui, initial_xy=bowl_xy)
+        self._user_forced_start = (tapped == "start_anyway")
+        ui.moving("Picking up the fork", 0.05, "pick_up_fork")
+
+    def _check_fork_look_bowl(self, arm, bowl: dict | None) -> None:
+        """Ground-truth wrist-camera check at fork_look while the gripper is still 100% empty.
+        Raises BowlPrePickOutOfReach only if the real wrist-measured bowl is genuinely RED and the user did not
+        already tap Start anyway."""
+        from rammp_feeding import align, reach
+        from rammp_feeding.config import cfg
+        if self._user_forced_start or not (reach.on() and bool(cfg.get("reach.align_before_pick", True))):
+            return
+        if not bowl or "bowl_xy" not in bowl:
+            return
+        rmap = align.get_reach_map(arm)
+        if rmap is None:
+            return
+        xy = (float(bowl["bowl_xy"][0]), float(bowl["bowl_xy"][1]))
+        st, margin = rmap.check_point(xy)
+        log.info("  align (fork_look wrist): bowl at (%.3f, %.3f) -> %s (margin %.1f deg)", *xy, st, margin)
+        if st == "red":
+            msg, _, _ = rmap.direction_for(xy)
+            raise align.BowlPrePickOutOfReach(xy, msg)
 
     def _reach_before_pick(self, robot, arm, step=None) -> None:
         """The bowl as the tapped food container places it (scene_camera.from_selection), judged by the reach chain

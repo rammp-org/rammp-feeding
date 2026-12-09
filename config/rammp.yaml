@@ -164,6 +164,8 @@ reach:                          # the chair lined up with the bowl (rammp_feedin
                                 # found by then: "out of reach", no move said
   before_pick_look: false       # false: go straight to fork pick and check reach once at the bowl (avoids an extra
                                 # pre-pick look failing when the chair or holder shifts). true: empty arm looks first
+  align_before_pick: true       # URDF-derived cushioned reachability check + live scene-camera overlay before pick
+  comfortable_margin_deg: 6.0   # green high-confidence margin (deg, above cuRobo's 5.7 deg); amber (>=0 deg) also proceeds
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)
