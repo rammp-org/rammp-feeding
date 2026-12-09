@@ -40,8 +40,6 @@ set:
   utensil.pick.grip_notch_side: "-y"
   # 2026-12-04, ran on the robot: the blue finder's centre; picks centred by eye every time (8 of 8)
   utensil.pick.look_offset_m: [0.0001, -0.0041, 0.0]
-  # fork.yaml's default is 0.008 (0.032 + 0.008 = 0.040 > the socket's 0.038: refused); 0.004 is the machine file's (flatbot.yaml)
-  utensil.pick.floor_clear_m: 0.004
   # 0.367: TWIN-CONFIRMED, NOT YET RUN ON THE ROBOT. With the 0.145 table and the glass offset, 0.347 makes start_meal refuse on the tip floor rule
   workspace.overlook_camera_height_m: 0.367
   workspace.bowl_centre_m: [0.60, -0.15]

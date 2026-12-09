@@ -35,6 +35,7 @@ TILT = SITE == "tilt30" or SNORLAX
 INTR = (Intrinsics(398.443, 398.350, 337.992, 203.154, 640, 400) if TILT else
         Intrinsics(434.884, 434.330, 423.960, 237.798, 848, 480))
 CAM = CameraModel(INTR, INTR, np.eye(4))
+_UNIT_RAYS = None
 MODEL = open(os.path.join(os.path.dirname(__file__), "arm_flatbot.urdf" if SNORLAX else "arm_tilt30.urdf" if TILT else
                           "arm_level.urdf")).read()
 
@@ -284,8 +285,17 @@ class FakeRobot:
 
     def _rays(self):
         o, Rc = self.camera_pose()
-        vv, uu = np.mgrid[0:INTR.height, 0:INTR.width]
-        return o, np.stack([(uu - INTR.cx) / INTR.fx, (vv - INTR.cy) / INTR.fy, np.ones_like(uu, float)], -1) @ Rc.T
+        key = (o.tobytes(), Rc.tobytes())
+        cache = getattr(self, "_rays_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        global _UNIT_RAYS
+        if _UNIT_RAYS is None:
+            vv, uu = np.mgrid[0:INTR.height, 0:INTR.width]
+            _UNIT_RAYS = np.stack([(uu - INTR.cx) / INTR.fx, (vv - INTR.cy) / INTR.fy, np.ones_like(uu, float)], -1)
+        out = (o, _UNIT_RAYS @ Rc.T)
+        self._rays_cache = (key, out)
+        return out
 
     def _disc(self, centre, r, z):
         """The pixels whose ray meets the horizontal disc (centre, r) at height z."""
@@ -300,6 +310,13 @@ class FakeRobot:
         the table (the bowl's walls and floor read as it)."""
         o, d = self._rays()
         sc = self.sc
+        dkey = (o.tobytes(), d[0, 0].tobytes(), d[-1, -1].tobytes(), self.held(),
+                sc.table_z, sc.floor_lift, sc.rim_height, sc.piece_xy, sc.piece_radius, sc.piece_height,
+                sc.bowl_xy, sc.bowl_radius, sc.blue, sc.hole_at, sc.hole_yaw_deg, sc.hole_depth,
+                sc.hole_size, sc.block_size, sc.strip_gap, sc.strip_size, sc.strip_drop)
+        dcache = getattr(self, "_depth_cache", None)
+        if dcache is not None and dcache[0] == dkey:
+            return dcache[1].copy()
         floor, rim = sc.table_z + sc.floor_lift, sc.table_z + sc.rim_height
         with np.errstate(divide="ignore", invalid="ignore"):
             t_tab = (floor - o[2]) / d[..., 2]
@@ -318,7 +335,9 @@ class FakeRobot:
             block, hole, t_rim, t_floor = self._block()
             z = np.where(block & ~hole, t_rim, z)
             z = np.where(hole, t_floor, z)
-        return np.clip(np.nan_to_num(1000 * z, nan=0.0, posinf=0.0, neginf=0.0), 0, 65535).astype(np.uint16)  # 0: none
+        out = np.clip(np.nan_to_num(1000 * z, nan=0.0, posinf=0.0, neginf=0.0), 0, 65535).astype(np.uint16)  # 0: none
+        self._depth_cache = (dkey, out)
+        return out.copy()
 
     def _block(self):
         """The fork's block seen from the camera: (its top's pixels, the opening's, the depth along each ray to its top,

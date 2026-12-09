@@ -86,39 +86,20 @@ def main() -> int:
     faked, top, blue = "--fakes" in sys.argv, "--top" in sys.argv, "--blue" in sys.argv
     if top:
         cfg["utensil"]["pick"].update(holder="top", open_side=None)
-    held, lost, rise = "--held" in sys.argv, "--lost" in sys.argv, float(arg("--rise", "0"))
-    if held:
-        cfg["utensil"]["pick"]["held_check"].update(use=True)
+    rise = float(arg("--rise", "0"))
     cfg["utensil"]["pick"].update(home_rise_m=rise)
     precheck = "--precheck" in sys.argv
     sc.move_stand(*[float(v) for v in arg("--stand", "0,0").split(",")], 0.0)
     if precheck:
         cfg["acquisition"]["precheck"].update(arm_links=True, joint_margin_deg=2.0)
-        # (the fake's lab block stops the fingers at 0.32, across its 58 mm side; Snorlax's at 0.60, where the gripper's
-        # spheres are fitted: here they stand in as they are, the check's plumbing tested, not their fit)
-        cfg["planner"]["arm_spheres_fingers"] = [0.3, 1.0]
     outline = "--outline" in sys.argv
     if outline:
         t18 = yaml.safe_load((Path(__file__).resolve().parent.parent / "config/kit/presets/site-t18.yaml").read_text())
         for k in ("utensil.pick.holder_outline_m", "utensil.pick.grip_notch_side"):
             cfg["utensil"]["pick"][k.rsplit(".", 1)[1]] = t18["set"][k]
-    move = [float(v) for v in arg("--move", "0,0,0").split(",")]
-    gone = "--gone" in sys.argv
     if blue:
         sc.blue = True
-        cfg["utensil"]["pick"].update(finder="blue", back_look=dict(use=True, pose="fork_back_look", occluded_rows=0,
-                                                                     max_move_m=0.03, max_turn_deg=15.0))
-        cfg["utensil"]["pick"]["back_look"].update(frames=int(arg("--looks", "1")))
-        (state_dir() / "fork_back_look.json").write_text((state_dir() / "fork_look.json").read_text())
-        if "--cad" in sys.argv:                      # (the look after the pick sees nothing: the CAD's offset instead)
-            looks = []
-
-            def rim(*a, **k):
-                looks.append(1)
-                if len(looks) == 1:
-                    raise MoveError("not seen (the test's)")
-                return fork.rim(*a, **k)
-            sensing.use(sensing.Sensing(**dict(vars(sensing.configured()), rim=rim)))
+        cfg["utensil"]["pick"].update(finder="blue")
     if faked:                                        # the module's stand-ins where the fake robot has the things
         cfg["fakes"].update(holder={"centre_m": list(sc.hole_at), "long_deg": sc.hole_yaw_deg},
                             food={"pieces_m": [list(sc.piece_xy)]}, mouth={"at_m": list(sc.mouth)}, open_after_s=0.0)
@@ -168,32 +149,14 @@ def main() -> int:
         print("REFUSED AS EXPECTED (%s)" % e)
         return 0
     assert "--refused" not in sys.argv, "the bite was not refused before the plunge"
-    if lost:                                         # (the block slid off the open fingers in the scoop)
-        robot.drop_fork()
-        n = len(robot.goals)
-        try:
-            deliver(robot, arm, face, record.stage("deliver"), stop_after="present")
-        except fork.ForkLost as e:
-            assert len(robot.goals) == n, "the fork lost, yet the arm moved on"
-            assert [e_ for e_ in events() if e_.get("kind") == "fork_held"][-1]["ok"] is False
-            print("REFUSED AS EXPECTED (%s)" % e)
-            return 0
-        raise AssertionError("the fork lost in the scoop, yet the bite went on")
     assert deliver(robot, arm, face, record.stage("deliver"), stop_after="present") == 0, "present"
     assert deliver(robot, arm, face, record.stage("deliver"), start_at="retract") == 0, "retract"
     home(robot, arm)
     assert g_at(arm, scene.captured("home")), "the bite did not end home"
-    if held:                                         # (checked before the swing and before the approach, held)
-        checks = [e for e in events() if e.get("kind") == "fork_held"]
-        assert [c["where"] for c in checks] == ["before the plunge", "before the swing", "before the approach"], checks
-        assert all(c["ok"] for c in checks), checks
     fed = len(robot.moves) - picked
 
     if not top:
         sc.move_stand(0.012, 0.009, -6.0)            # (bumped during the meal: the put-back finds it again)
-    elif blue:
-        sc.move_stand(*move)                         # (the empty holder moved: the look before the put-back finds it)
-        sc.blue_seen = not gone
     if faked:
         cfg["fakes"]["holder"] = {"centre_m": list(sc.hole_at), "long_deg": sc.hole_yaw_deg}
     in_hole = np.asarray(sc.hole_at) - [0.0, 0.0, float(P.insert_m)]
@@ -208,16 +171,7 @@ def main() -> int:
             print("REFUSED AS EXPECTED (%s)" % e)
             return 0
         raise AssertionError("the put-back went on with nothing in the fingers")
-    expect_refusal = blue and top and (gone or math.hypot(*move[:2]) > 0.03 or abs(move[2]) > 15.0)
-    try:
-        fork.put_down(robot, arm, g)
-    except MoveError as e:
-        if not expect_refusal:
-            raise
-        assert fork.holding() and not robot.grips, "refused, yet the fingers moved"
-        print("REFUSED AS EXPECTED (%s)" % e)
-        return 0
-    assert not expect_refusal, "the put-back went through where it should have been refused"
+    fork.put_down(robot, arm, g)
     assert [p for p, _ in robot.grips] == [float(P.gripper_open), float(P.gripper_closed)], robot.grips
     off = float(np.linalg.norm(robot.grips[-1][1] - in_hole))
     assert off < 0.004, "the fingers let go %.1f mm from the hole's depth" % (1000 * off)
@@ -235,10 +189,8 @@ def main() -> int:
     print("THE FORK GOES THROUGH (picked up at %s, %d moves; a bite, %d moves; hung back, %d moves; %.1f s%s%s%s%s%s)"
           % (out["opening_m"], picked, fed, len(robot.moves) - picked - fed, time.time() - t0,
              "; fakes" if faked else "", "; a top holder" if top else "", "; every force switch on" if forced else "",
-             "; both motion switches on" if motion else "",
-             ("; blue" + (", the holder moved %s" % move if top else "")) if blue else "") +
-          ("; the hold checked" if held else "") + ("; a %.2f m rise" % rise if rise else "") +
-          ("; %s looks at the holder" % arg("--looks", "1") if "--looks" in sys.argv else "") +
+             "; both motion switches on" if motion else "", "; blue" if blue else "") +
+          ("; a %.2f m rise" % rise if rise else "") +
           ("; the wrist checked off the stand before the plunge" if precheck else "") +
           ("; the holder's outline (%s), grip_notch_side -y%s" % (
               "turned by the notch" if notch else "the notch not seen: its envelope",

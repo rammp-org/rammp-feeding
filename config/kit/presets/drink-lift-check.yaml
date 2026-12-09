@@ -1,9 +1,0 @@
-title: "after the lift, the cup's weight on the tool once the force settles (drinking.lift_check)"
-why: |
-  rammp-drink pick. Waits until the force on the tool spreads at most 1 N over 0.5 s (4 s at most: a cup still
-  swinging or sliding is refused), then wants half the cup's weight more down (drinking.mug.weight_n; else min_n
-  1.5 N). Give the cup's weight with --set drinking.mug.weight_n=N (a kitchen scale, x 9.81).
-test: drink
-set:
-  record.enabled: true
-  drinking.lift_check.use: true

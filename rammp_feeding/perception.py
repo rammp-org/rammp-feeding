@@ -288,16 +288,6 @@ def log_ranked(ranked: list[dict], ws: dict, n: int = 8) -> None:
                          for r in ranked])
 
 
-def food_left(W: np.ndarray, uv: np.ndarray, bowl: np.ndarray, ws: dict) -> float:
-    """The fraction of the bowl's inner floor -- within food_left_inner_frac of its rim radius, nothing above its rim
-    (the utensil hangs over the bowl) -- standing more than food_left_above_floor_mm above its lowest part."""
-    d = np.hypot(W[:, 0] - ws["bowl_xy"][0], W[:, 1] - ws["bowl_xy"][1])
-    z = W[_in(bowl, uv) & (d < float(P.food_left_inner_frac) * ws["bowl_radius"]) & (W[:, 2] < ws["bowl_top_z"]), 2]
-    if len(z) < 50:
-        raise ValueError("too little depth inside the bowl to tell whether food is left")
-    return float((z > np.percentile(z, 10) + float(P.food_left_above_floor_mm) / 1000.0).mean())
-
-
 def perceive(robot, arm, out: Path | None) -> dict:
     """At food_detect_start: the target (tool_goal, the piece in the base frame; also out/target.json), or NoTarget."""
     from rammp_feeding.arm import MoveError
@@ -313,27 +303,28 @@ def perceive(robot, arm, out: Path | None) -> dict:
     dets = robot.detect("camera", list(P.bowl_prompts) + [str(cfg.food.prompt)], float(P.bowl_score_threshold))
     from scipy.ndimage import binary_fill_holes                  # its mask stops at the food on it: the food is inside
     ws = scene.workspace()                                       # the bowl: the mask round the centre rammp detect
-    o, Rc = scene.camera_pose(arm, q)                            # measured (the smallest such: not the table round it)
+    o, Rc = scene.camera_pose(arm, q)                            # measured
     c = Rc.T @ (np.array([*ws["bowl_xy"], ws["table_z"] + float(cfg.bowl.floor_above_table_m)]) - o)
     u, v = (int(round(float(x))) for x in arm.cam.pixel(c))
     bowl_mask_of = {id(d): binary_fill_holes(d.mask) for d in dets if d.label in P.bowl_prompts}
     bowls = list(bowl_mask_of.values())
     hits = [m for m in bowls if 0 <= v < m.shape[0] and 0 <= u < m.shape[1] and m[v, u]]
-    rim = rim_mask(arm, q, ws, rgb.shape[:2]) if hits else None
+    in_view = 0 <= v < rgb.shape[0] and 0 <= u < rgb.shape[1]
+    rim = rim_mask(arm, q, ws, rgb.shape[:2]) if in_view else None
     if hits:
         bowl, bowl_why = choose_bowl(hits, rim)
         log.info("  the bowl's mask: %s", bowl_why)
         record.event("bowl_mask", source="sam3" if bowl is not rim else "reading", why=bowl_why)
-    elif not bowls and 0 <= v < rgb.shape[0] and 0 <= u < rgb.shape[1]:   # not seen at all: this meal's reading of it
-        bowl = rim = rim_mask(arm, q, ws, rgb.shape[:2])
-        log.info("  SAM3 found no bowl: its rim from this meal's reading, (%.3f, %.3f) r %.3f",
+    elif rim is not None:                                        # no SAM3 mask over the centre: this meal's rim reading
+        bowl = rim
+        log.info("  no SAM3 bowl mask covers the bowl's centre: using this meal's rim reading, (%.3f, %.3f) r %.3f",
                  *ws["bowl_xy"], ws["bowl_radius"])
         record.event("bowl_from_reading", bowl_xy=ws["bowl_xy"], bowl_radius=ws["bowl_radius"])
-    else:                                    # a bowl seen elsewhere (it has moved), or this meal's reading out of view
+    else:                                                        # this meal's reading out of view
         _draw(rgb, None, [], out)
         save_detections(out, rgb, dets, {}, None, bowl_mask_of, None)
-        raise MoveError("no SAM3 bowl mask covers the bowl's centre, (%.3f, %.3f) at pixel (%d, %d)%s"
-                        % (*ws["bowl_xy"], u, v, " -- a bowl is seen elsewhere: find the bowl again" if bowls else ""))
+        raise MoveError("the bowl's centre (%.3f, %.3f) projects outside the image at pixel (%d, %d)"
+                        % (*ws["bowl_xy"], u, v))
     fd = [d for d in dets if d.label == str(cfg.food.prompt) and d.score >= float(P.score_threshold)]
     chosen_bowl = next((k for k, m in bowl_mask_of.items() if m is bowl), None)
     counts: dict = {}
@@ -357,22 +348,15 @@ def perceive(robot, arm, out: Path | None) -> dict:
                  too_small=sum(side(d) < float(P.min_box_side_px) for d in fd), rejected=counts,
                  kept_side_px=[round(side(d), 1) for d in pieces])
     W, uv, zc = world_points(arm.cam, arm, D, q)
-    tilted = scene.tilted_look()                           # (a tilted look: the pieces' top faces, the wall in 3D)
-    band = float(cfg.get("perception.top_face_band_m", 0.006)) if tilted else None
-    geo = [(d, piece_geometry(W, uv, d.mask, zc, band)) for d in pieces]
+    geo = [(d, piece_geometry(W, uv, d.mask, zc)) for d in pieces]
     geo = [(d, g) for d, g in geo if g is not None]
-    outline = rim_outline(bowl, arm, q, ws) if tilted and geo else None
-    ranked = rank(geo, bowl, float(arm.cam.colour.fx), ws, outline) if geo else []
+    ranked = rank(geo, bowl, float(arm.cam.colour.fx), ws) if geo else []
     _draw(rgb, bowl, pieces, out, ranked[0]["d"] if ranked else None)
     if out is not None and pieces:                               # the masks themselves (rammp kit / offline replays)
         np.savez_compressed(out / "pieces.npz", masks=np.packbits(np.stack([d.mask for d in pieces]), axis=-1),
                             shape=np.array(pieces[0].mask.shape), boxes=np.array([d.box for d in pieces], float),
                             scores=np.array([d.score for d in pieces], float), bowl=np.packbits(bowl, axis=-1))
-    if not geo:                                                  # (SAM3's mask, or the rim reading's where that is
-        left = food_left(W, uv, bowl | rim if rim is not None else bowl, ws)   # bigger: never a floor patch alone)
-        if left > float(P.food_left_min_frac):
-            record.save_text(out, "food_left", "food left, no pickable piece detected\n")
-            raise NoTarget("food is left in the bowl (%.0f%% stands above its floor) but no piece is pickable" % (100 * left), 5)
+    if not geo:
         record.save_text(out, "no_food", "no food detected\n")
         raise NoTarget("no food in the bowl (%d food detection(s); dropped: %s)" % (
             len(fd), ", ".join("%s %d" % (k, counts[k]) for k in REJECTS)), 3)

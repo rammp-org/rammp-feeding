@@ -34,8 +34,9 @@ STATE.mkdir(parents=True)
 POSES = {"tilt30": ROOT / "tests" / "poses_tilt30", "snorlax": ROOT / "config" / "machines" / "snorlax"}
 for p in POSES.get(SITE, ROOT / "tests" / "poses").glob("*.json"):
     shutil.copy(p, STATE / p.name)
-RUNS = "deployment.runs_dir=%s,record.enabled=true,planner.world_file=%s,planner.world_file_in_planner=" % (
-    WORK / "runs", STATE / "world.yaml")
+RUNS = ("utensil.pick.settle_s=0.0,utensil.pick.hold_settle.window_s=0.05,"
+        "deployment.runs_dir=%s,record.enabled=true,planner.world_file=%s,planner.world_file_in_planner=" % (
+            WORK / "runs", STATE / "world.yaml"))
 if SITE == "snorlax":                               # (the poses' folder brought its wrist_mount.json)
     SET = ("profiles.camera=oak_d_pro,utensil.glass_to_tip_m=0.205,camera.glass_to_optical_m=0.02,"
            "workspace.table_extent_m.x=[0.51, 1.00],workspace.table_extent_m.y=[-0.60, 0.40],"

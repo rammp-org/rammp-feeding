@@ -218,10 +218,8 @@ def _grab(robot) -> np.ndarray:
 
 
 def forget() -> None:
-    """No reference (the fork put back, or a new pick: the grip moves a few mm, the tines with it); the wiggle's too."""
+    """No reference (the fork put back, or a new pick: the grip moves a few mm, the tines with it)."""
     _ref.clear()
-    from rammp_feeding import fork_wiggle
-    fork_wiggle.forget()
 
 
 def has_reference() -> bool:
@@ -268,22 +266,6 @@ def take_reference(robot, arm, out: Path | None = None) -> bool:
              % (tm[0].sum(), tm[1].sum()) if tm is not None else "no tines' mask: the tine box %d,%d-%d,%d"
              % (x1, y1, x2, y2))
     return True
-
-
-def wiggle_reference(robot, arm) -> bool:
-    """This meal's empty fork wiggled (rammp_feeding/fork_wiggle.py): call it with the fork known empty at the kind of
-    pose the checks will run at (the engine: food_detect_start right after the fork pick, the fork pointing down over
-    the bowl). False (logged): every wiggle check this meal says unsure. Moves the arm (the turn, a few degrees)."""
-    from rammp_feeding import fork_wiggle
-    return fork_wiggle.take_reference(robot, arm)
-
-
-def wiggle_check(robot, arm, where: str = "lift") -> tuple[str, int | None, str]:
-    """Food on the fork by the wiggle, at any pose (the turn about a level axis through the camera): (verdict --
-    fork_wiggle.FOOD / SMALL / EMPTY / UNSURE --, excess rigid px or None, why). where: a name for the log and the
-    record. What to do with it: fork_wiggle.Tries (stabbed(), decide(verdict, xy))."""
-    from rammp_feeding import fork_wiggle
-    return fork_wiggle.check(robot, arm, where)
 
 
 def _mask_on() -> bool:

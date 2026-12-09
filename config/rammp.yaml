@@ -96,10 +96,6 @@ planner:                         # the shared planner: the arm's paths; the uten
     tool: [[0.0, 0.0, 0.01, 0.049], [0.0, 0.0, 0.05, 0.049], [0.0, 0.0, 0.09, 0.049]]   # the fork's block in the
                                  # fingers (utensil.pick: its 45 x 85 mm section, about 0.1 m down from the fingertips'
                                  # level; approximate, [] for a fork put in by hand without one)
-  arm_spheres_fingers: [0.5, 1.0]   # the fingers' positions (0 open .. 1 closed) the gripper's spheres cover: the fork
-                                 # held (its block's opening stops them near 0.6). Elsewhere (opened past 0.5, the fork
-                                 # lost or none), the arm's links are refused rather than checked as if (logged where
-                                 # the arm serves no position: not checked against it)
   world_file: /config/planner_world.yaml   # our collision world (scene.world), pushed before each planned move ...
   world_file_in_planner: /feeding/planner_world.yaml   # ... where the planner's container reads it: the deployment
                                            # mounts this state directory into the planner at /feeding
@@ -118,6 +114,8 @@ planner:                         # the shared planner: the arm's paths; the uten
     prefix: feeding_            # each box's name in the planner (it refuses a name its own world already has) ...
     own_names: [pedestal]       # ... but these, sent under their own: the planner leaves a box named exactly pedestal
                                 # unpadded (its no_pad_names), and padded it would hold every start state in collision
+  teacher_seeds_file: null      # optional path to sim-mined teacher_seeds.json (null: auto-loads <state_dir>/teacher_seeds.json
+                                # if present) to warm-start bowl/holder/cup IK with nearest high-margin teacher poses
 
 arm:
   base_frame: arm_mount         # the model's root: every position here, the planner's world, the scene camera's parent
@@ -137,25 +135,15 @@ workspace:                      # arm base frame, m (where the bowl and the tabl
                                 # tip floor applies)
   table_height_m: null          # SITE: the table's top, z (a tape from the arm's base): the one table every module on this
                                 # robot uses (feeding, drinking); null: each meal's scene camera reading
+  drink_cup:                    # 3rd table obstacle in RAMMP-CuRobo's world (alongside food container bowl_* and fork_stand):
+    use: true                   # auto-reads cup_xy from scene_state.json (live tracker), drink_state/last_cup.json, or centre_m
+    classes: [drink cup, cup, mug]  # perception_class(es) read from the orchestrator world snapshot at meal start
+    max_age_s: 10.0             # maximum tracker age (s) for live drink_cup detection from orchestrator world snapshot
+    centre_m: null              # optional site default [x, y] in arm_mount frame (m) when perception has not logged cup_xy
+    radius_m: 0.068             # cup + Universal Cup Holder v3 handle radial envelope (m)
+    height_m: 0.220             # tumbler + coral-pink bent straw height above table (m)
+    error_m: 0.025              # safety padding around detected/known cup footprint (m)
   overlook_camera_height_m: 0.45   # food_detect_start: the wrist camera this high above the table, over the bowl
-  overlook_tilt_deg: 0.0        # food_detect_start's wrist camera axis this far off vertical, through the bowl's centre,
-                                # the camera overlook_camera_height_m from it along the axis (0: straight down in the
-                                # captured overlook's orientation, as before). >0: the arm shape and the side it looks
-                                # from chosen per bowl position (scene.overlook_search, the fork pick's search); OVER then
-                                # turns the utensil back to straight down at the straight-down look's height
-  overlook_azimuths_deg: null   # the sides a tilted look may look from (deg from the base's +x toward +y); null: every 30
-  overlook_keep_shape: true     # a tilted look in the captured overlook's arm family (joints 4 and 6 the same sign) where
-                                # one runs the chain: the stab's lift and the swing to the user in the shape they always
-                                # had (another family turns the wrist over on the swing); false: the most joint margin
-  overlook_from_capture: false  # true: food_detect_start is the captured overlook's own view (overlook.json, posed by hand,
-                                # with bowl_xy and table_z: where the bowl and the table were then) moved with this meal's
-                                # bowl (x, y) and table (z) -- the bowl where it sat in that view -- by continuous IK from
-                                # the captured joints, no search (overlook_tilt_deg unused), backed off along the camera's
-                                # line of sight to the bowl just enough for our tip floor with the fork held (logged);
-                                # where that does not go, turned 15 deg about the bowl either way (logged, event
-                                # overlook_fallback), IK only; the reading's look not going at all: looked from where the
-                                # view was posed and the bowl read again first. OVER turns the fork straight down the least from the
-                                # look (its roll kept), at overlook_camera_height_m's height as the straight-down look's
 
 reach:                          # the chair lined up with the bowl (rammp_feeding/reach.py; box opening's line-up): once the
                                 # wrist camera has read the bowl, the engine's chain from there (food_detect_start from
@@ -174,14 +162,10 @@ reach:                          # the chair lined up with the bowl (rammp_feedin
   steady_m: 0.015               # in reach on two looks in a row within this of each other: the chair has stopped, ask
   search_s: 3.0                 # the search for the chair move that brings the bowl in stops after this (0: no limit); none
                                 # found by then: "out of reach", no move said
-  before_pick_tolerance_m: 0.0  # the tapped bowl (perception.bowl_from_selection) judged before the fork is picked: refused
-                                # where the move into reach is longer than this (0: any miss; the tracker's error is
-                                # perception.bowl_from_selection.error_m, but a pass out of reach ends with the fork held)
   before_pick_look: true        # the tapped bowl in reach (or a chair move found): before the fork is picked, the empty
                                 # arm looks at it as the meal does after the pick (rammp detect: the wrist camera's
                                 # reading, the same chain, the line-up with nothing held), and the pick starts only once it
-                                # is in reach (2026-12-08: the tracker's bowl passed, the wrist camera's after the pick was
-                                # 84 mm off it and out of reach). false: the tracker's reading alone, as before
+                                # is in reach. false: the tracker's reading alone
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)
@@ -316,8 +300,6 @@ guards:                         # the contact guard: a joint-torque step this bi
     free_space: 6.0             # every planned move (detect, home, the swing, the retract's return)
     fork: 3.0                   # every straight move at the fork's stand (into the opening, the lift, and back): low,
                                 # the stand is light and topples -- a site raising the others leaves this one
-  scoop_food_off_path_m: 0.015  # the food point this far off its planned path stops the scoop ...
-  scoop_food_drop_m: 0.010      # ... or this far below it
 
 force:                          # the arm driver's own estimate of the force on the tool (/ee_state; rammp_feeding/force.py):
                                 # its momentum observer, N in arm_mount's axes, what the world applies to the tool. The
@@ -366,21 +348,7 @@ force:                          # the arm driver's own estimate of the force on 
     across_n: 3.0               # = against a wall, a miss: stopped and reported, never pushed. Half the recorded strike
                                 # of the fingers on the block (3.3 N.m, about 6 N); the stand is light and topples
     bottomed_within_m: 0.008    # the fingers going in: stopped along the way in this close to their depth = on the
-                                # opening's floor (its depth read a little short: floor_clear_m is 4-8 mm); higher =
-                                # on the block's top, a miss
-    datum: false                # the fingers into the opening by touch (force.touch, a 1 N change against its moving
-    extra_m: 0.020              # baseline) onto its floor: fast at datum_fast_mps to slow_last_m above the floor the
-    slow_last_m: 0.010          # finder implies (its rim - the opening's depth; met there: the block's top or its walls,
-    datum_fast_mps: 0.025       # a miss), then at datum_mps to extra_m past it. The floor where the force first rose;
-    datum_mps: 0.010            # up floor_gap_m from it, then the fingers open there (their tips floor_gap_m over the
-                                # floor: the CAD's SOCK_FLOOR_GAP, 2 mm, the tips 36 mm under the block's top, where
-                                # their ridge seats in the socket's groove; at 32 mm it bears on its roof). Kept in
-    fast_baseline_s: [0.05, 0.1]  # utensil_state.json (socket_floor) with the hold's height (held_tool_z): the put-back
-    floor_gap_m: 0.002          # seats the block there. The opening's insert_m + floor_clear_m check is off with it (the
-    datum_fallback: false       # floor is the target). Nothing met by extra_m past: refused; datum_fallback: back up to
-                                # insert_m under the rim instead, reported. datum_fast_mps null: one slow segment from
-                                # hover (met higher than slow_last_m above the floor: a miss). The fast part's guard
-                                # against its force 0.1-0.05 s before (25 mm/s: 1.25-2.5 mm of drift-free travel)
+                                # opening's floor; higher = on the block's top, a miss
     lift_n: null                # the lift off the stand stops when the force on the tool changes by more than this (N,
                                 # against force.touch.baseline_s' moving baseline: the estimate's bias moves with pose,
                                 # up to several N over the 100 mm lift from a fixed zero): the block snug, dragging the stand.
@@ -442,14 +410,7 @@ acquisition:
     tilt_deg: null              # ... the fork turned this about its tips on the way (null: acquisition.break.turn_deg)
     tilt_up_m: 0.015            # over the first this of the rise (the pry) ...
     tilt_back_frac: 0.6         # ... and back to straight down by this fraction of it
-    end_tilt_step_deg: 1.0      # where the rise straight down would end a joint inside acquisition.precheck's end margin
-    end_tilt_max_deg: 8.0       # (the planner's joint-limit margin + end_extra_deg), or the wiggle could not run there:
-                                # the fork turned this much more at a time toward the scoop's turn, at most this far, by
-                                # the rise's end; the turn to level goes on from there (poke.end_tilted_rise; event
-                                # poke_end_tilt). Snorlax 2026-12-07: J6 2.9-4.4 deg from its limit at the rise's end;
-                                # 3 deg toward the turn buys 3-3.5 deg
-    redetect_s: 2.0             # before the press: the view over the bowl compared this often, planned again on a change
-    stale_grey: 6.0             # ... the mean grey difference (0-255, a 64 x 64 thumbnail) that is a change
+    redetect_s: 2.0             # before the press: refresh interval if the arm moved or the plan expired
     max_age_s: 120.0            # a plan older than this planned again at the press
     under_read: false           # true: the under-tip depth read at OVER kept (the poke still to the floor bound)
   over_speed_mps: 0.15
@@ -462,61 +423,25 @@ acquisition:
     ramp_start_frac: 0.25       # the speed profile: starts at this fraction of fast_mps, full speed after ramp_m,
     ramp_m: 0.015               # and eases (smoothstep) to slow_mps over ease_m before the slow zone
     ease_m: 0.015
-    food_height_range_m: [0.010, 0.060]
-    bite_m: 0.0                 # 0: as before. >0: the plunge ends exactly this far under the piece's measured top,
-                                # whatever the floor read beside it (Snorlax 2026-12-05, 20 mm cubes: in a flat layer
-                                # that "floor" is the neighbours' tops, "1 mm tall"; on a heap, 38 mm tall, 4 mm over it
-                                # went through two cubes), never under the bowl's own floor bound; food_height_range_m is
-                                # then not checked (still refused: no depth reading, its top under the bowl's floor, or
-                                # a piece under the range with its top over the rim)
-    impedance:                  # OFF by default; untried on the robot. use: the plunge runs compliant (motion.impedance's
-      use: false                # gains entry), so a touch of the fork's neck or block on the bowl's rim deflects it
-      gains: plunge             # instead of stopping it: the setpoints offset to carry what the tool reads at rest (as
-      across_n: 3.0             # delivery.hold); stopped and backed up straight to where it started, compliant, when the
-      off_line_m: 0.006         # force across the fork changes by across_n (force.touch's moving baseline; the stand's
-      max_offset_deg: 8.0       # guard read up to 2.2 N across in free air on that rule) or the tips are pushed off_line_m
-                                # off the plunge's line (half a 20 mm cube less 4 mm of aim); ridden through under both
-                                # (event plunge_compliant: the peaks). Position control as before, said so, where a
-                                # continuous joint crosses +-180 on the plunge or the carry offsets a spring past
-                                # max_offset_deg. The torque and force.plunge guards and the plunge's end are unchanged
+    bite_m: 0.0                 # 0: to bowl floor beside piece. >0: this far under the piece's measured top, clamped
+                                # above the bowl's physical floor bound
   scoop:
+    use: false                  # false (default): straight vertical retract clear of the bowl rim and cuRobo plans
+                                # directly to the delivery look; true: turn the utensil level after the stab
     speed_dps: 55.0             # fast on purpose: food slides off a slowly tilting utensil
     turn_deg: 90.0              # the turn about the base's x axis, from straight down to level: +90 ends with the tines
                                 # pointing +y (the user to the arm's left), -90 pointing -y (the user to its right)
     rot_exp: 0.8                # turn angle = turn_deg * s**rot_exp: <1 starts turning the moment the food lifts; >1
                                 # turns late, near the rim (a narrow, deep bowl)
     waypoints: 40               # its IK steps (more on an arm near its reach: the steps stay under max_joint_step_deg)
-    end_over: bowl_centre       # where the scoop ends: bowl_centre (across to over the bowl's centre, where the
-                                # swing starts), or plunge (straight above where the tines went in: an arm whose
-                                # reach over the bowl's centre is short)
+    end_over: bowl_centre       # where the scoop ends: bowl_centre, or plunge (straight above where the tines went in)
     backoff_from: 0.2           # fraction of the scoop before moving across (end_over bowl_centre)
     lift_m: 0.04                # the scoop ends with the piece this far over the free-space tip floor above the bowl's
                                 # centre (its top + min_tip_above_bowl_m + the scene camera's error_m)
-    turn_after_tip_clears_m: null  # null: the turn from the scoop's start (as rot_exp has it). A number: straight up,
-                                # the utensil as the plunge (or the break) left it, until the tines' tips are this far
-                                # over the bowl's top (the fork's block, level, hangs ~44 mm under its tips: 0.05 keeps
-                                # it off the rim), the turn (rot_exp) in the rest of the rise. Refused before the plunge
-                                # if lift_m ends the rise sooner
-    extra_lift_max_m: 0.10      # the most the lift goes past where it would end to clear the planner's padded world
-                                # (acquisition.precheck.planner_margin_m), and the most a rise after a swing refused for
-                                # its start in the fork's stand goes up (acquire.rise_clear: at least the planner's
-                                # reported depth + planner_margin_m, again if refused again, this in all) ...
+    turn_after_tip_clears_m: null  # null: the turn from the scoop's start. A number: straight up until the tines' tips
+                                # are this far over the bowl's top, then turn in the rest of the rise
+    extra_lift_max_m: 0.10      # the most the lift goes past where it would end to clear the planner's padded world ...
     extra_lift_step_m: 0.01     # ... in steps of this
-    plan_level: false           # OFF by default. true (with turn_after_tip_clears_m): a scoop the arm cannot follow
-                                # from where it starts (joint 6 at its limit), or whose scoop or lift takes a limited
-                                # joint inside precheck.joint_margin_deg, is not refused: its straight part runs, then
-                                # the turn to the same end pose is a planned free-space move (the planner may change the
-                                # arm's shape; its usual checks), planned before the plunge for the pre-check; event
-                                # scoop_route (continuation / planned, and why). The planned move starts where
-                                # the tips clear: give turn_after_tip_clears_m more than min_tip_above_bowl_m + the
-                                # camera's error, or it starts under the floor its own check keeps
-    roll_deg: 0.0               # 0: as before. 180 (with turn_after_tip_clears_m): at the top of the straight rise,
-                                # the utensil still upright, it rolls this far about its own axis through the food
-                                # point (joint 7, whichever way keeps the joints furthest from their limits; event
-                                # scoop_roll), then turns level rolled: a fork held curved side toward the holder ends
-                                # curved side up. The delivery look is rolled with it (scene.deliver_joints: joint 7 of
-                                # rammp capture deliver's joints + this), the wrist camera too (the face's image turned
-                                # upright from the camera's pose, face.orient)
   break:                       # OFF by default. true: where the plunge ends, before the scoop's rise, the utensil tilts
     use: false                  # in place, nothing risen -- a stab's piece pried off the bowl's floor (its suction) before
     turn_deg: 3.0               # it is lifted. turn_deg about the base's x axis, the scoop's sign rule (+: the tines
@@ -537,12 +462,8 @@ acquisition:
                                 # (planner.arm_spheres) kept out of our boxes (the fork's stand, the user) on OVER, the
                                 # plunge, the scoop and the lift -- the planner checks the links only on its own paths
     holder_padding_m: 0.0       # with arm_links, the wrist and the gripper kept this much further off the fork's stand
-                                # than its box (utensil.pick.holder_padding_m) along the motion, and from 0.8.17 than
-                                # the planner's padded box (planner.world_padding_m) where it ends: the
-                                # arm's spheres' own error there. 0: the box as it is
-    end_extra_deg: 0.5          # where the motion ends (the poke's rise, the lift), every limited joint at least the
-                                # planner's joint-limit margin (planner.joint_limit_margin_rad) + this from its limit:
-                                # the turn to level, the swing or a way back after Stop is planned from there
+                                # than its box (utensil.pick.holder_padding_m) along the motion, and than the planner's
+                                # padded box (planner.world_padding_m) where it ends. 0: the box as it is
     planner_margin_m: 0.01      # with arm_links, the lift (and a rise after a swing refused for its start in the stand)
                                 # ends the wrist and gripper at least this far off every box as the planner pads it
                                 # (planner.world_padding_m): cuRobo's spheres sit a few mm off ours (Snorlax 2026-12-07
@@ -586,10 +507,7 @@ perception:
     wall_per_mm: 1.0
     size_m: [0.012, 0.040]      # one piece's size (sqrt of its mask's area at its depth): outside, - size_per_mm per mm
     size_per_mm: 0.5            # (a sliver; several pieces in one mask)
-  top_face_band_m: 0.006       # a tilted look (workspace.overlook_tilt_deg > 0) sees the pieces' sides: a piece's aim and
-                                # its ranking height from its points within this of its top (its top face); the wall's
-                                # room from the bowl mask's outline on the rim's plane, in metres. Straight down: as before
-  avoid_radius_m: 0.020         # a stab came up empty (food_check.wiggle): pieces within this of where it aimed are
+  avoid_radius_m: 0.020         # a stab came up empty (No food): pieces within this of where it aimed are
                                 # ranked after every other while any other is pickable ("tried at hh:mm, skipped") ...
   avoid_penalty: 50.0           # ... and lose this much score after that
   avoid_stabs: 4                # a spot forgotten after this many stabs (the food moves), or once a piece comes up near it
@@ -597,10 +515,6 @@ perception:
   tip_line_radius_m: 0.004      # "straight under the tip": depth points this near its vertical line
   utensil_depth_margin_m: 0.005 # under the tip, depth no farther than the tip + this is the utensil itself
   utensil_depth_border_px: 3
-  food_left_above_floor_mm: 20  # no food box: the bowl is empty only if under food_left_min_frac of its inner floor
-  food_left_min_frac: 0.05      # (within food_left_inner_frac of its rim radius, nothing above its rim: the utensil)
-  food_left_inner_frac: 0.6     # stands this far above its floor -- else "food left, none pickable" (exit 5). An empty
-                                # dark bowl: 3.6 % (its walls and inner ring, depth noise); a 20-30 mm piece counts
   scene:                        # the fixed scene camera (rammp locate-scene)
     use: true                   # false: no scene camera -- each meal's first look is over the bowl as the fork pick saw
                                 # it from fork_look (fork_look_bowl, below), else over workspace.bowl_centre_m, the
@@ -732,13 +646,7 @@ delivery:
                                 # mouth) that stops the approach -- a contact at the mouth pushes the fork back along it.
                                 # Snorlax 12-05 contacts: 2.3, 6.5, 4.8 N back along the fork; the turn's false trips,
                                 # nobody touching: 0.4 and 0.45 N. null: the magnitude against approach_n, as before 0.8.10
-  approach_across_n: 4.0        # ... and the force across the fork that stops it (the observer's bias as the wrist turns
-                                # 30 deg: 2.8 and 3.3 N across, nobody touching; a cheek pushed: 5.7 N across). null: none
-  early_bite_within_m: 0.15     # an approach contact stop with the tip within this of the measured mouth is a bite
-                                # taken early (the user leaned in and took the food off the fork: Snorlax 12-05, the
-                                # same empty fork presented three times): backed off, retracted, counted as a bite; the
-                                # next Feed picks a new piece. Further out: refused, as before (0.8.9 also took half the
-                                # way in: removed, two stops 195 mm out with nobody touching were counted as bites)
+  approach_across_n: 4.0        # ... and the force across the fork that stops it (null: none)
   guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
   back_off_n: 5.0               # the user biting down on the fork), waits for it to let go (under half of it for 0.3 s:
   back_off_wait_s: 5.0          # each try this long, the panel and progress said again each try, for up to
@@ -839,42 +747,6 @@ food_check:                     # "is there food on the fork?" after an approach
     input_px: 128               # the crop resized to this square
     food_min: 0.80              # p(food) at least this: food
     empty_max: 0.20             # at most this: empty; between: not known
-
-  wiggle:                       # food on the fork right after the pick-up (rammp_feeding/fork_wiggle.py): the wrist
-                                # turned a few deg and back about an axis through the camera, the wrist camera's frames
-                                # meanwhile; edges past the tips that stay put beyond this meal's empty fork's (wiggled
-                                # the same way at food_detect_start right after the fork pick) are food. The engine
-                                # (Feeding._pick_checked): empty -> another piece stabbed, small -> one more onto it
-    use: false
-    retry: true                 # empty: back over the bowl, a different piece (perception.avoid_*), no press
-    max_tries: 3                # stabs a bite at most (the top-up's included); then the question (pickup_empty)
-    top_up: true                # small: one more piece stabbed onto it, once a bite
-    axis: horizontal            # a level axis through the camera, across its view, whatever the fork's orientation (the
-                                # fork pointing down over the bowl, or level); auto: the vertical where the camera looks
-                                # within 45 deg of level (a level fork stays level); or vertical
-    amplitude_deg: 3.0          # out and back, a raised cosine (3 deg: ~1.4 s from food_detect_start on Snorlax)
-    frequency_hz: 2.0           # as asked: the arm's caps (motion.joint_accel_dps2 45) stretch it (logged: stretch)
-    duration_s: 0.5             # out and back this many periods' worth (rounded up to whole ones)
-    max_dps: 30.0               # no joint faster than this in the wiggle
-    joint_margin_deg: 5.0       # every limited joint at least this far from its limit over it, else not run (unsure)
-    torque_step_nm: null        # the guard's torque step; null: guards.torque_step_nm.free_space
-    lead_s: 0.15                # frames taken this long before and after the turn
-    fps: 15.0                   # the camera's rate (a gap over 1.5 frames counts as late)
-    box_px: [60, 90, 70, 16]    # past the tips: left, up, right, down of utensil.tip_px (px)
-    conf_min: 8.0               # a pair's background motion read from the image at this phase-correlation confidence,
-                                # else the turn's own angle x the focal length
-    pair_stride: 2              # the frames compared are this many apart (15 fps: 0.13 s; twice the motion of neighbours)
-    gate_px: 4.0                # a pair is scored when the background moved at least this between its frames (px) ...
-    min_pairs: 6                # ... and at least this many such pairs, else unsure
-    gmin: 10.0                  # an edge: median gradient (Sobel, 8 x the slope) over this
-    evidence_grey: 8.0          # on the fork: |frame - the other shifted as the background moved| - |frame - the other|
-                                # over this (grey levels, median over the scored pairs): it did not move with the
-                                # background. An edge along the turn's motion looks the same either way: not counted
-    ref_dilate_px: 4            # the empty fork's rigid edges grown this much (the grip shifts the tines between picks)
-    empty_max_px: 10            # excess px at most this: empty (recorded empty forks 0; simulated over the bowl, the
-                                # table: 0-7)
-    small_max_px: 300           # under this: small (cubes 546-1561 recorded and simulated; no small piece at full rate
-                                # yet: tune from the run record's wiggle.json)
 
 fakes:                          # stand-ins for what the robot senses (rammp_feeding/fakes.py), each null for the real
                                 # one; the arm, the planner and the gripper stay real, so a run moves the arm to them

@@ -76,17 +76,14 @@ SOURCES = {
 CLASS_SOURCES = {
     "PlanError": "planner",                  # arm.PlanError: the planner gave no path, or none passed our checks
     "NoWayOver": "planner",                  # reach.NoWayOver: the planned move over the bowl refused
-    "HolderOutOfReach": "engine_check",      # fork.holder_reach: our reach check, before anything moved
     "OutOfReach": "engine_check",            # reach: the line-up ran out
     "Unsettled": "force_guard",              # force.Unsettled: the force estimate did not settle for its zero
-    "EarlyBite": "force_guard",              # deliver.EarlyBite: a bite felt on the way in
     "LiftRecovered": "torque_guard",         # fork: the lift stuck in its holder (the torque step), let go
     "ForkLost": "gripper",                   # fork.check_held: the fingers read as not holding the fork
     "CupLost": "gripper",                    # (rammp_drinking's)
     "NoTarget": "camera",                    # perception.NoTarget
     "Unreadable": "site_config",             # config.Unreadable: a state file that cannot be read
     "FileNotFoundError": "site_config",      # a calibration or a captured pose missing
-    "Refused": "engine_check",               # fork_wiggle.Refused
     "BaseMoved": "engine_check",             # fork.BaseMoved: the chair driven since the pick, the put-back refused
     "RobotError": "unknown",                 # ros.RobotError without its own source: a node missing (which: the log)
 }
@@ -96,7 +93,7 @@ CODE_SOURCES = {
     "cup_held": "held_record", "no_session_token": "orchestrator", "not_set_up": "site_config",
     "bowl_not_found": "camera", "perception_failed": "camera", "fork_not_found": "camera",
     "no_pickable_piece": "camera", "pickup_empty": "camera", "no_bite": "force_guard",
-    "presentation_refused": "engine", "not_lined_up": "engine_check", "fork_out_of_reach": "engine_check",
+    "presentation_refused": "engine", "not_lined_up": "engine_check",
     "bowl_out_of_reach": "planner", "chair_moved": "engine_check",
 }
 # By the stage, last.
@@ -109,7 +106,7 @@ STAGES = {
     "place": "putting the fork back", "home": "going home", "pick_up_fork": "picking up the fork",
     "put_down_fork": "putting the fork back", "locate": "finding the bowl", "detect": "moving over the bowl",
     "over": "moving over the bowl", "perceive": "finding the food", "acquire": "picking up food",
-    "wiggle": "checking the food on the fork", "no_food": "checking the food on the fork",
+    "no_food": "checking the food on the fork",
     "deliver": "bringing the food to you", "swing": "bringing the food to you",
     "present": "waiting for an open mouth", "approach": "moving the food to your mouth",
     "bite": "waiting for the bite", "retract": "moving back from you", "wait_tap": "waiting between bites",
@@ -117,7 +114,7 @@ STAGES = {
 }
 
 # Codes refused before anything moved (the action's own checks first).
-NOTHING_MOVED = ("cup_held", "no_session_token", "not_set_up", "fork_out_of_reach")
+NOTHING_MOVED = ("cup_held", "no_session_token", "not_set_up")
 
 # error_code -> (what happened, the state left in, what to do). None: not said. Where the fork is comes from the fork's
 # own state (failure's `fork_held`), never from here.
@@ -156,9 +153,6 @@ WORDS = {
     # the drink's cup in the gripper (rammp_drinking's drink_state.json): the meal refused before anything moved
     "cup_held": ("The meal didn't start: the arm is holding the cup.", None,
                  "Tap Put the drink down first. If the gripper is really empty, ask the team to clear the cup record."),
-    # the fork's holder found, too far to pick the fork from (fork.holder_reach)
-    "fork_out_of_reach": ("The fork's holder is too far for the arm.", "Nothing was picked up.",
-                          "Move the chair nearer the fork's holder, then start the meal again."),
 }
 TOLD = "the user was told: "              # (engine._line_up's raw message: what the line-up said last, after this)
 
@@ -379,7 +373,7 @@ def failure(error_code, message, fork_held=False, food_on_fork=False, near_user=
     todo = (SOURCE_TODO.get(src) if src in ("estop", "arm_driver") and todo in (None, CHECK_ARM) else todo) or \
         SOURCE_TODO.get(src) or CHECK_ARM                  # (the e-stop's and the driver's own step before ours)
     told = text.split(TOLD, 1)[1].strip().rstrip(".") if TOLD in text else ""
-    if error_code in ("not_lined_up", "bowl_out_of_reach", "fork_out_of_reach") and told.startswith(("Move", "Turn")):
+    if error_code in ("not_lined_up", "bowl_out_of_reach") and told.startswith(("Move", "Turn")):
         todo = "%s, then start the meal again." % told                       # (which way to move the chair)
     moved = moved_words(error_code, src)
     if fork_held:

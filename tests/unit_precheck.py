@@ -82,6 +82,9 @@ def stand_at_wrist_end(arm, scoop, into_m: float) -> dict:
 
 class Precheck(unittest.TestCase):
     def setUp(self):
+        self._scoop = setting({"acquisition.scoop.use": True})
+        self._scoop.__enter__()
+        self.addCleanup(self._scoop.__exit__, None, None, None)
         record.event = mock.MagicMock(wraps=record.event)
         self.addCleanup(setattr, record, "event", record.event._mock_wraps)
 
@@ -369,6 +372,9 @@ class Break(unittest.TestCase):
     """acquisition.break: the utensil tilted in place where the plunge ends, nothing risen, before the scoop."""
 
     def setUp(self):
+        self._scoop = setting({"acquisition.scoop.use": True})
+        self._scoop.__enter__()
+        self.addCleanup(self._scoop.__exit__, None, None, None)
         record.event = mock.MagicMock(wraps=record.event)
         self.addCleanup(setattr, record, "event", record.event._mock_wraps)
 
@@ -427,17 +433,16 @@ class Break(unittest.TestCase):
         self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "break", "scoop", "lift"])
 
     def test_off_the_same_moves_as_without_the_key(self):
-        """use: false (and scoop.turn_after_tip_clears_m null, plan_level false) sends exactly what the module sent before
-        they existed (the keys removed from the config)."""
+        """use: false (and scoop.turn_after_tip_clears_m null) sends the same moves as without the keys."""
         S = cfg["acquisition"]["scoop"]
-        sent, saved = [], (cfg["acquisition"].pop("break"), S.pop("turn_after_tip_clears_m"), S.pop("plan_level"))
+        sent, saved = [], (cfg["acquisition"].pop("break"), S.pop("turn_after_tip_clears_m"))
         try:
             robot, arm, u = at_over()
             acq.plunge(arm, u, None)
             sent.append([np.asarray(g["positions"]) for g in robot.goals])
         finally:
             cfg["acquisition"]["break"] = saved[0]
-            S.update(turn_after_tip_clears_m=saved[1], plan_level=saved[2])
+            S.update(turn_after_tip_clears_m=saved[1])
         robot, arm, u = at_over()
         acq.plunge(arm, u, None)
         sent.append([np.asarray(g["positions"]) for g in robot.goals])
@@ -446,7 +451,6 @@ class Break(unittest.TestCase):
         for a, b in zip(*sent):
             np.testing.assert_array_equal(a, b)
         self.assertEqual(self.events("break"), [])
-        self.assertEqual(self.events("scoop_route"), [])
         self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "scoop", "lift"])
 
     def test_a_break_past_a_joint_margin_is_refused_before_the_plunge(self):
@@ -472,25 +476,13 @@ class Break(unittest.TestCase):
                 acq.plunge(arm, u, None)
             self.assertEqual(len(robot.moves), 5)
 
-    def test_the_break_stops_when_the_pivot_leaves_its_place(self):
-        """The scoop's food-point rule on the pivot: the tip dragged 20 mm across stops it, and the event says where."""
-        robot, arm, u = at_over()
-        q0, T0, R0, food = plunge_end(arm, u)
-        robot.raw = np.radians(q0)
-        with setting(BREAK):
-            b = acq.plan_break(arm, q0, T0, R0, food)
-        b["piv"] = b["piv"] + np.array([0.0, 0.02, 0.0])
-        with self.assertRaisesRegex(MoveError, r"break STOPPED: the tip 20 mm off its place"):
-            acq.run_break(arm, b)
-        self.assertEqual(self.events("break")[-1]["outcome"], "stopped")
-
-
-
 class LevelAfterTheRim(unittest.TestCase):
-    """acquisition.scoop.turn_after_tip_clears_m (straight up until the tips clear the bowl, the turn from there) and
-    plan_level (the turn planned where the arm cannot follow it)."""
+    """acquisition.scoop.turn_after_tip_clears_m (straight up until the tips clear the bowl, the turn from there)."""
 
     def setUp(self):
+        self._scoop = setting({"acquisition.scoop.use": True})
+        self._scoop.__enter__()
+        self.addCleanup(self._scoop.__exit__, None, None, None)
         record.event = mock.MagicMock(wraps=record.event)
         self.addCleanup(setattr, record, "event", record.event._mock_wraps)
 
@@ -499,7 +491,6 @@ class LevelAfterTheRim(unittest.TestCase):
 
     def test_defaults(self):
         self.assertIsNone(cfg.acquisition.scoop.turn_after_tip_clears_m)
-        self.assertFalse(cfg.acquisition.scoop.plan_level)
 
     def test_upright_until_the_tips_clear_then_level_at_the_end(self):
         robot, arm, u = at_over()
@@ -525,124 +516,6 @@ class LevelAfterTheRim(unittest.TestCase):
                                                    r"acquisition.scoop.lift_m"):
                 acq.plan_scoop(arm, q0, T0, R0, food)
 
-    def test_a_turn_the_arm_cannot_follow_is_planned_with_plan_level(self):
-        """The continuation failing (joint 6, as from Snorlax's saved overlook): without plan_level refused before the
-        plunge; with it the straight part runs, the planner (a stand-in here: cuRobo's own path is untested until the
-        robot) takes it to the same level pose, checked before the plunge, then the lift."""
-        LV = {"acquisition.scoop.turn_after_tip_clears_m": 0.08, "acquisition.scoop.waypoints": 80,
-              "acquisition.scoop.rot_exp": 1.0}
-        real, turns = Arm.homotopy, []
-
-        def stuck(self_, q0, at, n, *a, **k):
-            if n == int(cfg.acquisition.scoop.waypoints):            # (the full scoop only)
-                turns.append(at)
-                return None, "IK fails at 96% (joint 6 at -119.1 deg there, 0.6 from its limit)"
-            return real(self_, q0, at, n, *a, **k)
-
-        def planner(start_deg, T, R, timeout_s, hold=1):
-            """A stand-in for cuRobo: the scoop's own turn from the straight part's top, in joint space."""
-            at, s0 = turns[-1], None
-            Tq = arm.tool(start_deg)[0]
-            s0 = min((k / 400 for k in range(401)), key=lambda s: np.linalg.norm(at(s)[0] - Tq))
-            path, why = real(arm, list(start_deg), lambda s: at(s0 + (1 - s0) * s), 40)
-            self.assertIsNotNone(path, why)
-            return np.array(path), np.linspace(0, 3, len(path))
-        for plan_level in (False, True):
-            robot, arm, u = at_over()
-            robot.plan_pose = planner
-            q0, T0, R0, food = plunge_end(arm, u)
-            with mock.patch.object(Arm, "homotopy", stuck), setting(dict(LV, **{"acquisition.scoop.plan_level":
-                                                                                plan_level})):
-                if not plan_level:
-                    with self.assertRaisesRegex(MoveError, r"no continuous scoop path .*joint 6"):
-                        acq.plunge(arm, u, None)
-                    self.assertEqual(robot.moves, [])
-                    continue
-                goal = acq.plan_scoop(arm, q0, T0, R0, food, planned=True)["goal"]
-                acq.plunge(arm, u, None)
-            ev = self.events("scoop_route")[-1]
-            self.assertEqual(ev["route"], "planned")
-            self.assertIn("joint 6", ev["why"])
-            self.assertEqual(self.events("precheck")[-1]["parts"], ["plunge", "scoop", "level", "lift"])
-            self.assertGreaterEqual(len(robot.moves), 4)                # the plunge, straight up, the planned turn, the lift
-            Tg, Rg = arm.tool(goal)
-            T, R = arm.tool()
-            self.assertAlmostEqual(acq.turned_deg(R, Rg), 0.0, delta=0.5)     # level, as the scoop would have ended
-            np.testing.assert_allclose(T[:2], Tg[:2], atol=0.002)
-            self.assertGreater(T[2], Tg[2])                              # (then the lift)
-
-
-class Rolled(unittest.TestCase):
-    """acquisition.scoop.roll_deg: the fork rolled about its own axis at the top of the straight rise; the delivery
-    look rolled with it (scene.deliver_joints) and the wrist camera's image still turned upright (face.orient)."""
-    ROLL = {"acquisition.scoop.turn_after_tip_clears_m": 0.03, "acquisition.scoop.waypoints": 80,
-            "acquisition.scoop.rot_exp": 1.0, "acquisition.scoop.roll_deg": 180.0}
-
-    def test_default_none(self):
-        self.assertEqual(float(cfg.acquisition.scoop.roll_deg), 0.0)
-        self.assertEqual(scene.deliver_joints(), scene.captured("deliver"))
-
-    def test_the_roll_in_place_then_level_rolled(self):
-        robot, arm, u = at_over()
-        q0, T0, R0, food = plunge_end(arm, u)
-        turn = float(cfg.acquisition.scoop.turn_deg)
-        with mock.patch.object(record, "event", wraps=record.event) as event, setting(self.ROLL):
-            sc = acq.plan_scoop(arm, q0, T0, R0, food)
-        ev = [c.kwargs for c in event.call_args_list if c.args[0] == "scoop_roll"][-1]
-        self.assertAlmostEqual(abs(ev["roll_deg"]), 180.0)
-        self.assertTrue(150.0 < ev["j7_travel_deg"] < 190.0, ev)            # (most of the roll on joint 7)
-        pv = [arm.tool(q)[0] + arm.tool(q)[1] @ sc["o_piv"] for q in sc["path"]]
-        def tilt(q):
-            return np.degrees(np.arccos(min(1.0, arm.tool(q)[1][:, 2] @ R0[:, 2])))
-        P = sc["path"]                                          # the roll: upright, joint 7 turning
-        rolling = [k for k in range(1, len(P)) if tilt(P[k]) < 0.1 and tilt(P[k - 1]) < 0.1 and
-                   abs(P[k][6] - P[k - 1][6]) > 1.0]
-        self.assertGreaterEqual(len(rolling), 20)
-        for k in rolling:                                       # in place: the food point still
-            np.testing.assert_allclose(pv[k], pv[k - 1], atol=2e-4)
-        Re = arm.tool(sc["path"][-1])[1]
-        np.testing.assert_allclose(Re, rot("x", turn) @ R0 @ rot("z", 180.0), atol=2e-3)
-        with setting(dict(self.ROLL, **{"acquisition.scoop.turn_after_tip_clears_m": None})):
-            with self.assertRaisesRegex(MoveError, r"roll_deg needs turn_after_tip_clears_m"):
-                acq.plan_scoop(arm, q0, T0, R0, food)
-
-    def test_the_delivery_look_rolled_about_the_tools_axis(self):
-        robot, arm, u = at_over()
-        q = scene.captured("deliver")
-        with setting({"acquisition.scoop.roll_deg": 180.0}):
-            qr = scene.deliver_joints()
-        self.assertEqual(qr[:6], q[:6])
-        (T, R), (Tr, Rr) = arm.tool(q), arm.tool(qr)
-        np.testing.assert_allclose(Tr, T, atol=1e-9)                # the same tool point, the same axis ...
-        np.testing.assert_allclose(Rr, R @ rot("z", 180.0), atol=1e-9)   # ... rolled half a turn about it
-        off = float(np.hypot(*arm.tip_tool[:2]))                    # (the tip moves twice its offset off the axis)
-        self.assertAlmostEqual(float(np.linalg.norm(arm.tip(qr) - arm.tip(q))), 2 * off, places=6)
-
-    def test_the_faces_image_upright_from_a_rolled_camera(self):
-        """At the delivery look and at it rolled 180 deg: face.orient turns the image so that the world's up is up, and
-        to_image takes an upright pixel back to the camera's own (the depth looked up there)."""
-        from rammp_feeding.face import Face
-        robot, arm, u = at_over()
-        cam = arm.cam.colour
-        for roll in (0.0, 180.0):
-            with setting({"acquisition.scoop.roll_deg": roll}):
-                q = scene.deliver_joints()
-            o, Rc = scene.camera_pose(arm, q)
-            f = Face.__new__(Face)
-            f.orient(Rc)
-            ahead = o + Rc[:, 2] * 0.4                                  # a mouth 0.4 m ahead, and 5 cm over it
-            px = [arm.cam.pixel(Rc.T @ (p - o)) for p in (ahead, ahead + [0.0, 0.0, 0.05])]
-            img = np.zeros((cam.height, cam.width), np.uint8)
-            for i, (x, y) in enumerate(px):
-                img[int(round(y)), int(round(x))] = i + 1
-            up = f.upright(img)
-            (y0, x0), (y1, x1) = (np.argwhere(up == i + 1)[0] for i in range(2))
-            self.assertLess(y1, y0, "roll %.0f: the point above the mouth is not above it upright" % roll)
-            H, W = img.shape
-            self.assertEqual(f.to_image(x0, y0, H, W), (int(round(px[0][0])), int(round(px[0][1]))))
-            if roll:
-                self.assertEqual((f.k - k0) % 4, 2)                    # (half a turn more)
-            k0 = f.k
 
 class ClearOfThePlannersPadding(unittest.TestCase):
     """Snorlax 2026-12-07 15:07: the pre-check passed the lift's end 2.6 mm off fork_stand as the planner pads it, and
@@ -650,7 +523,7 @@ class ClearOfThePlannersPadding(unittest.TestCase):
     ours), the bite failed with the food on the fork. The lift now goes higher until the end is
     acquisition.precheck.planner_margin_m clear (capped at acquisition.scoop.extra_lift_max_m), and a swing refused for
     its start in the stand rises clear and plans once more."""
-    KEYS = {"acquisition.precheck.arm_links": True, "planner.world_padding_m": 0.02}
+    KEYS = {"acquisition.scoop.use": True, "acquisition.precheck.arm_links": True, "planner.world_padding_m": 0.02}
 
     def setUp(self):
         record.event = mock.MagicMock(wraps=record.event)

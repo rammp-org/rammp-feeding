@@ -1,8 +1,0 @@
-title: "the put-back replays the pick's own way home, reversed (feeding #4 B)"
-why: |
-  A full pick, then rammp put-fork --stop-after back. Hand on the e-stop for the first run: the replayed path is not
-  checked against the arm's links in the current world.
-test: put-fork
-set:
-  record.enabled: true
-  utensil.pick.retrace_put_back: true

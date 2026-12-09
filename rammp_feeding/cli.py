@@ -92,12 +92,8 @@ POSES = CAPTURES + ("fork_look",)                   # rammp capture: the site's 
 
 
 def poses() -> tuple:
-    """POSES, and utensil.pick.back_look.pose where the site sets one (the look at the empty top holder)."""
-    try:
-        name = (cfg.utensil.pick.get("back_look", None) or {}).get("pose", None)
-    except Exception:                                  # (no utensil.pick in this site's config)
-        name = None
-    return POSES + ((str(name),) if name and str(name) not in POSES else ())
+    """POSES for `rammp capture`."""
+    return POSES
 
 
 def _robot():
@@ -142,25 +138,11 @@ def detect(robot, arm, plan: bool = False, line_up=None, reuse: bool = False) ->
               "selection": "the tapped food container, as the tracker placed it"}.get(ws["source"], ws["source"]),
              ws["when"])
     first = lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q()))  # noqa
-    reread = False
-    if scene.from_capture():                           # (the reading's look not reachable: from where the view was
-        from rammp_feeding.arm import MoveError        # posed, the bowl read again before anything is refused)
-        try:
-            scene.overlook_joints(arm)
-        except MoveError as e:
-            ref = scene.capture_ref()[0]
-            log.warning("  the look at the bowl as read (%.3f, %.3f) does not go (%s): looking from where the view was "
-                        "posed, over (%.3f, %.3f), and reading the bowl again", *ws["bowl_xy"], e, *ref)
-            from rammp_feeding import record
-            record.event("look_reread", read_xy=list(ws["bowl_xy"]), posed_xy=list(ref), why=str(e)[:300])
-            first(scene.overlook_joints(arm, ref))
-            reread = True
-    if not reread:
-        over_bowl(arm, first)
+    over_bowl(arm, first)
     if plan:
         return
-    if reread or (not reuse and skip_wrist_look() is None):   # (fork_look_bowl.skip_wrist_look: fork_look's own;
-                                                              # reuse: the look before the pick's)
+    if not reuse and skip_wrist_look() is None:   # (fork_look_bowl.skip_wrist_look: fork_look's own;
+                                                  # reuse: the look before the pick's)
         refine(robot, arm)
     short = reach.judge(arm) if reach.on() else None
     if short is not None:

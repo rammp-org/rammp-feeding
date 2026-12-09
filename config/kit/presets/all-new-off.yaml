@@ -7,10 +7,8 @@ why: |
   So force.stand.use, utensil.pick.quick_way_in, utensil.pick.finder and utensil.pick.grip_notch_side stay as the
   site has them; the record and the poses as well.
 set:
-  utensil.pick.retrace_put_back: false      # feeding #4
   force.moving.use: false                   # feeding #17 (the sliding reference)
   force.plunge.use: false                   # feeding #5
-  acquisition.plunge.impedance.use: false   # feeding (the compliant plunge)
   delivery.guard_approach: false
   delivery.guard_back_off: false
   delivery.bite_source: joint_torques
@@ -19,23 +17,16 @@ set:
   motion.free_space.retime.use: false       # feeding #6
   motion.spline.use: false                  # C4 quintic B-spline trajectories
   delivery.swing_to_joints.use: false
-  utensil.pick.back_look.use: false         # feeding #7
-  force.stand.datum: false                  # feeding #17 (touch)
   force.stand.lift_n: null
   force.plunge.persist_floor: false
   utensil.pick.rim_z_from_table: false
-  utensil.pick.held_check.use: false         # feeding (held check, rise, looks, plan again)
   utensil.pick.home_rise_m: 0.0
   utensil.pick.then_home: true              # feeding (start_meal from the holder straight to the bowl)
-  utensil.pick.back_look.frames: 1
   acquisition.precheck.arm_links: false     # feeding (the scoop's check before the plunge)
   acquisition.precheck.joint_margin_deg: 0.0
   acquisition.plunge.bite_m: 0.0            # feeding (the stab's fixed bite: one piece of a heap or a layer)
-  acquisition.break.use: false              # feeding (the stab's break in place; the stab's scoop values are the
-                                            # site's: rammp kit revert)
+  acquisition.break.use: false              # feeding (the stab's break in place)
   acquisition.scoop.turn_after_tip_clears_m: null   # feeding (the stab: upright until the tips clear the bowl)
-  acquisition.scoop.plan_level: false
-  acquisition.scoop.roll_deg: 0.0               # (the stab: curved side up; the delivery look rolled with it)
   force.smooth_samples: 1                   # the session kit's own contingency switches
   motion.free_space.retime.dps: null
   motion.free_space.retime.accel_dps2: null
@@ -43,9 +34,4 @@ set:
   drinking.delivery.guard_approach: false
   drinking.delivery.guard_back_off: false
   drinking.delivery.sensitive_contact: false
-  drinking.delivery.hold.use: false
-  drinking.lift_check.use: false            # drinking #10
   drinking.handle.z_from_table: false       # drinking #11 (touch)
-  drinking.touch_bar.use: false
-  drinking.set_down.touch: false
-  drinking.release_check.use: false

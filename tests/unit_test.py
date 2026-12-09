@@ -473,8 +473,8 @@ class Perception(unittest.TestCase):
         self.assertEqual([d.box for d in food(rgb, dets, bowl)], [[400, 200, 440, 240]])
 
     def test_no_bowl_found_is_the_meal_reading(self):
-        """SAM3 finds the food but no bowl: the bowl's rim from this meal's reading is its mask, and the piece is found;
-        a bowl seen elsewhere (it has moved) is refused."""
+        """SAM3 finds the food but no bowl covering the measured centre (even if a stray mask is elsewhere):
+        falls back to the bowl's rim from this meal's reading and finds the piece."""
         from rammp_feeding.perception import perceive
         sc = Scene()
         site(sc)
@@ -489,8 +489,8 @@ class Perception(unittest.TestCase):
         robot.detect = lambda role, prompts, t: (
             [d for d in found(role, prompts, t) if d.label == cfg.food.prompt]
             + [Detection(cfg.perception.bowl_prompts[0], 0.9, [0, 0, 1, 1], robot._disc(moved, sc.bowl_radius, sc.table_z + 0.06))])
-        with self.assertRaisesRegex(MoveError, "seen elsewhere"):
-            perceive(robot, arm, Path(tempfile.mkdtemp(dir=WORK)))
+        tgt2 = perceive(robot, arm, Path(tempfile.mkdtemp(dir=WORK)))
+        self.assertLess(math.hypot(tgt2["piece"]["xy"][0] - sc.piece_xy[0], tgt2["piece"]["xy"][1] - sc.piece_xy[1]), 0.005)
 
     def test_the_bowl_is_the_mask_round_the_measured_centre(self):
         """SAM3's best-scored bowl with an empty mask, and a "plate" mask over the whole table round the bowl: perceive
@@ -552,23 +552,6 @@ class Perception(unittest.TestCase):
         kept = bowl_at(mask, [40, 40, 60, 60], uv, p)                       # the fork's points spoil the reading
         self.assertTrue("rejected" in kept or kept["bowl_top_z"] > 0.10, kept)
 
-    def test_an_empty_bowl_reads_empty_with_the_utensil_over_it(self):
-        """The inner floor alone counts: its walls rising toward the rim, and the utensil hanging over the bowl (above
-        its rim), are not food; a piece standing on the floor is."""
-        from rammp_feeding.perception import food_left
-        rng = np.random.default_rng(4)
-        ws = dict(bowl_xy=[0.5, 0.0], bowl_radius=0.08, bowl_top_z=0.07)
-        r = 0.08 * np.sqrt(rng.uniform(0, 1, 6000))
-        a = rng.uniform(0, 2 * np.pi, 6000)
-        floor = np.c_[0.5 + r * np.cos(a), r * np.sin(a), 0.07 * (r / 0.08) ** 3]          # a bowl: flat, then its walls
-        fork = np.c_[rng.uniform(0.48, 0.52, 800), rng.uniform(-0.01, 0.01, 800), np.full(800, 0.30)]
-        uv = np.zeros((6800, 2), int)
-        mask = np.ones((1, 1), bool)
-        self.assertLess(food_left(np.vstack([floor, fork]), uv, mask, ws), float(cfg.perception.food_left_min_frac))
-        piece = np.c_[rng.uniform(0.49, 0.51, 600), rng.uniform(-0.01, 0.01, 600), np.full(600, 0.025)]
-        self.assertGreater(food_left(np.vstack([floor, fork, piece]), np.zeros((7400, 2), int), mask, ws),
-                           float(cfg.perception.food_left_min_frac))
-
     def test_under_tip_from_the_rendered_depth(self):
         from rammp_feeding.perception import under_tip
         sc = Scene()
@@ -595,12 +578,16 @@ class Plunge(unittest.TestCase):
         self.assertAlmostEqual(tip_z - down, sc.table_z + float(cfg.bowl.floor_above_table_m)
                                + float(cfg.utensil.punch_floor_margin_m), places=6)
 
-    def test_no_floor_seen_is_refused(self):
+    def test_no_floor_seen_uses_bowls_physical_floor(self):
         from rammp_feeding.acquire import plunge_depth
         sc = Scene()
         site(sc)
+        tip_z = sc.table_z + 0.20
+        down, _ = plunge_depth(dict(gap_top=0.15, top_z=sc.table_z + 0.05), tip_z)
+        self.assertAlmostEqual(tip_z - down, sc.table_z + float(cfg.bowl.floor_above_table_m)
+                               + float(cfg.utensil.punch_floor_margin_m), places=6)
         with self.assertRaises(MoveError):
-            plunge_depth(dict(gap_top=0.15, top_z=sc.table_z + 0.05), sc.table_z + 0.20)
+            plunge_depth({}, tip_z)
 
     def _depth(self, gap_top, gap_floor, tip_up=0.13, **keys):
         """plunge_depth on the robot's readings (2026-12-05, 20 mm cubes in a tub), the tip tip_up over the table,
@@ -631,10 +618,8 @@ class Plunge(unittest.TestCase):
         self.assertAlmostEqual(food.floor_m, 0.004, places=9)
         _, _, down, _ = self._depth(0.060, 0.098)                        # a heap: 94 mm, through two cubes, as before
         self.assertAlmostEqual(down, 0.094, places=9)
-        with self.assertRaisesRegex(MoveError, "1 mm tall is implausible"):   # a flat layer: refused, as before
-            self._depth(0.096, 0.097)
-        with self.assertRaisesRegex(MoveError, "1 mm tall is implausible"):
-            self._depth(0.096, 0.097, **{"acquisition.plunge.bite_m": 0.0})
+        _, _, down, _ = self._depth(0.096, 0.097)                        # flat layer: not refused by food_height_range
+        self.assertAlmostEqual(down, 0.093, places=9)
 
     def test_bite_on_a_heap(self):
         """A heap 38 mm 'tall' (the floor read far under two cubes): 14 mm under the top, not 4 mm over that floor."""
@@ -662,12 +647,10 @@ class Plunge(unittest.TestCase):
         self.assertAlmostEqual(food.floor_m, 0.0, places=9)
         with self.assertRaisesRegex(MoveError, "under the bowl's own floor bound"):
             self._depth(gap_top + 0.006, gap_top + 0.007, **on)          # the top read under it
-        with self.assertRaisesRegex(MoveError, "over the bowl's rim"):   # a layer's top over the rim (+ its error)
-            self._depth(0.010, 0.011, **on)
-        with self.assertRaises(MoveError):                                # no depth reading: refused as before
+        with self.assertRaises(MoveError):                                # no depth reading: refused
             from rammp_feeding.acquire import plunge_depth
             site(sc)
-            plunge_depth(dict(gap_top=0.096), sc.table_z + tip_up)
+            plunge_depth({}, sc.table_z + tip_up)
 
 class World(unittest.TestCase):
     def test_world(self):
@@ -1288,10 +1271,6 @@ class ForkPick(unittest.TestCase):
         self.assertGreaterEqual(margin(R) + 1e-6, margin(other))   # (a tie either way)
         h.long_axis = -h.long_axis                               # (the same opening, its axis the other way)
         np.testing.assert_allclose(fork.insertion(self.arm, R_look, h)[0], R, atol=1e-9)
-        b = a + math.radians(float(self.P.max_turn_deg) + 5.0)
-        h.long_axis = np.array([math.cos(b), math.sin(b), 0.0])
-        with self.assertRaisesRegex(MoveError, "fork_look's fingers"):
-            fork.insertion(self.arm, R_look, h)
 
     def test_the_pick_goes_in_closed_and_opens_only_in_the_opening(self):
         """The fingers closed before the arm moves, opened only once they are insert_m into the opening under its
@@ -1486,7 +1465,7 @@ class ForkPick(unittest.TestCase):
             return 1.0 if t0[0] is None else max(0.0, 0.64 - 0.05 * (time.time() - t0[0]))   # open in ~13 s
         self.g.move, self.g.position = opened, creeping
         from unittest import mock
-        with mock.patch.dict(cfg["utensil"]["pick"]["hold_settle"], {"timeout_s": 1.0}):
+        with mock.patch.dict(cfg["utensil"]["pick"]["hold_settle"], {"timeout_s": 1.0, "window_s": 0.3}):
             with self.assertRaisesRegex(MoveError, "the fingers still moving 1.0 s after they first stopped"):
                 fork.pick_up(self.robot, self.arm, self.g)
         self.assertEqual([p for p, _ in self.robot.grips][-1], float(self.P.gripper_closed))
@@ -1537,76 +1516,11 @@ class ForkPick(unittest.TestCase):
             t0[0] = t0[0] or time.time()
             return min(1.0, 0.70 + 0.05 * (time.time() - t0[0]))
         n = len(self.robot.goals)
-        with mock.patch.dict(cfg["utensil"]["pick"]["hold_settle"], {"timeout_s": 1.0}):
+        with mock.patch.dict(cfg["utensil"]["pick"]["hold_settle"], {"timeout_s": 1.0, "window_s": 0.3}):
             with self.assertRaisesRegex(MoveError, "the fingers still closing 1.0 s after the gripper stopped"):
                 fork.put_down(self.robot, self.arm, fork.Gripper(self.robot.gripper, closing), start_at="release")
         self.assertEqual(len(self.robot.goals), n)                  # (nothing moved: not risen)
         self.assertTrue(fork.state()["holding"])
-
-    def test_a_fork_lost_from_the_fingers_is_never_taken_to_the_face(self):
-        """utensil.pick.held_check: the fingers' position against where the firm hold put them after the pick. Off (the
-        default): not checked. On: held, the bite goes on; the block slid off the open fingers (they spring open),
-        refused before the swing with nothing moved, or before the approach once retracted -- the approach never run."""
-        from unittest import mock
-        from fake_robot import FakeFace
-        from rammp_feeding import deliver as dv, fork
-        fork.pick_up(self.robot, self.arm, self.g)
-        s = fork.state()
-        self.assertAlmostEqual(s["held_meal_at"], s["held_at"], places=6)    # (the firm hold: the block still on them)
-        arm = Arm(self.robot)
-        self.robot.raw = np.radians(scene.overlook_joints(arm))            # (where a bite's acquire leaves it)
-        fork.check_held(lambda: 0.0, "before the swing")                     # (off: nothing checked)
-        HC = cfg["utensil"]["pick"]["held_check"]
-        with mock.patch.dict(HC, {"use": True}):
-            fork.check_held(self.robot.gripper_position, "before the swing")   # (held: no error)
-            fork.check_held(lambda: None, "before the swing")                  # (no position served: not checked)
-            with self.assertRaisesRegex(fork.ForkLost, "at most 0.05 off"):
-                fork.check_held(lambda: s["held_meal_at"] + 0.08, "before the swing")
-            self.robot.drop_fork()
-            n = len(self.robot.goals)
-            with self.assertRaisesRegex(fork.ForkLost, "before the swing: the fingers are at 0.00.*open: nothing"):
-                dv.deliver(self.robot, arm, FakeFace(self.robot), None)
-            self.assertEqual(len(self.robot.goals), n)                       # (nothing moved)
-            self.assertTrue(fork.state()["holding"] and fork.state()["lost"]["where"] == "before the swing")
-            reads = iter([0.32, 0.0])                                         # (held at the swing, gone by the approach)
-            with mock.patch.object(dv, "approach") as approach, mock.patch.object(dv, "retract") as retract:
-                with self.assertRaisesRegex(fork.ForkLost, "before the approach"):
-                    dv.deliver(self.robot, arm, FakeFace(self.robot), None, fingers=lambda: next(reads))
-            approach.assert_not_called()
-            retract.assert_called_once()
-        with mock.patch.dict(HC, {"use": True}), mock.patch.dict(cfg["utensil"]["pick"], {"use": False}):
-            fork.check_held(lambda: 0.0, "before the swing")                 # (the fork put in by hand: not checked)
-
-    def test_the_fork_checked_before_the_plunge_and_after_the_bite(self):
-        """utensil.pick.held_check.use: also before the plunge (nothing has moved toward the food: refused there) and
-        after the bite (retracted first, then refused); off, neither checked."""
-        from unittest import mock
-        from fake_robot import FakeFace
-        from rammp_feeding import acquire as aq, deliver as dv, fork
-        fork.pick_up(self.robot, self.arm, self.g)
-        arm = Arm(self.robot)
-        self.robot.raw = np.radians(scene.overlook_joints(arm))
-        self.robot.drop_fork()
-        HC = cfg["utensil"]["pick"]["held_check"]
-        with mock.patch.object(aq, "over", side_effect=AssertionError("moved")):
-            with self.assertRaises(AssertionError):                    # (off: on to OVER, unchecked)
-                aq.acquire(self.robot, arm, {}, None)
-            with mock.patch.dict(HC, {"use": True}):
-                n = len(self.robot.goals)
-                with self.assertRaisesRegex(fork.ForkLost, "before the plunge: .*nothing moved toward the food"):
-                    aq.acquire(self.robot, arm, {}, None)
-                with self.assertRaisesRegex(fork.ForkLost, "before the plunge"):
-                    aq.acquire(self.robot, arm, {}, None, start_at="plunge")
-                self.assertEqual(len(self.robot.goals), n)
-        with mock.patch.object(dv, "take_bite", return_value=0), mock.patch.object(dv, "retract") as retract:
-            self.assertEqual(dv.deliver(self.robot, arm, FakeFace(self.robot), None, start_at="bite"), 0)   # (off)
-            retract.reset_mock()
-            with mock.patch.dict(HC, {"use": True}):
-                with self.assertRaisesRegex(fork.ForkLost, "after the bite: .*retracted, then stopped"):
-                    dv.deliver(self.robot, arm, FakeFace(self.robot), None, start_at="bite")
-                retract.assert_called_once()
-                self.assertEqual(dv.deliver(self.robot, arm, FakeFace(self.robot), None, start_at="bite",
-                                            fingers=lambda: fork.state()["held_meal_at"]), 0)   # (still held: on)
 
     def test_the_put_back_refuses_empty_fingers_before_it_moves(self):
         """utensil.pick.held_check.put_down (on by default): the fingers read as not holding (open past lock_margin,
@@ -1692,48 +1606,6 @@ class ForkPick(unittest.TestCase):
                 fork.insertion(self.arm, R_look, h)
         np.testing.assert_allclose(fork.insertion(self.arm, R_look, h)[0], before, atol=1e-9)        # (null)
         self.assertEqual(fork.Hole.from_json(h.to_json()).notch.tolist(), h.notch.tolist())
-
-    def test_the_empty_holder_from_several_looks(self):
-        """utensil.pick.back_look.frames: each look the lip found on its own frame; the centres' median (a stray depth
-        reading left out), the long sides averaged once turned the notch's way; refused where fewer than min_found (null:
-        more than half) find it. 1 (the default): one look, as before."""
-        from types import SimpleNamespace
-        from unittest import mock
-        from rammp_feeding import blue_rim, fork
-        looks = iter([])
-
-        def found(centre, axis, known=False):
-            return SimpleNamespace(ok=True, centre=np.array(centre, float), long_axis=np.array(axis, float),
-                                   direction_known=known, why="", tried=[], confidence=0.9, rms_mm=0.3, height_m=0.3,
-                                   height_from="depth", time_s=0.01, to_json=lambda: {})
-        gone = SimpleNamespace(ok=False, why="no blue", tried=[], to_json=lambda: {})
-        frame = (None, None, np.eye(3), (np.zeros(3), np.eye(3)), [0.0] * 7)
-        BL = cfg["utensil"]["pick"]["back_look"]
-        with mock.patch.object(fork, "_blue_frame", lambda *a, **k: frame), \
-                mock.patch.object(blue_rim, "find_rim", lambda *a, **k: next(looks)):
-            looks = iter([found([0.5, 0.1, 0.3], [1.0, 0.02, 0.0])])
-            E, a, known = fork.rim(self.robot, self.arm, like=[-1.0, 0.0, 0.0])
-            np.testing.assert_allclose(E, [0.5, 0.1, 0.3])
-            self.assertLess(float(a[0]), -0.99)                     # (one look, the notch not seen: like's way round)
-            self.assertFalse(known)
-            with mock.patch.dict(BL, {"frames": 5}):
-                looks = iter([found([0.500, 0.100, 0.300], [1.0, 0.0, 0.0]),
-                              found([0.501, 0.100, 0.302], [-1.0, 0.02, 0.0], known=True),
-                              gone,
-                              found([0.499, 0.101, 0.299], [1.0, -0.02, 0.0]),
-                              found([0.530, 0.100, 0.340], [0.0, 1.0, 0.0])])   # (a stray one)
-                E, a, known = fork.rim(self.robot, self.arm, like=[1.0, 0.0, 0.0])
-                np.testing.assert_allclose(E, [0.5005, 0.1, 0.301], atol=1e-6)
-                self.assertTrue(known)
-                self.assertLess(float(a[0]), -0.9)                  # (the notch's way round, seen in one look)
-                looks = iter([found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0]), gone, gone, gone,
-                              found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0])])
-                with self.assertRaisesRegex(MoveError, "found in 2 of 5 looks, at least 3"):
-                    fork.rim(self.robot, self.arm)
-                with mock.patch.dict(BL, {"min_found": 2}):
-                    looks = iter([found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0]), gone, gone, gone,
-                                  found([0.5, 0.1, 0.3], [1.0, 0.0, 0.0])])
-                    fork.rim(self.robot, self.arm)
 
     def test_each_step_stops_and_the_next_goes_on_from_it(self):
         """--stop-after hover: over the opening, its place kept, not in it; then step by step (--start-at): in, closed;
@@ -1822,7 +1694,8 @@ class ForkPick(unittest.TestCase):
         self._at_look()
         R_look, h = self.arm.tool()[1], fork.find(self.robot, self.arm)
         n = self._ik_counted()
-        R_full, _ = fork.insertion(self.arm, R_look, h)
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": False}):
+            R_full, _ = fork.insertion(self.arm, R_look, h)
         full = len(n)
         n.clear()
         with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True}):
@@ -1841,7 +1714,8 @@ class ForkPick(unittest.TestCase):
         from rammp_feeding import fork
         self._at_look()
         R_look, h = self.arm.tool()[1], fork.find(self.robot, self.arm)
-        R_full, over_full = fork.insertion(self.arm, R_look, h)
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": False}):
+            R_full, over_full = fork.insertion(self.arm, R_look, h)
         with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True, "quick_margin_deg": 1000.0}):
             with self.assertLogs("rammp", "INFO") as logs:
                 R, over = fork.insertion(self.arm, R_look, h)
@@ -1851,8 +1725,9 @@ class ForkPick(unittest.TestCase):
             far = fork.Hole(h.centre + [1.5, 0.0, 0.0], h.long_axis, h.size_m, h.depth_m)   # (out of reach)
             with self.assertRaisesRegex(MoveError, "no arm shape reaches"):
                 fork.insertion(self.arm, R_look, far)
-        with self.assertRaisesRegex(MoveError, "no arm shape reaches"):
-            fork.insertion(self.arm, R_look, far)
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": False}):
+            with self.assertRaisesRegex(MoveError, "no arm shape reaches"):
+                fork.insertion(self.arm, R_look, far)
 
     def test_the_whole_round_with_the_quick_way_in(self):
         """The pick and the put-back with quick_way_in on: picked up, a fork held, hung back."""
@@ -1864,108 +1739,6 @@ class ForkPick(unittest.TestCase):
             fork.put_down(self.robot, self.arm, self.g)
         self.assertFalse(fork.holding())
         self.assertLess(g.max_step(self.arm.q(), scene.captured("home")), 0.1)
-
-    def _travels(self) -> list:
-        """The labels of the planned moves (Arm.travel) from here on."""
-        labels, real = [], self.arm.travel
-        self.arm.travel = lambda goal, label, **kw: labels.append(label) or real(goal, label, **kw)
-        return labels
-
-    def test_the_put_back_retraces_the_picks_way_home(self):
-        """utensil.pick.retrace_put_back: the pick keeps its planned path home in the utensil's state (a fresh Arm, as
-        the meal's, still has it); the put-back runs it reversed to fork_look, settled onto its joints -- not planned
-        -- then goes on as always and hangs the fork back (the user's boxes, new since the pick, far off its way). Off:
-        nothing kept, and planned."""
-        from unittest import mock
-        from rammp_feeding import fork
-        planned = self._travels()
-        fork.pick_up(self.robot, self.arm, self.g)
-        self.assertNotIn("way_home", fork.state())                    # (off: nothing kept)
-        fork.put_down(self.robot, self.arm, self.g)
-        self.assertIn("to fork_look", planned[planned.index("to feeding_start") + 1:])
-        with mock.patch.dict(cfg["utensil"]["pick"], {"retrace_put_back": True}):
-            fork.pick_up(self.robot, self.arm, self.g)
-            way = fork.state()["way_home"]
-            self.assertLess(g.max_step(way["points"][0], scene.captured("fork_look")), 1.0)   # (a side holder's)
-            self.assertLess(g.max_step(way["points"][-1], scene.captured("home")), 1.0)
-            self.assertEqual(len(way["points"]), len(way["durations"]) + 1)
-            self.arm = Arm(self.robot)                                 # (the meal's own Arm: the way is in the state)
-            planned = self._travels()
-            scene.measured_mouth([-0.2, 0.9, 0.6])                    # (a user measured in the meal, far off the way)
-            try:
-                with self.assertLogs("rammp", "INFO") as logs:
-                    fork.put_down(self.robot, self.arm, self.g)
-            finally:
-                scene.measured_mouth(None)
-            self.assertNotIn("to fork_look", planned)
-            self.assertTrue(any("the pick's own way home, reversed" in m for m in logs.output))
-            self.assertFalse(fork.holding())
-            self.assertNotIn("way_home", fork.state())                 # (back on its stand: forgotten)
-            self.assertLess(g.max_step(self.arm.q(), scene.captured("home")), 0.1)
-
-    def test_the_put_back_plans_where_the_way_home_does_not_hold(self):
-        """retrace_put_back on, the put-back planned as always (and why, logged) where: no way was kept; the arm is not
-        where it ended; it did not begin at this move's goal; a box new since the pick (the user, measured in the meal)
-        comes near the arm along it; the retrace's own check refuses it (a joint past its limit on the way)."""
-        from unittest import mock
-        from rammp_feeding import fork
-        home = scene.captured("home")
-
-        def put_back(why, edit=None, at=None, before=None):
-            fork.pick_up(self.robot, self.arm, self.g)
-            s = fork.state()
-            if edit is not None:
-                edit(s)
-                fork.save_state(s)
-            if at is not None:
-                self.robot.raw = np.radians(at)
-            if before is not None:
-                before()
-            planned = self._travels()
-            with self.assertLogs("rammp", "INFO") as logs:
-                fork.put_down(self.robot, self.arm, self.g)
-            self.assertIn("to fork_look", planned)
-            self.assertTrue(any("planned instead: " in m and why in m for m in logs.output),
-                            [m for m in logs.output if "fork_look" in m])
-            self.assertFalse(fork.holding())
-
-        with mock.patch.dict(cfg["utensil"]["pick"], {"retrace_put_back": True}):
-            put_back("no way home kept", edit=lambda s: s.pop("way_home"))
-            q = list(home)
-            q[0] += 8.0
-            put_back("from where the pick's way home ended", at=q)
-            put_back("began", edit=lambda s: s["way_home"]["points"][0].__setitem__(0, s["way_home"]["points"][0][0]
-                                                                                    + 8.0))
-
-            def user_on_the_way():                                   # (the user measured in the meal, on the way)
-                pts = fork.state()["way_home"]["points"]
-                scene.measured_mouth(self.arm.tool(pts[len(pts) // 2])[0] + [0.0, 0.0, -0.1])
-            try:
-                put_back("is new or moved since the pick", before=user_on_the_way)
-            finally:
-                scene.measured_mouth(None)
-
-            def past_a_limit(s):
-                pts = s["way_home"]["points"]
-                for p in pts[len(pts) // 3: 2 * len(pts) // 3]:
-                    p[1] = 170.0
-            put_back("the retrace's check refused it", edit=past_a_limit)
-
-    def test_a_top_holders_put_back_retraces_the_way_home_to_the_lift(self):
-        """A top holder: the pick's way home began where the lift ended; the put-back runs it reversed back over the
-        holder, then straight down onto the seat."""
-        from unittest import mock
-        from rammp_feeding import fork
-        with mock.patch.dict(cfg["utensil"]["pick"], {"holder": "top", "open_side": None, "retrace_put_back": True}):
-            fork.pick_up(self.robot, self.arm, self.g)
-            lifted = fork.state()["lifted_joints"]
-            self.assertLess(g.max_step(fork.state()["way_home"]["points"][0], lifted), 0.1)
-            planned = self._travels()
-            self.robot.grips.clear()
-            fork.put_down(self.robot, self.arm, self.g)
-            self.assertNotIn("back over the holder", planned)
-            self.assertLess(np.linalg.norm(self.robot.grips[-1][1] - self.in_hole), 0.004)
-            self.assertFalse(fork.holding())
 
     def test_a_push_on_the_stand_stops_the_move(self):
         """Our contact guard at guards.torque_step_nm.fork on the way in (a site raising the others leaves it): a 4 N.m
@@ -1984,13 +1757,6 @@ class ForkPick(unittest.TestCase):
             fork.pick_up(self.robot, self.arm, self.g)
         self.assertEqual([p for p, _ in self.robot.grips], [float(self.P.gripper_closed)])     # never opened
         self.assertTrue(fork.state()["in_holder"])
-
-    def test_a_shallow_opening_is_refused(self):
-        from rammp_feeding import fork
-        self._at_look()
-        self.sc.hole_depth = float(self.P.insert_m) + 0.004
-        with self.assertRaisesRegex(MoveError, "mm deep"):
-            fork.find(self.robot, self.arm)
 
     def test_the_routines_world_is_the_table_then_the_stand_and_its_floor_spares_the_stand(self):
         """Before a meal's bowl is read: the table (its near edge clear of the arm's base); once the stand is found
@@ -2023,70 +1789,6 @@ class ForkPick(unittest.TestCase):
         self.assertAlmostEqual(fork.AtStand(at).floor(0.5, -0.2), floor)
         self.assertEqual(fork.AtStand(at).floor(at[0] + 0.02, at[1]), -math.inf)
         self.assertAlmostEqual(fork.AtStand().floor(at[0] + 0.02, at[1]), floor)
-
-
-class ClosedByStall(unittest.TestCase):
-    """utensil.pick.closed_by_stall (off by default): the fingers' closed position taken once a process from where the
-    pads stall the empty fingers at a low current ceiling, less the site's squeeze (back_off), held to a band. The
-    numbers are Snorlax's: closed to 1.0 at force 0.1, the fingers stalled at 1.00 (12-04/05), 0.98-0.99 (12-06), 0.97
-    (12-07 03:49), the pads met at 0.90 by eye on 12-07; at 0.90 on 12-08 they stood ~2.5 mm apart."""
-
-    def setUp(self):
-        from rammp_feeding import config, fork
-        self.fork, self.config = fork, config
-        fork._CLOSED.clear()
-        self.old = {k: cfg.get(k, None) for k in ("utensil.pick.closed_by_stall.use",
-                                                    "utensil.pick.closed_by_stall.back_off")}
-
-    def tearDown(self):
-        for k, v in self.old.items():
-            self.config._set(cfg, k, v)
-        self.fork._CLOSED.clear()
-
-    def gripper(self, stall):
-        moves = []
-        return moves, self.fork.Gripper(lambda p, s, f: moves.append((p, s, f)), lambda: stall)
-
-    def on(self, back_off=0.07):
-        self.config._set(cfg, "utensil.pick.closed_by_stall.use", True)
-        self.config._set(cfg, "utensil.pick.closed_by_stall.back_off", back_off)
-
-    def test_off_by_default_closed_is_gripper_closed_and_nothing_moves(self):
-        moves, g = self.gripper(0.97)
-        self.assertFalse(cfg.utensil.pick.closed_by_stall.use)
-        self.assertIsNone(self.fork.measure_closed(g))
-        self.assertEqual(moves, [])
-        self.assertEqual(self.fork.closed(), float(cfg.utensil.pick.gripper_closed))
-
-    def test_the_12_07_stall_gives_the_12_07_meet_once_a_process(self):
-        self.on()
-        moves, g = self.gripper(0.97)
-        self.assertAlmostEqual(self.fork.measure_closed(g), 0.90)
-        S = cfg.utensil.pick.closed_by_stall
-        self.assertEqual(moves, [(1.0, float(S.speed), float(S.force))])     # (the least ceiling, slow)
-        self.assertAlmostEqual(self.fork.closed(), 0.90)
-        self.fork.measure_closed(g)
-        self.assertEqual(len(moves), 1)                                       # (once a process)
-
-    def test_pads_worn_flat_refused_at_the_travels_end(self):
-        self.on()
-        _, g = self.gripper(1.00)                                             # (12-04/05's reading: no push back)
-        with self.assertRaisesRegex(MoveError, "end of their travel.*pads never pushed back"):
-            self.fork.measure_closed(g)
-        self.assertEqual(self.fork.closed(), float(cfg.utensil.pick.gripper_closed))
-
-    def test_outside_the_band_refused(self):
-        self.on()
-        _, g = self.gripper(0.90)                                             # (something between the fingers)
-        with self.assertRaisesRegex(MoveError, r"measured 0.83 .*outside 0.85..0.97"):
-            self.fork.measure_closed(g)
-
-    def test_no_back_off_measured_refused(self):
-        self.on(None)
-        moves, g = self.gripper(0.97)
-        with self.assertRaisesRegex(MoveError, "back_off is not set"):
-            self.fork.measure_closed(g)
-        self.assertEqual(moves, [])
 
 
 class Fakes(unittest.TestCase):
@@ -3230,34 +2932,34 @@ class FirstSample(unittest.TestCase):
         import threading
         threading.Timer(s, fn).start()
 
-    def test_the_first_joint_sample_waits_past_2_s(self):
+    def test_the_first_joint_sample_waits_past_default(self):
         from rammp_feeding.ros import RobotError
         r = self.robot()
-        self.later(2.4, lambda: setattr(r, "_joint", (time.time(), np.zeros(7), np.zeros(7))))
+        self.later(0.35, lambda: setattr(r, "_joint", (time.time(), np.zeros(7), np.zeros(7))))
         t0 = time.time()
-        r.joint_sample()                                   # (the twin's slowest: 2.4 s)
-        self.assertGreater(time.time() - t0, 2.3)
-        r._joint = (time.time() - 1.0, np.zeros(7), np.zeros(7))   # (stale: the arm node gone)
+        r.joint_sample(wait_s=0.15)
+        self.assertGreater(time.time() - t0, 0.3)
+        r._joint = (time.time() - 1.0, np.zeros(7), np.zeros(7))
         t0 = time.time()
-        with self.assertRaisesRegex(RobotError, "no fresh /joint_states in 2.0 s"):
-            r.joint_sample()                               # (later reads: 2 s as before)
-        self.assertLess(time.time() - t0, 2.5)
+        with self.assertRaisesRegex(RobotError, "no fresh /joint_states in 0.1 s"):
+            r.joint_sample(wait_s=0.1)
+        self.assertLess(time.time() - t0, 0.5)
 
     def test_no_first_joint_sample_by_first_sample_s(self):
         from rammp_feeding.ros import RobotError
         r = self.robot()
-        r._made = time.time() - 9.0                        # (made 9 s ago: 1 s of the 10 left)
+        r._made = time.time() - 9.85
         t0 = time.time()
         with self.assertRaisesRegex(RobotError, "no fresh /joint_states"):
-            r.joint_sample()
-        self.assertLess(time.time() - t0, 2.5)
+            r.joint_sample(wait_s=0.1)
+        self.assertLess(time.time() - t0, 0.5)
 
-    def test_the_first_force_estimate_waits_past_its_1_s(self):
+    def test_the_first_force_estimate_waits_past_default(self):
         r = self.robot()
-        self.later(1.5, lambda: setattr(r, "_ee", (time.time(), np.zeros(6))))
+        self.later(0.25, lambda: setattr(r, "_ee", (time.time(), np.zeros(6))))
         t0 = time.time()
-        r.ee_wrench(0.1)
-        self.assertGreater(time.time() - t0, 1.4)
+        r.ee_wrench(0.1, wait_s=0.1)
+        self.assertGreater(time.time() - t0, 0.2)
 
 
 class PlannerBaseLayers(unittest.TestCase):

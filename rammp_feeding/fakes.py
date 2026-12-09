@@ -173,17 +173,6 @@ def strip(robot, arm, out: Path | None = None, toward=None, like=None) -> tuple[
     return np.asarray(h.centre, float), np.asarray(h.long_axis, float)
 
 
-def rim(robot, arm, out: Path | None = None, like=None):
-    """As fork.rim: the fake holder's lip, placed from its opening by the CAD (blue_rim.RIM_Y toward the notch, RIM_Z
-    under the block's top), the notch seen."""
-    from rammp_feeding.blue_rim import RIM_Y, RIM_Z
-    h = holder()
-    a = np.asarray(h.long_axis, float)
-    E = np.asarray(h.centre, float) + RIM_Y * np.array([-a[1], a[0], 0.0]) + np.array([0.0, 0.0, RIM_Z])
-    record.save_json(out, "rim.json", dict(centre_base=E.tolist(), long_base=a.tolist(), fake=True))
-    return E, a, True
-
-
 def fork_px(robot):
     """As fork.fork_px: not seen (the put-back does not check the fork in the fingers)."""
     return None
