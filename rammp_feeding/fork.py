@@ -169,14 +169,16 @@ class AtStand(Held):
         return f
 
     def push_world(self, robot) -> None:
-        scene.write_world(robot, stand_world(at=self.at))
+        scene.write_world(robot, stand_world(at=self.at, raise_table=self.fork))
 
 
-def stand_world(at=None) -> dict:
-    """The planner's world while the routine runs (AtStand): the meal's without the stand's block, the table at its own
-    height, excluding any stale bowl or cup overlapping the holder at `at`."""
+def stand_world(at=None, raise_table: bool = False) -> dict:
+    """The planner's world while the routine runs (AtStand): the meal's without the stand's block, excluding any stale
+    bowl or cup overlapping the holder at `at`. Keeps the table at its own height while empty (so fingers can descend
+    to the stand) and raises it to min_tip_above_table_m while holding the fork (so holder <-> bowl transit clears
+    all containers at the unified safety height)."""
     ex = None if at is None else (float(at[0]), float(at[1]), float(P().stand_radius_m))
-    return scene.world(stand=False, raise_table=False, exclude_near=ex)
+    return scene.world(stand=False, raise_table=raise_table, exclude_near=ex)
 
 
 def _fork(arm: Arm, at) -> AtStand:

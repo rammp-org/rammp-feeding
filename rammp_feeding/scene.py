@@ -153,10 +153,11 @@ def tip_floor(x: float, y: float) -> float:
         on = th is not None and ext.x[0] <= x <= ext.x[1] and ext.y[0] <= y <= ext.y[1]
         return float(th) + float(fs.min_tip_above_table_m) if on else -math.inf
     e = w["error_m"]
+    tz_floor = w["table_z"] + float(fs.min_tip_above_table_m)
     if math.hypot(x - w["bowl_xy"][0], y - w["bowl_xy"][1]) < w["bowl_radius"] + float(fs.bowl_margin_m) + e:
-        return w["bowl_top_z"] + float(fs.min_tip_above_bowl_m) + w["scene_error_m"]
+        return max(w["bowl_top_z"] + float(fs.min_tip_above_bowl_m) + w["scene_error_m"], tz_floor)
     if ext.x[0] <= x <= ext.x[1] and ext.y[0] <= y <= ext.y[1]:
-        return w["table_z"] + float(fs.min_tip_above_table_m) + e
+        return tz_floor
     return -math.inf
 
 
@@ -172,9 +173,7 @@ def deliver_joints() -> list[float]:
 
 def _vertical_pose(R: np.ndarray, ws: dict, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     from rammp_feeding.arm import MoveError
-    nom_h = float(cfg.bowl.get("height_m", 0.056) or 0.056)
-    extra_h = max(0.0, float(ws["bowl_top_z"]) - (float(ws["table_z"]) + nom_h))
-    h = float(cfg.workspace.overlook_camera_height_m) + extra_h
+    h = float(cfg.workspace.overlook_camera_height_m)
     cam, a = R @ cam_in_tool(), R @ cam_rot()[:, 2]             # the camera, and its optical axis, base frame
     if -a[2] < 0.5:
         raise MoveError("the wrist camera does not look down from the overlook (its axis %.0f deg off vertical)"
@@ -225,10 +224,14 @@ _OVERLOOK_YAWS_DEG = (0.0, 45.0, -45.0, 90.0, -90.0)
 
 def _adaptive_overlook(arm, ws: dict, xy, R: np.ndarray, seed: list[float], need_deg: float,
                        tseeds: list[list[float]], budget_s: float = 1.5) -> list[float] | None:
-    """Solve roomy food_detect_start IK using top teacher seeds plus current/overlook seeds, rotating camera yaw
-    about vertical +z only if needed, bounded by budget_s so transition from fork pick to bowl stays snappy (<1.5 s)."""
+    """Solve roomy food_detect_start IK using top teacher seeds plus fork_look/overlook/current seeds, rotating camera
+    yaw about vertical +z only if needed, bounded by budget_s so transition from fork pick to bowl stays snappy (<1.5 s)."""
     from rammp_feeding.geometry import rot
     cand_seeds: list[list[float]] = [list(s) for s in tseeds[:2]] + [list(seed), list(arm.q())]
+    try:
+        cand_seeds.insert(2, captured("fork_look"))
+    except Exception:  # noqa: BLE001
+        pass
     best_q, best_m = None, -math.inf
     t0 = time.monotonic()
     for yaw_deg in _OVERLOOK_YAWS_DEG:
@@ -483,12 +486,13 @@ def world(stand: bool = True, raise_table: bool = True, cup: bool = True, exclud
                             dims=[tx[1] - tx[0], ty[1] - ty[0], 0.05]))
     else:
         e, es = float(ws["error_m"]), float(ws["scene_error_m"])
+        tz_table = float(ws["table_z"]) + (e if in_use() else 0.0)
         tz, top = ws["table_z"] + e, ws["bowl_top_z"] + es
         bx, by = ws["bowl_xy"]
         r = float(ws["bowl_radius"])
         tx = table_x(es)
         f = float(cfg.bowl.floor_above_table_m)         # the bowl's floor: the same height the plunge stops above
-        obs.append(dict(name="table", position=[sum(tx) / 2, sum(ty) / 2, tz + floor - 0.025],
+        obs.append(dict(name="table", position=[sum(tx) / 2, sum(ty) / 2, tz_table + floor - 0.025],
                         dims=[tx[1] - tx[0], ty[1] - ty[0], 0.05]))
         skip_bowl = (exclude_near is not None and
                      math.hypot(bx - float(exclude_near[0]), by - float(exclude_near[1])) < r + e + float(exclude_near[2]) + 0.05)

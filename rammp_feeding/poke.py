@@ -102,7 +102,8 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
     tip0 = T0 + R0 @ arm.tip_tool
     ws = scene.workspace()
     clear = A.scoop.get("turn_after_tip_clears_m", None)
-    top = ws["bowl_top_z"] + float(K("top_clear_m", 0.03) if clear is None else clear)
+    top = max(ws["bowl_top_z"] + float(K("top_clear_m", 0.03) if clear is None else clear),
+              scene.tip_floor(*ws["bowl_xy"]) + 0.015)
     rise = max(0.0, top - tip0[2])
     if rise <= float(cfg.motion.arrived_m):
         return [list(q0)], [], 0.0

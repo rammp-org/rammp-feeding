@@ -247,8 +247,9 @@ def plan_vertical_retract(arm: Arm, q0, T0, R0, food: Food) -> dict:
 
     path, why = arm.homotopy(q0, at, n)
     if path is None:
-        # If full extra clearance hits a wrist limit, rise as high as feasible as long as the tip clears the bowl rim
-        min_clear_z = ws["bowl_top_z"] + float(cfg.motion.free_space.min_tip_above_bowl_m)
+        # If full extra clearance hits a wrist limit, rise as high as feasible as long as the tip clears the safety floor
+        min_clear_z = max(ws["bowl_top_z"] + float(cfg.motion.free_space.min_tip_above_bowl_m),
+                          scene.tip_floor(cx, cy))
         if tip0_z >= min_clear_z:
             log.info("    retract (no scoop): full +%.0f mm hit limit (%s), already %.0f mm over bowl rim -- staying clear",
                      1000 * rise_m, why, 1000 * (tip0_z - ws["bowl_top_z"]))
