@@ -8,6 +8,7 @@ inside the holder) and a delivery view with no holder (nothing found).
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import sys
 import tempfile
 import types
@@ -64,7 +65,7 @@ class Offline(unittest.TestCase):
         self.assertEqual(int(found["opening"][1].sum()), 70)
 
 
-@unittest.skipUnless(__import__("importlib").util.find_spec("ultralytics"), "no Ultralytics (outside the image)")
+@unittest.skipUnless(importlib.util.find_spec("ultralytics"), "no Ultralytics (outside the image)")
 class OnFrames(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

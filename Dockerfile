@@ -26,7 +26,7 @@ RUN pip3 install --no-cache-dir "mediapipe==0.10.15" "numpy<2" "opencv-contrib-p
 # the numpy above, at their installed versions, as microwave and microwave_grab do. Ultralytics pulls in plain
 # opencv-python, which would shadow the contrib build above (the ChArUco calibrations need contrib): drop it and put
 # the contrib build back.
-RUN pip3 freeze | grep -iE '^(torch|torchvision|numpy)==' > /tmp/keep.txt \
+RUN pip3 freeze | grep -iE '^(torch|torchvision|numpy|protobuf)==' > /tmp/keep.txt \
     && pip3 install --no-cache-dir -c /tmp/keep.txt ultralytics==8.4.174 onnx==1.23.2 onnxslim==0.1.98 \
     && pip3 uninstall -y opencv-python opencv-python-headless \
     && pip3 install --no-cache-dir --force-reinstall --no-deps "opencv-contrib-python==4.11.0.86" \
