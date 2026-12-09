@@ -200,7 +200,21 @@ def _detect_bowls(robot, cam_name: str, rgb: np.ndarray, prompts, threshold: flo
             log.info("  bowl_model found no bowl on %s -- falling back to SAM3", cam_name)
         except Exception as e:  # noqa: BLE001
             log.info("  bowl_model unavailable (%s: %s) -- falling back to SAM3", type(e).__name__, e)
-    return robot.detect(cam_name, list(prompts), float(threshold))
+    dets = robot.detect(cam_name, list(prompts), float(threshold))
+    if dets and cam_name == "camera":
+        try:
+            from rammp_feeding import fork_holder_model
+            fh, _ = fork_holder_model.masks(rgb, log=lambda m: log.debug("  %s", m))
+            hm = fh["holder"][1] if "holder" in fh else (fh["fjork_top"][1] if "fjork_top" in fh else None)
+            if hm is not None:
+                kept = [d for d in dets
+                        if float(np.logical_and(d.mask, hm).sum()) / max(1, int(np.count_nonzero(d.mask))) < 0.30]
+                if len(kept) < len(dets):
+                    log.info("  filtered %d SAM3 bowl candidate(s) overlapping fork holder mask", len(dets) - len(kept))
+                dets = kept
+        except Exception:  # noqa: BLE001
+            pass
+    return dets
 
 
 def fork_look_reading(robot, arm, out: Path | None = None) -> dict:

@@ -977,6 +977,7 @@ class Run:
     R: Optional[np.ndarray] = None
     bowl: Optional[dict] = None                         # the bowl seen from fork_look (bowl_from_here), this pick's
     check_bowl: Optional[Callable[[dict | None], None]] = None   # optional empty-gripper bowl reachability check
+    visual: bool = False                                # put_down: visually re-localize the empty holder first
 
     def load(self) -> None:
         s = state()
@@ -1424,19 +1425,150 @@ def put_down_check_on() -> bool:
     return bool((P().get("held_check", None) or {}).get("put_down", True))
 
 
+def visual_put_back_on() -> bool:
+    """Whether put-back may visually re-localize the empty holder with fork_holder_seg.pt (on when finder uses model)."""
+    return str(P().get("finder", "sam3")) in ("model", "model_sam3")
+
+
+def find_empty_holder(robot, arm: Arm, out: Path | None = None, ref_hole: Hole | None = None) -> Hole:
+    """Locate the empty fork holder using fork_holder_seg.pt's `holder` class, centering nadir over it first to
+    eliminate side-wall parallax, then projecting the nadir mask onto rim_z and fitting minAreaRect."""
+    import cv2
+    from rammp_feeding import fork_holder_model
+    from rammp_feeding.perception import world_points
+    p = P()
+    T_look, R_look = arm.tool()
+    cam = robot.cameras["camera"]
+
+    def _capture():
+        q = arm.q()
+        since = time.time()
+        _, rgb = cam.frame(after=since)
+        D = cam.depth_median(int(p.depth_frames), since, wait_s=float(p.depth_wait_s))
+        found, said = fork_holder_model.masks(rgb, log=lambda m: log.info("  %s", m))
+        log.info("  empty holder look: %s", said)
+        W, uv, _ = world_points(arm.cam, arm, D, q)
+        return rgb, D, found, said, W, uv, q
+
+    rgb, D, found, said, W, uv, q = _capture()
+    if "holder" not in found:
+        for shift, lbl in (([0.0, 0.0, 0.08], "higher look for empty holder"),
+                           ([-0.08, 0.0, 0.06], "closer look for empty holder"),
+                           ([0.08, 0.0, 0.06], "farther look for empty holder"),
+                           ([0.0, -0.08, 0.06], "right look for empty holder"),
+                           ([0.0, 0.08, 0.06], "left look for empty holder")):
+            try:
+                arm.straight(T_look + np.array(shift, float), R_look, float(cfg.acquisition.over_speed_mps), lbl)
+            except MoveError:
+                continue
+            rgb, D, found, said, W, uv, q = _capture()
+            if "holder" in found:
+                break
+        if "holder" not in found:
+            raise MoveError("could not see the empty fork holder (%s)" % said)
+
+    # Center nadir directly above the holder so tall side walls don't shift centroid or yaw
+    hint_xy = _holder_hint_xy({"holder": found["holder"]}, W, uv, arm, q)
+    if hint_xy is not None:
+        cam_o = scene.camera_pose(arm, q)[0]
+        if float(math.hypot(cam_o[0] - hint_xy[0], cam_o[1] - hint_xy[1])) > 0.06:
+            log.info("  empty holder at (%.3f %.3f): centering camera directly above it", hint_xy[0], hint_xy[1])
+            if _center_camera_over(arm, hint_xy, T_look, R_look, "center over empty holder"):
+                rgb2, D2, found2, said2, W2, uv2, q2 = _capture()
+                if "holder" in found2:
+                    rgb, D, found, said, W, uv, q = rgb2, D2, found2, said2, W2, uv2, q2
+
+    record.save_image(out, "empty_holder.jpg", rgb, quality=95)
+    sc, hmask = found["holder"]
+    off = np.asarray(p.look_offset_m, float)
+    tz = float(cfg.workspace.get("table_height_m", 0.163) or 0.163)
+    if ref_hole is not None:
+        rim_z = float(ref_hole.centre[2]) - float(off[2])
+    else:
+        rz = rim_from_table()
+        if rz is not None:
+            rim_z = float(rz)
+        else:
+            from rammp_feeding.perception import _in
+            zs = W[_in(hmask, uv), 2]
+            band = zs[(zs >= tz + 0.06) & (zs <= tz + 0.14)]
+            rim_z = float(np.percentile(band, 90)) if len(band) >= 20 else tz + 0.105
+
+    o, Rc = scene.camera_pose(arm, q)
+    v, u = np.nonzero(hmask)
+    c = arm.cam.colour
+    d = np.stack([(u - c.cx) / c.fx, (v - c.cy) / c.fy, np.ones(len(u))], 1) @ Rc.T
+    pts_xy = o[:2] + d[:, :2] * ((rim_z - o[2]) / d[:, 2])[:, None]
+    med = np.median(pts_xy, axis=0)
+    pts_xy = pts_xy[np.linalg.norm(pts_xy - med, axis=1) < 0.075]
+    if len(pts_xy) < 20:
+        raise MoveError("empty holder mask has too few valid pixels")
+    (rcx, rcy), (rw, rh), angle = cv2.minAreaRect((pts_xy * 1000.0).astype(np.float32))
+    centre_xy = np.array([rcx, rcy], float) / 1000.0
+    box = cv2.boxPoints(((rcx, rcy), (rw, rh), angle))
+    e0, e1 = box[1] - box[0], box[2] - box[1]
+    l0, l1 = float(np.linalg.norm(e0)), float(np.linalg.norm(e1))
+    aspect = max(l0, l1) / max(min(l0, l1), 1e-6)
+    if aspect >= 1.15:
+        long2 = (e0 / l0) if l0 >= l1 else (e1 / l1)
+        long_axis = _turn(np.array([long2[0], long2[1], 0.0]), float(p.get("look_turn_deg", 0.0)))
+    elif ref_hole is not None:
+        long_axis = np.array(ref_hole.long_axis, float)
+    else:
+        long_axis = np.array([1.0, 0.0, 0.0])
+    if ref_hole is not None and float(long_axis @ ref_hole.long_axis) < 0.0:
+        long_axis = -long_axis
+    known = p.get("opening_m", None)
+    depth_m = float(known[2]) if known is not None else 0.046
+    h = Hole(np.array([centre_xy[0], centre_xy[1], rim_z]) + off, long_axis,
+             (min(rw, rh) / 1000.0, max(rw, rh) / 1000.0), depth_m)
+    log.info("  empty holder visually aligned at (%.3f %.3f %.3f), yaw %.0f deg (rect %.0fx%.0f mm, sc %.2f)",
+             *h.centre, _yaw(h.long_axis), min(rw, rh), max(rw, rh), sc)
+    record.event("empty_holder_visual", hole=h.to_json(), score=round(float(sc), 3), rect_mm=[round(rw, 1), round(rh, 1)])
+    return h
+
+
 def back_step(r: Run) -> None:
     """Over the seat at the lift's height, the fingers soft again (a firm hold drags the holder). A top holder: the
-    planned path back to where the lift ended over the opening it was picked from. A side holder: fork_look, the
-    strip found and the seat placed from it (refused when the stand moved or turned past max_stand_move_m /
-    max_stand_turn_deg, or the fork hangs more than grip_shift_tol_m from where it hung at the pick), a planned path
-    beside the open side, straight in through it."""
+    planned path back to where the lift ended over the opening it was picked from, OR when r.visual / lifted_joints is
+    missing (e.g. chair moved or holder nudged), visually re-localizes the empty holder with fork_holder_seg.pt."""
     p, s = P(), state()
-    if s.get("lifted_joints") and max_step(r.arm.q(), s["lifted_joints"]) <= float(cfg.motion.near_pose_deg):
+    if not r.visual and s.get("lifted_joints") and max_step(r.arm.q(), s["lifted_joints"]) <= float(cfg.motion.near_pose_deg):
         r.load()                                       # (lifted, never moved on: straight back down)
         r.arm.hold(_fork(r.arm, r.h.centre))
         _grip(r.g, float(p.gripper_open))
         return
     if top():
+        use_visual = r.visual or (not s.get("lifted_joints") and visual_put_back_on())
+        if use_visual and visual_put_back_on():
+            ref_h = Hole.from_json(s["hole"]) if s.get("hole") else None
+            ref_R = np.asarray(s["R"], float) if s.get("R") is not None else None
+            r.arm.hold(_fork(r.arm, None if ref_h is None else ref_h.centre))
+            r.step("place", 0.15, "Finding the empty fork holder")
+            from rammp_feeding.cli import home_tilt_cap
+            _or_via_look(r.arm, lambda: _back(r.arm, scene.captured("fork_look"), "to fork_look (empty holder)",
+                                              tilt_cap=max(float(home_tilt_cap(r.arm.q()) or 0.0), 90.0)))
+            r.h = find_empty_holder(r.robot, r.arm, record_dir("put_fork"), ref_hole=ref_h)
+            R_ref = ref_R if ref_R is not None else r.arm.tool()[1]
+            r.R, _ = insertion(r.arm, R_ref, r.h)
+            if ref_R is not None and float(r.R[:, 0] @ ref_R[:, 0]) < 0.0:
+                # Keep original 180-deg wrist orientation when reachable so wrist doesn't spin unnecessarily
+                R_alt = np.column_stack([-r.R[:, 0], -r.R[:, 1], r.R[:, 2]])
+                q_try = r.arm.ik(tool_at(r.h, R_alt, float(p.lift_m) - float(p.insert_m)), R_alt, r.arm.q())
+                if q_try is not None:
+                    r.R = R_alt
+            over_T = tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m))
+            q_now = r.arm.q()
+            q_over = max((v for v in (r.arm.ik(over_T, r.R, sd) for sd in _seeds(r.arm, hole=r.h)) if v is not None),
+                         key=r.arm.margin, default=None)
+            if q_over is None:
+                raise MoveError("the empty fork holder at (%.3f, %.3f) is out of the arm's reach" % (*r.h.centre[:2],))
+            r.arm.hold(_fork(r.arm, r.h.centre))
+            r.step("place", 0.35, "Aligning over the fork holder")
+            _or_via_look(r.arm, lambda: _back(r.arm, q_over, "over the empty holder"))
+            _grip(r.g, float(p.gripper_open))
+            r.save(lifted_joints=[float(v) for v in r.arm.q()])
+            return
         if not s.get("lifted_joints"):
             raise MoveError("where the fork was picked from is not known -- put it back by hand (rammp gripper close)")
         r.load()
@@ -1664,10 +1796,11 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
     return dict(holding=True, opening_m=[round(float(v), 3) for v in r.h.centre], **seen)
 
 
-def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str = "", start_at: str = "") -> dict:
+def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str = "", start_at: str = "",
+             visual: bool = False) -> dict:
     """The fork hung back on its stand: PUT_STEPS from start_at to stop_after (the whole routine: then home)."""
     need()
-    r = Run(robot, arm, g, None, _recorded(step))
+    r = Run(robot, arm, g, None, _recorded(step), visual=visual)
     if start_at in ("", "back"):
         if not holding():
             raise MoveError("the fork is not in the gripper")

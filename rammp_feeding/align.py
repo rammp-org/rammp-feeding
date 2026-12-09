@@ -921,23 +921,28 @@ def guide_alignment(
     view = AlignView(ui, node, arm, bowl_xy=initial_xy, cup_xy=cup_xy)
     view.start()
     end = time.monotonic() + max(15.0, float(budget_s))
-    cur_xy = tuple(float(v) for v in initial_xy[:2])
+    cur_xy = None if initial_xy is None else tuple(float(v) for v in initial_xy[:2])
     axis = None
     last_msg = ""
     try:
         while True:
             ctx.checkpoint()
-            st, _ = rmap.check_point(cur_xy)
-            msg, _, axis = rmap.direction_for(cur_xy, axis)
-            ready = st in ("green", "amber")
+            if cur_xy is not None:
+                st, _ = rmap.check_point(cur_xy)
+                msg, _, axis = rmap.direction_for(cur_xy, axis)
+                ready = st in ("green", "amber")
+            else:
+                st, ready = "amber", True
+                msg = "Line up the bowl inside the green zone, then tap Start."
             if msg != last_msg:
-                log.info("  align: (%s at %.3f, %.3f) -> %s", st, cur_xy[0], cur_xy[1], msg)
+                log.info("  align: (%s at %s) -> %s", st,
+                         "none" if cur_xy is None else "%.3f, %.3f" % cur_xy, msg)
                 last_msg = msg
             ctx.progress("align", 0.02, msg, pausable=False)
             buttons = [START_BUTTON] if ready else [START_ANYWAY_BUTTON]
             tapped = ui.ask(msg, buttons, timeout_s=1.2)
             if tapped in ("start", "start_anyway"):
-                log.info("  align: user tapped %s (bowl %s at %.3f, %.3f) -- proceeding", tapped, st, cur_xy[0], cur_xy[1])
+                log.info("  align: user tapped %s (bowl %s) -- proceeding", tapped, st)
                 return tapped
             if getattr(ui, "connected", None) is False:
                 raise reach.OutOfReach("alignment panel disconnected (last told: %s)" % msg, msg)

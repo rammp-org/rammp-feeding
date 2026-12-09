@@ -110,7 +110,7 @@ STAGES = {
     "deliver": "bringing the food to you", "swing": "bringing the food to you",
     "present": "waiting for an open mouth", "approach": "moving the food to your mouth",
     "bite": "waiting for the bite", "retract": "moving back from you", "wait_tap": "waiting between bites",
-    "lineup": "lining up with the bowl",
+    "lineup": "lining up with the bowl", "align": "lining up the chair",
 }
 
 # Codes refused before anything moved (the action's own checks first).

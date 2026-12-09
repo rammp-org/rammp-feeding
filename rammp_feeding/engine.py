@@ -61,6 +61,16 @@ NOT_NOW_BUTTON = {"button_id": "not_now", "label": "Not now"}    # back over the
 NO_FOOD_BUTTON = {"button_id": "no_food", "label": "No food"}   # the carry and the mouth: the fork is empty
 # on the failure panel of a put-back that cannot go where the pick was (Feeding._offer_release): the fingers let go
 RELEASE_FORK_BUTTON = {"button_id": "release_fork", "label": "Release the fork"}
+# State-machine Prev / Retry / Next navigation buttons (standard RunUI / sheppy-ui-bridge contract)
+RESCAN_BOWL_BUTTON = {"button_id": "rescan_bowl", "label": "Re-scan bowl"}
+BACK_ALIGN_BUTTON = {"button_id": "back_align", "label": "Back to align"}
+RETRY_FORK_BUTTON = {"button_id": "retry_fork", "label": "Retry fork"}
+SKIP_FORK_BUTTON = {"button_id": "skip_fork", "label": "Next: Find bowl"}
+RETRY_BOWL_BUTTON = {"button_id": "retry_bowl", "label": "Retry bowl"}
+BACK_PUT_FORK_BUTTON = {"button_id": "back_put_fork", "label": "Back: Put fork back"}
+BACK_BOWL_BUTTON = {"button_id": "back_bowl", "label": "Back to bowl"}
+RETRY_PUT_BUTTON = {"button_id": "retry_put", "label": "Retry put-back"}
+STATE_ASK_WAIT_S = 60.0
 RELEASE_WAIT_S = 60.0                    # that panel waits this long for the tap (capability_ui's NOTICE_TIMEOUT_S)
 NO_SESSION_TOKEN = "no session token in the goal: the screen would not show this meal; press Start again"
 CARRY_WORDS = {"swing": "Bringing the food over", "present": "Waiting for an open mouth",   # (the delivery's steps:
@@ -583,7 +593,7 @@ class Feeding(CapabilityEngine):
             return False
 
     # ------------------------------------------------------------------ the actions
-    def _fork(self, robot, arm, action_id, ctx, step, check_bowl=None) -> dict:
+    def _fork(self, robot, arm, action_id, ctx, step, check_bowl=None, visual: bool = False) -> dict:
         """pick_up_fork / put_down_fork (fork.pick_up, fork.put_down): the gripper through self.arm, its commands
         carrying the orchestrator's token. Internal now (not an orchestrator-dispatched action itself) -- called from
         start_meal (both ends) and finish_feeding (put-down only)."""
@@ -591,7 +601,7 @@ class Feeding(CapabilityEngine):
         if action_id == "pick_up_fork":
             return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"),
                                 home=fork.then_home(), check_bowl=check_bowl)
-        return fork.put_down(robot, arm, self._gripper(), step)
+        return fork.put_down(robot, arm, self._gripper(), step, visual=visual)
 
     def _gripper(self):
         """The gripper through self.arm (its commands carry the action's token): fork.Gripper."""
@@ -610,12 +620,41 @@ class Feeding(CapabilityEngine):
             return float(s.position) if s.present else None
         return fork.Gripper(move, position)
 
+    def _ask_recovery(self, ui, title: str, phase_msg: str, err: Exception, buttons: list) -> str | None:
+        """Ask the user how to recover from a phase error using standard RunUI buttons (Back / Retry / Next / Stop).
+        Returns the tapped button_id, or None when no UI is connected or the prompt times out (so callers re-raise)."""
+        if ui is None or getattr(ui, "connected", None) is False or not hasattr(ui, "ask"):
+            return None
+        from rammp_feeding import record
+        brief = " ".join(str(err).split())
+        if len(brief) > 160:
+            brief = brief[:157].rsplit(" ", 1)[0] + "..."
+        text = "%s\n%s" % (phase_msg, brief)
+        try:
+            tapped = ui.ask(text, buttons, timeout_s=STATE_ASK_WAIT_S, title=title, style="error")
+        except TypeError:                                # (older / simplified UI stubs without title/style kwargs)
+            tapped = ui.ask(text, buttons, timeout_s=STATE_ASK_WAIT_S)
+        valid = {b["button_id"] for b in buttons}
+        if tapped in valid:
+            record.event("state_recovery", title=title, button=tapped)
+            log.info("  [start_meal] recovery (%s): user tapped %s", title, tapped)
+            return tapped
+        return None
+
     def _start_meal(self, robot, arm, ctx, step, ui) -> dict:
-        """The whole meal, one continuous action: the fork picked up (or resumed if already held in the gripper),
-        the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out, then the fork put back
-        (gripper.holding cleared)."""
-        from rammp_feeding import fork, sensing
+        """The whole meal, one continuous state machine (align -> pick_fork -> find_bowl -> feed -> put_back).
+        Every state provides clear Previous / Retry / Next / Stop recovery buttons over standard RunUI so the user
+        is never stuck mid-meal, and every failure message is scoped cleanly to its exact phase."""
+        from rammp_feeding import align, fork, sensing
         resuming = fork.used() and fork.holding()
+        st = None
+        fork_id = self._fork_id
+        picked = {}
+        meal = {"bites": 0}
+        first_bite = not resuming
+        visual_put = False
+        self._user_forced_start = False
+
         if resuming:
             log.info("  [start_meal] fork already held: resuming meal from current state")
             fork.check_held(self._gripper().position, "before resuming the meal",
@@ -629,48 +668,152 @@ class Feeding(CapabilityEngine):
             self._away_from_user(robot, arm, step, 0.06)
             self._out_of_bowl(arm)
             arm.hold(None)
-            st = self._resume_bowl(robot, arm, step)
             self._holding = None
+            state = "resume_bowl"
         else:
-            from rammp_feeding import align
-            self._user_forced_start = False
-            self._align_before_pick(robot, arm, ctx, step, ui)
-            sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
-            picked = None
-            for attempt in range(2):
+            state = "align"
+
+        while True:
+            if ctx is not None and hasattr(ctx, "checkpoint"):
+                ctx.checkpoint()
+            if state == "align":
+                self._align_before_pick(robot, arm, ctx, step, ui)
+                sensing.warm_face()
+                state = "pick_fork"
+
+            elif state == "pick_fork":
                 step("pick_up_fork", 0.05, "Picking up the fork")
                 try:
                     picked = self._fork(robot, arm, "pick_up_fork", ctx, step,
-                                        check_bowl=lambda b: self._check_fork_look_bowl(arm, b))
-                    break
+                                        check_bowl=lambda b: self._check_fork_look_bowl(arm, b, step=step))
                 except align.BowlPrePickOutOfReach as e:
-                    if attempt >= 1:
-                        raise
                     log.warning("  [start_meal] wrist-measured bowl at (%.3f, %.3f) is out of reach (empty gripper) "
                                 "-- opening live alignment overlay", *e.xy)
                     tapped = self._guide_align(robot, arm, ctx, ui, initial_xy=e.xy)
                     self._user_forced_start = (tapped == "start_anyway")
                     ui.moving("Picking up the fork", 0.05, "pick_up_fork")
-            if not picked.get("holding"):
-                return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
-            self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
-                                                         # its way home, the steps after the grip: a no-op then)
-            self._chair_at_pick = self._chair_total()    # (the put-back goes back to this pick's place: driven since?)
-            fork_id = self._fork_id
-            if picked.get("home") is not False:
-                arm.hold(None)                           # already left the holder (then_home true): restore full world for detect
-            st = self._find_bowl(robot, arm, step, (0.2, 0.4),   # (then_home off: its first move from over the holder,
-                                 over=picked.get("home") is False,  # planned as the move home is, AtStand's checks)
-                                 seen=picked.get("bowl"))           # (the bowl as this pick's fork_look saw it)
-            arm.hold(None)                               # the meal's fork from here: the pick's AtStand (the stand's
-                                                         # column, its world without the stand) is for leaving the holder
-        meal = self._feed_loop(robot, arm, ctx, step, ui, first=not resuming)
-        self._check_base(robot)                      # (the chair driven since the pick: no blind put-back)
-        self._away_from_user(robot, arm, step, 0.88)
-        step("put_down_fork", 0.9, "Putting the fork back")
-        put = self._fork(robot, arm, "put_down_fork", ctx, step)
-        self._sync_fork(ctx)                         # (cleared already at the put-back's way home: a no-op then)
-        return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **meal, **put}
+                    continue
+                except Exception as e:
+                    if isinstance(e, Cancelled):
+                        raise
+                    tapped = self._ask_recovery(
+                        ui, "Pick up fork: failed",
+                        "Couldn't pick up the fork. Move the chair to align, retry, or continue if the fork is held.",
+                        e, [RETRY_FORK_BUTTON, BACK_ALIGN_BUTTON, SKIP_FORK_BUTTON],
+                    )
+                    if tapped == "retry_fork":
+                        continue
+                    if tapped == "back_align":
+                        bowl_xy = self._live_tracked_xy(robot, ctx, ["food container", "food"], max_age_s=15.0)
+                        got = self._guide_align(robot, arm, ctx, ui, initial_xy=bowl_xy)
+                        self._user_forced_start = (got == "start_anyway")
+                        continue
+                    if tapped == "skip_fork":
+                        picked = {"holding": True, "home": True}
+                        state = "find_bowl"
+                        continue
+                    raise
+                if not picked.get("holding"):
+                    return picked                        # stopped mid-pick-up (stopped_after): not holding it
+                self._sync_fork(ctx)
+                self._chair_at_pick = self._chair_total()
+                fork_id = self._fork_id
+                if picked.get("home") is not False:
+                    arm.hold(None)
+                state = "find_bowl"
+
+            elif state == "resume_bowl":
+                try:
+                    st = self._resume_bowl(robot, arm, step)
+                    state = "feed"
+                except Exception as e:
+                    if isinstance(e, Cancelled):
+                        raise
+                    tapped = self._ask_recovery(
+                        ui, "Find bowl: failed",
+                        "Couldn't move over the bowl. Retry finding the bowl, or put the fork back first.",
+                        e, [RETRY_BOWL_BUTTON, BACK_PUT_FORK_BUTTON],
+                    )
+                    if tapped == "retry_bowl":
+                        state = "find_bowl"
+                        continue
+                    if tapped == "back_put_fork":
+                        state = "put_back"
+                        continue
+                    raise
+
+            elif state == "find_bowl":
+                try:
+                    st = self._find_bowl(robot, arm, step, (0.2, 0.4),
+                                         over=picked.get("home") is False,
+                                         seen=picked.get("bowl"))
+                    arm.hold(None)
+                    picked = {}
+                    state = "feed"
+                except Exception as e:
+                    if isinstance(e, Cancelled):
+                        raise
+                    tapped = self._ask_recovery(
+                        ui, "Find bowl: failed",
+                        "Couldn't find or reach the bowl. Retry scanning the bowl, or put the fork back.",
+                        e, [RETRY_BOWL_BUTTON, BACK_PUT_FORK_BUTTON],
+                    )
+                    if tapped == "retry_bowl":
+                        picked = {}
+                        arm.hold(None)
+                        continue
+                    if tapped == "back_put_fork":
+                        arm.hold(None)
+                        state = "put_back"
+                        continue
+                    raise
+
+            elif state == "feed":
+                meal = self._feed_loop(robot, arm, ctx, step, ui, first=first_bite)
+                first_bite = False
+                if meal.pop("rescan_bowl", False):
+                    self._meal = False
+                    picked = {}
+                    state = "find_bowl"
+                    continue
+                state = "put_back"
+
+            elif state == "put_back":
+                moved_why = fork.driven_why(getattr(self, "_chair_at_pick", None), self._chair_total())
+                if moved_why and fork.visual_put_back_on():
+                    log.info("  [start_meal] chair moved since pick (%s) -- using visual empty-holder put-back", moved_why)
+                    visual_put = True
+                elif moved_why:
+                    self._check_base(robot)
+                try:
+                    self._away_from_user(robot, arm, step, 0.88)
+                    self._out_of_bowl(arm)
+                    step("put_down_fork", 0.9, "Putting the fork back")
+                    put = self._fork(robot, arm, "put_down_fork", ctx, step, visual=visual_put)
+                    self._sync_fork(ctx)
+                    return {"bowl_xy_m": [float(v) for v in (st or {}).get("bowl_xy", [0.0, 0.0])],
+                            "fork_instance_id": fork_id, **meal, **put}
+                except Exception as e:
+                    if isinstance(e, Cancelled):
+                        raise
+                    tapped = self._ask_recovery(
+                        ui, "Put fork back: failed",
+                        "Couldn't put the fork back in its holder. Retry visually, go back to the bowl, or release the fork by hand.",
+                        e, [RETRY_PUT_BUTTON, BACK_BOWL_BUTTON, RELEASE_FORK_BUTTON],
+                    )
+                    if tapped == "retry_put":
+                        visual_put = True
+                        continue
+                    if tapped == "back_bowl":
+                        self._holding = False
+                        state = "resume_bowl"
+                        continue
+                    if tapped == "release_fork":
+                        fork.release_by_hand(self._gripper())
+                        self._sync_fork(ctx)
+                        return {"bowl_xy_m": [float(v) for v in (st or {}).get("bowl_xy", [0.0, 0.0])],
+                                "fork_instance_id": fork_id, **meal, "put_down": True, "released_by_hand": True}
+                    raise
 
     def _resume_bowl(self, robot, arm, step) -> dict:
         """Resume a meal with the fork already held: reuse the recent bowl reading (scene_state.json) if fresh,
@@ -776,7 +919,7 @@ class Feeding(CapabilityEngine):
         self._user_forced_start = (tapped == "start_anyway")
         ui.moving("Picking up the fork", 0.05, "pick_up_fork")
 
-    def _check_fork_look_bowl(self, arm, bowl: dict | None) -> None:
+    def _check_fork_look_bowl(self, arm, bowl: dict | None, step=None) -> None:
         """Ground-truth wrist-camera check at fork_look while the gripper is still 100% empty.
         Raises BowlPrePickOutOfReach only if the real wrist-measured bowl is genuinely RED and the user did not
         already tap Start anyway."""
@@ -793,6 +936,8 @@ class Feeding(CapabilityEngine):
         st, margin = rmap.check_point(xy)
         log.info("  align (fork_look wrist): bowl at (%.3f, %.3f) -> %s (margin %.1f deg)", *xy, st, margin)
         if st == "red":
+            if step is not None:
+                step("align", 0.08, "Bowl is out of reach -- lining up the chair")
             msg, _, _ = rmap.direction_for(xy)
             raise align.BowlPrePickOutOfReach(xy, msg)
 
@@ -811,19 +956,23 @@ class Feeding(CapabilityEngine):
         last_fail, repeats = None, 0                             # (the same failure in a row: said at 3)
         self._belief = {"ended": None, "food": None}
         while True:
-            ctx.checkpoint()
+            if ctx is not None and hasattr(ctx, "checkpoint"):
+                ctx.checkpoint()
             ctx.progress("wait_tap", 0.65, "Waiting for a choice between bites", pausable=False)
             t0 = time.monotonic()
             ended, food = (None, None) if first else (self._belief.get("ended"), self._belief.get("food"))
             text, default = ui_text.bite_choice(ended, food, self._belief.get("message"),
                                                 self._belief.get("repeat", 0), source=self._belief.get("source"),
                                                 stage=self._belief.get("stage"), detail=self._belief.get("detail"))
-            buttons = [FEED_BUTTON, FINISH_BUTTON] if first else [NEW_BUTTON, SAME_BUTTON, FINISH_BUTTON]
+            buttons = ([FEED_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON] if first else
+                       [NEW_BUTTON, SAME_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON])
             buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
             self._prepare(robot, arm)                            # (acquisition.sequence poke: planned meanwhile)
             tapped = ui.ask(text, buttons, timeout_s=poll_s)
-            if tapped in (FINISH_BUTTON["button_id"], SAME_BUTTON["button_id"]):
+            if tapped in (FINISH_BUTTON["button_id"], SAME_BUTTON["button_id"], RESCAN_BOWL_BUTTON["button_id"]):
                 self._unprepare()                                # (no new piece: the plan and its view dropped)
+            if tapped == RESCAN_BOWL_BUTTON["button_id"]:
+                return {"bites": bites, "rescan_bowl": True}
             if tapped in {b["button_id"] for b in buttons}:          # (the label data: what was pressed, believing)
                 record.event("bite_choice", button=tapped, default=default, ended=ended, food_check=food,
                              holding=getattr(self, "_holding", None), bites=bites)
@@ -919,12 +1068,17 @@ class Feeding(CapabilityEngine):
 
     def _finish_feeding(self, robot, arm, ctx, step) -> dict:
         """Recovery/escape-hatch action: the fork put back on its own (e.g. after start_meal ended early, Stopped
-        with the fork still in the gripper). gripper.holding cleared on success. With the fork's state saying it is on
-        its stand already (a run stopped after the fingers let it go, or the world state left from an earlier
-        process): nothing moves, and a fork still said held is cleared, so start_meal is offered again."""
+        with the fork still in the gripper). Uses visual empty-holder put-back automatically when the chair moved and
+        fork_holder_seg.pt is active; otherwise enforces BaseMoved as before."""
         from rammp_feeding import fork
+        visual_put = False
         if fork.holding():
-            self._check_base(robot)                         # (the chair driven since the pick: no blind put-back)
+            moved_why = fork.driven_why(getattr(self, "_chair_at_pick", None), self._chair_total())
+            if moved_why and fork.visual_put_back_on():
+                log.info("  [finish_feeding] chair moved since pick (%s) -- using visual empty-holder put-back", moved_why)
+                visual_put = True
+            else:
+                self._check_base(robot)
         if not fork.holding():
             if self._fork_id is not None or self._held_seen == FORK_PERCEPTION_CLASS:
                 self._fork_id = None
@@ -934,7 +1088,7 @@ class Feeding(CapabilityEngine):
         self._away_from_user(robot, arm, step, 0.3)
         self._out_of_bowl(arm)                              # (a meal stopped in the bowl: out of it first)
         step("put_down_fork", 0.5, "Putting the fork back")
-        put = self._fork(robot, arm, "put_down_fork", ctx, step)
+        put = self._fork(robot, arm, "put_down_fork", ctx, step, visual=visual_put)
         self._sync_fork(ctx)
         return put
 

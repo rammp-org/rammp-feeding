@@ -454,11 +454,11 @@ class MealLoop(unittest.TestCase):
         for name, ((rc, early, seen), default, says) in beliefs.items():
             for tap, holding in (("new", False), ("same", True)):
                 offered, starts, presses = self.choose(rc, tap, early, seen)
-                self.assertEqual(offered[0][:2], (["feed", "finish"], ["feed"]), name)
-                self.assertEqual(offered[1][:2], (["new", "same", "finish"], [default]), name)
+                self.assertEqual(offered[0][:2], (["feed", "rescan_bowl", "finish"], ["feed"]), name)
+                self.assertEqual(offered[1][:2], (["new", "same", "rescan_bowl", "finish"], [default]), name)
                 self.assertTrue(offered[1][2].startswith(says), (name, offered[1][2]))
                 self.assertEqual(starts[1], holding, (name, tap))
-                self.assertEqual(offered[2][0], ["new", "same", "finish"], name)
+                self.assertEqual(offered[2][0], ["new", "same", "rescan_bowl", "finish"], name)
                 self.assertEqual([p["button"] for p in presses], ["feed", tap, "finish"], name)
                 self.assertEqual(presses[1]["default"], default, name)
             offered, starts, presses = self.choose(rc, "finish", early, seen)
@@ -653,7 +653,7 @@ class MealLoop(unittest.TestCase):
             self.assertEqual(len(asked), 5, fail)                     # (four tries, each answered; then Done eating)
             for text, ids in asked[1:]:
                 self.assertTrue(text.startswith(says), (fail, text))
-                self.assertEqual(ids, ["new", "same", "finish"], fail)
+                self.assertEqual(ids, ["new", "same", "rescan_bowl", "finish"], fail)
                 self.assertNotIn("on the fork", text)
                 self.assertNotIn("empty", text)
             self.assertNotIn("failed 2 times", asked[2][0])
