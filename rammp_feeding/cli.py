@@ -151,13 +151,24 @@ def detect(robot, arm, plan: bool = False, line_up=None, reuse: bool = False) ->
             import numpy as np
             from rammp_feeding.arm import MoveError
             T, R = arm.tool()
-            try:
-                log.info("  no bowl in wrist view: raising 100 mm for a wider view")
-                arm.straight(T + np.array([0.0, 0.0, 0.10]), R, float(cfg.acquisition.over_speed_mps),
-                             "higher look at the bowl")
-            except MoveError:
-                raise e from None
-            refine(robot, arm)
+            last_err = e
+            for shift, lbl in (([-0.06, 0.0, 0.06], "wider look at the bowl"),
+                               ([0.0, 0.0, 0.08], "higher look at the bowl"),
+                               ([-0.08, 0.0, 0.0], "closer look at the bowl")):
+                try:
+                    log.info("  no bowl in wrist view: shifting %s for a wider view", shift)
+                    arm.straight(T + np.array(shift, float), R, float(cfg.acquisition.over_speed_mps), lbl)
+                except MoveError:
+                    continue
+                try:
+                    refine(robot, arm)
+                    break
+                except RuntimeError as e2:
+                    if "sees no bowl" not in str(e2):
+                        raise
+                    last_err = e2
+            else:
+                raise last_err from None
     short = reach.judge(arm) if reach.on() else None
     if short is not None:
         if line_up is None:

@@ -323,12 +323,12 @@ class Feeding(CapabilityEngine):
         holding = (world_state.get("gripper") or {}).get("holding")
         held_class = ((world_state.get("objects") or {}).get(holding) or {}).get("perception_class")
         self._held_seen = held_class if holding else None    # (finish_feeding: a fork said held by an earlier process)
-        start_why = stand_why or ("the gripper holds %s: empty it before a meal" % holding
-                                  if holding else "")
+        holding_fork = held_class == FORK_PERCEPTION_CLASS
+        start_why = stand_why or ("" if (not holding or holding_fork) else
+                                  "the gripper holds %s: empty it before a meal" % holding)
         if world_state.get("world_state_checking_bypass", True):
             return [ActionAvailability(action_id="start_meal", available=not start_why, reason=start_why),
                     ActionAvailability(action_id="finish_feeding", available=stand, reason=stand_why)]
-        holding_fork = held_class == FORK_PERCEPTION_CLASS
         finish_why = stand_why or ("" if holding_fork else
                                    "the gripper holds nothing" if not holding else
                                    "the gripper holds something else, not the fork")
@@ -583,35 +583,80 @@ class Feeding(CapabilityEngine):
         return fork.Gripper(move, position)
 
     def _start_meal(self, robot, arm, ctx, step, ui) -> dict:
-        """The whole meal, one continuous action: the fork picked up (its world-state object created and the gripper
-        set to hold it, issue #8), the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out,
-        then the fork put back (gripper.holding cleared)."""
-        from rammp_feeding import sensing
+        """The whole meal, one continuous action: the fork picked up (or resumed if already held in the gripper),
+        the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out, then the fork put back
+        (gripper.holding cleared)."""
+        from rammp_feeding import fork, sensing
         self._bowl_looked = None
-        self._reach_before_pick(robot, arm, step)    # (the bowl out of reach: lined up before the fork moves)
-        sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
-        step("pick_up_fork", 0.05, "Picking up the fork")
-        picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
-        if not picked.get("holding"):
-            return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
-        self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
-                                                     # its way home, the steps after the grip: a no-op then)
-        self._chair_at_pick = self._chair_total()    # (the put-back goes back to this pick's place: driven since?)
-        fork_id = self._fork_id
-        if picked.get("home") is not False:
-            arm.hold(None)                           # already left the holder (then_home true): restore full world for detect
-        st = self._find_bowl(robot, arm, step, (0.2, 0.4),   # (then_home off: its first move from over the holder,
-                             over=picked.get("home") is False,  # planned as the move home is, AtStand's checks)
-                             seen=picked.get("bowl"))           # (the bowl as this pick's fork_look saw it)
-        arm.hold(None)                               # the meal's fork from here: the pick's AtStand (the stand's
-                                                     # column, its world without the stand) is for leaving the holder
-        meal = self._feed_loop(robot, arm, ctx, step, ui)
+        resuming = fork.used() and fork.holding()
+        if resuming:
+            log.info("  [start_meal] fork already held: resuming meal from current state")
+            fork.check_held(self._gripper().position, "before resuming the meal",
+                            on=fork.put_down_check_on(), then="cannot resume with an empty gripper")
+            self._sync_fork(ctx)
+            fork_id = self._fork_id
+            sensing.warm_face()
+            if fork.state().get("in_holder"):
+                step("recover", 0.03, "Lifting the fork clear of its holder")
+                fork.recover(robot, arm)
+            self._away_from_user(robot, arm, step, 0.06)
+            self._out_of_bowl(arm)
+            arm.hold(None)
+            st = self._resume_bowl(robot, arm, step)
+            self._holding = None
+        else:
+            self._reach_before_pick(robot, arm, step)    # (the bowl out of reach: lined up before the fork moves)
+            sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
+            step("pick_up_fork", 0.05, "Picking up the fork")
+            picked = self._fork(robot, arm, "pick_up_fork", ctx, step)
+            if not picked.get("holding"):
+                return picked                            # stopped mid-pick-up (stopped_after): not holding it, nothing more
+            self._sync_fork(ctx)                         # (said already at the pick's look at the empty holder or
+                                                         # its way home, the steps after the grip: a no-op then)
+            self._chair_at_pick = self._chair_total()    # (the put-back goes back to this pick's place: driven since?)
+            fork_id = self._fork_id
+            if picked.get("home") is not False:
+                arm.hold(None)                           # already left the holder (then_home true): restore full world for detect
+            st = self._find_bowl(robot, arm, step, (0.2, 0.4),   # (then_home off: its first move from over the holder,
+                                 over=picked.get("home") is False,  # planned as the move home is, AtStand's checks)
+                                 seen=picked.get("bowl"))           # (the bowl as this pick's fork_look saw it)
+            arm.hold(None)                               # the meal's fork from here: the pick's AtStand (the stand's
+                                                         # column, its world without the stand) is for leaving the holder
+        meal = self._feed_loop(robot, arm, ctx, step, ui, first=not resuming)
         self._check_base(robot)                      # (the chair driven since the pick: no blind put-back)
         self._away_from_user(robot, arm, step, 0.88)
         step("put_down_fork", 0.9, "Putting the fork back")
         put = self._fork(robot, arm, "put_down_fork", ctx, step)
         self._sync_fork(ctx)                         # (cleared already at the put-back's way home: a no-op then)
         return {"bowl_xy_m": [float(v) for v in st["bowl_xy"]], "fork_instance_id": fork_id, **meal, **put}
+
+    def _resume_bowl(self, robot, arm, step) -> dict:
+        """Resume a meal with the fork already held: reuse the recent bowl reading (scene_state.json) if fresh,
+        move smoothly to food_detect_start if not already there, and start food_check crops."""
+        from rammp_feeding import cli, food_check, reach, record, scene
+        from rammp_feeding.config import read_json, state_dir
+        f = state_dir() / "scene_state.json"
+        st = None
+        if f.exists():
+            try:
+                cand = read_json(f)
+                if cand.get("bowl_xy") and (time.time() - float(cand.get("t", 0.0))) < 1800.0:
+                    st = cand
+            except (OSError, ValueError, TypeError):
+                st = None
+        if st is None:
+            return self._find_bowl(robot, arm, step, (0.15, 0.30))
+        record.end_session()
+        if not scene.is_at_food_detect_start(arm):
+            step("detect", 0.25, "Moving over the bowl")
+            try:
+                cli.over_bowl(arm, lambda goal: arm.travel(goal, "to food_detect_start"))
+            except reach.OutOfReach as e:
+                self._put_back_first(robot, arm, step, e)
+        self._meal = True
+        food_check.forget()
+        food_check.crops.start(robot, arm, lambda: getattr(self, "_holding", None), record.session("meal"))
+        return st
 
     def _reach_before_pick(self, robot, arm, step=None) -> None:
         """The bowl as the tapped food container places it (scene_camera.from_selection), judged by the reach chain
@@ -661,7 +706,7 @@ class Feeding(CapabilityEngine):
         self._bowl_looked = (time.time(), self._chair_total())   # (the meal's look after the pick reuses it, fresh)
         record.event("reach_before_pick", look=True, in_reach=True)
 
-    def _feed_loop(self, robot, arm, ctx, step, ui) -> dict:
+    def _feed_loop(self, robot, arm, ctx, step, ui, first: bool = True) -> dict:
         """One bite per Feed tap, until Finish is tapped, the bowl runs out, or there is no UI to wait on at all
         (standalone, no session: ui.connected is False right after the first ask()): {bites, bowl_empty}. Re-asks
         every node.feed_wait_poll_s while idle, each after a fresh progress heartbeat, well under the orchestrator's
@@ -672,7 +717,7 @@ class Feeding(CapabilityEngine):
         from rammp_feeding import record, ui_text
         from rammp_feeding.config import cfg
         poll_s = float(cfg.node.feed_wait_poll_s)
-        bites, first, deliveries = 0, True, 0
+        bites, deliveries = 0, 0
         last_fail, repeats = None, 0                             # (the same failure in a row: said at 3)
         self._belief = {"ended": None, "food": None}
         while True:

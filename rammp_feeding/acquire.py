@@ -247,6 +247,23 @@ def plan_vertical_retract(arm: Arm, q0, T0, R0, food: Food) -> dict:
 
     path, why = arm.homotopy(q0, at, n)
     if path is None:
+        # If full extra clearance hits a wrist limit, rise as high as feasible as long as the tip clears the bowl rim
+        min_clear_z = ws["bowl_top_z"] + float(cfg.motion.free_space.min_tip_above_bowl_m)
+        if tip0_z >= min_clear_z:
+            log.info("    retract (no scoop): full +%.0f mm hit limit (%s), already %.0f mm over bowl rim -- staying clear",
+                     1000 * rise_m, why, 1000 * (tip0_z - ws["bowl_top_z"]))
+            return dict(path=[list(q0)], o_piv=o_piv, plan=np.array([piv0, piv0]), piv0=piv0, vertical_only=True)
+        for frac in (0.75, 0.50):
+            rm = rise_m * frac
+            if tip0_z + rm < min_clear_z:
+                continue
+            nf = max(4, int(math.ceil(rm / max(0.004, float(A.plunge.ik_step_m)))))
+            pf, _ = arm.homotopy(q0, lambda s, rm=rm: (T0 + np.array([0.0, 0.0, rm * s]), R0), nf)
+            if pf is not None:
+                log.info("    retract (no scoop): partial straight up %.0f mm (full hit %s); clear of bowl rim",
+                         1000 * rm, why)
+                return dict(path=pf, o_piv=o_piv, plan=np.array([piv0 + np.array([0, 0, rm * k / 200]) for k in range(201)]),
+                            piv0=piv0, vertical_only=True)
         raise MoveError("no continuous vertical retract out of the bowl (%s) -- nothing moved" % why)
     log.info("    retract (no scoop): straight up %.0f mm (tines vertical, clear of bowl rim); joint margin >= %.1f deg",
              1000 * rise_m, min(arm.margin(q) for q in path))

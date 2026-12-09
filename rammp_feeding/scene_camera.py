@@ -496,10 +496,16 @@ def refine(robot, arm) -> dict:
         log.info("  the first look's sources against it: the tracker's %.0f mm off, the fork_look reading's %.0f mm",
                  moved, 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], st["fork_look_xy"]))))
     st["refine_moved_mm"] = round(moved, 1)
-    dz_table = float(fit["table_z"]) - float(st["table_z"])
+    tz = float(fit["table_z"])
+    tz_site = cfg.workspace.get("table_height_m", None)
+    if tz_site is not None and abs(tz - float(tz_site)) > 0.025:
+        log.info("  the wrist camera's table z %.3f is %.0f mm off the site's %.3f -- keeping site table_z",
+                 tz, 1000 * abs(tz - float(tz_site)), float(tz_site))
+        tz = float(tz_site)
+    dz_table = tz - float(st["table_z"])
     top_z = float(st["bowl_top_z"]) + (dz_table if abs(dz_table) > 0.015 else 0.0)
-    st.update({k: fit[k] for k in ("bowl_xy", "rim_radius_m", "table_z") if k in fit},
-              bowl_top_z=top_z, scene_bowl_xy=list(scene_xy), refined_by="the wrist camera")
+    st.update({k: fit[k] for k in ("bowl_xy", "rim_radius_m") if k in fit},
+              table_z=tz, bowl_top_z=top_z, scene_bowl_xy=list(scene_xy), refined_by="the wrist camera")
     f.write_text(json.dumps(st, indent=1))
     record.event("refined", **st)
     return st
@@ -519,7 +525,15 @@ def skip_wrist_look() -> str | None:
     if st.get("source") != "fork_look" or "measured" not in st or st.get("fallback"):
         return None
     m = st["measured"]
-    st.update(rim_radius_m=float(m["rim_radius_m"]), table_z=float(m["table_z"]),
+    tz = float(m["table_z"])
+    tz_site = cfg.workspace.get("table_height_m", None)
+    if tz_site is not None and abs(tz - float(tz_site)) > 0.025:
+        log.info("  fork_look's table z %.3f is %.0f mm off the site's %.3f -- keeping site table_z",
+                 tz, 1000 * abs(tz - float(tz_site)), float(tz_site))
+        tz = float(tz_site)
+    h_bowl = cfg.bowl.get("height_m", None)
+    top_z = tz + float(h_bowl) if h_bowl is not None else float(st["bowl_top_z"])
+    st.update(rim_radius_m=float(m["rim_radius_m"]), table_z=tz, bowl_top_z=top_z,
               scene_bowl_xy=list(st.get("scene_bowl_xy", st["bowl_xy"])), refined_by="fork_look (wrist look skipped)")
     f.write_text(json.dumps(st, indent=1))
     record.event("refined", **st)

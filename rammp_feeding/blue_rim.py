@@ -63,7 +63,7 @@ SOCKET_DEPTH = 0.038                    # the block's top down to the socket's f
 LIP_OUT_SEATED = (0.0946, 0.0713)       # ... with the block seated (the renders read 93.6 x 70.6, the OAK about 95)
 
 DEFAULTS = dict(blue_min=0.12, dark_min=12.0, min_px=150, max_candidates=6, close_px=2, max_rms_mm=1.35,
-                scale_tol=0.18, height_tol_mm=25.0, min_support=0.5, margin_px=4, min_depth_px=80, occluded_rows=0,
+                scale_tol=0.18, height_tol_mm=25.0, min_support=0.40, margin_px=4, min_depth_px=80, occluded_rows=0,
                 range_m=(0.10, 0.80))
 
 
@@ -416,6 +416,15 @@ def _find(kind, rgb, depth_m, K, up, kw) -> Found:
         if kind == "opening":
             filled = binary_fill_holes(closed)
             holes, nh = label(filled & ~closed)
+            if nh == 0 or int(np.bincount(holes.ravel())[1:].max()) < 40:
+                # Bridge wider gaps where the fork's neck/stem breaks the blue rim into a C-shape at oblique views
+                for k_close in (6, 10, 14):
+                    bridged = binary_closing(comp, iterations=k_close, border_value=0) | comp
+                    filled2 = binary_fill_holes(bridged)
+                    holes2, nh2 = label(filled2 & ~bridged)
+                    if nh2 > 0 and int(np.bincount(holes2.ravel())[1:].max()) >= 40:
+                        holes, nh = holes2, nh2
+                        break
             if nh == 0:
                 tried.append(dict(px=int(comp.sum()), why="no dark opening inside the blue"))
                 continue
@@ -467,7 +476,7 @@ def _find(kind, rgb, depth_m, K, up, kw) -> Found:
             for c in cs:
                 x, k, rms = F.run([c[0], c[1], yaw, 0.0])
                 hyps.append((F.cost(x), x, k, rms))
-        hyps = [t for t in hyps if np.all(np.isfinite(t[1]))]
+        hyps = [t for t in hyps if np.all(np.isfinite(t[1])) and math.isfinite(t[3])]
         if not hyps:
             tried.append(dict(px=int(comp.sum()), why="the fit did not converge"))
             continue
@@ -488,7 +497,9 @@ def _find(kind, rgb, depth_m, K, up, kw) -> Found:
         else:
             h, src = h_s, "size"
             F.set_height(h)
-            x, k, rms = F.run(x)
+            x2, k2, rms2 = F.run(x)
+            if math.isfinite(rms2):
+                x, k, rms = x2, k2, rms2
         if kind == "rim":                               # (the notch says which way round: +y is its side)
             fp, fm = _notch(F, x, closed, x0_, y0, K)
             known = abs(fp - fm) > 0.4

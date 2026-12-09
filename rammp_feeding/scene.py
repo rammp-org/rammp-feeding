@@ -237,7 +237,7 @@ def _adaptive_overlook(arm, ws: dict, xy, R: np.ndarray, seed: list[float], need
     best_q, best_m = None, -math.inf
     good_enough = max(need_deg + 5.0, 15.0)
     for yaw_deg in _OVERLOOK_YAWS_DEG:
-        R_yaw = R if yaw_deg == 0.0 else rot("z", math.radians(yaw_deg)) @ R
+        R_yaw = R if yaw_deg == 0.0 else rot("z", yaw_deg) @ R
         T_yaw, _ = _vertical_pose(R_yaw, ws, xy)
         for sd in cand_seeds:
             q = arm.ik(T_yaw, R_yaw, sd)
@@ -271,7 +271,7 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
         n = max(4, int(math.ceil(np.linalg.norm(T1 - T0) / 0.015)))
         path, why = arm.homotopy(seed, lambda s: (T0 + (T1 - T0) * s, R), n)
         q_hom = None if path is None else path[-1]
-        need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)) + 1.5
+        need = max(math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)) + 1.5, 15.0)
         if q_hom is not None and arm.margin(q_hom) >= need:
             _RESOLVED[key] = q_hom
         else:
@@ -461,7 +461,7 @@ def cup_box(table_z: float | None = None) -> dict | None:
     )
 
 
-def world(stand: bool = True, raise_table: bool = True, cup: bool = True) -> dict:
+def world(stand: bool = True, raise_table: bool = True, cup: bool = True, exclude_near=None) -> dict:
     """RAMMP-CuRobo's world (arm.base_frame): the table raised to our tip floor, a hollow bowl (a floor up to
     bowl.floor_above_table_m and 12 wall boxes: a solid box would put the utensil over its opening inside it), the
     user's head and torso round the measured mouth (once measured), the fork's stand (once known: stand_box), the
@@ -470,7 +470,8 @@ def world(stand: bool = True, raise_table: bool = True, cup: bool = True) -> dic
     (table_x). With no reading of the bowl yet (the fork's routine before a meal): the site's table, its edge moved back
     as a meal's first look has it, and no bowl. The fork's stand routine (AtStand) takes it without the stand and with
     the table at its own height (stand, raise_table False): the gripper goes down to the stand, and our checks keep
-    its fingertips and the fork above the table but in the stand's column."""
+    its fingertips and the fork above the table but in the stand's column. exclude_near=(x, y, r): omit any stale
+    bowl or cup obstacle overlapping that circle (prevents previous-meal state blocking fork pick-up)."""
     from rammp_feeding.scene_camera import in_use
     try:
         ws = workspace()
@@ -492,15 +493,18 @@ def world(stand: bool = True, raise_table: bool = True, cup: bool = True) -> dic
         r = float(ws["bowl_radius"])
         tx = table_x(es)
         f = float(cfg.bowl.floor_above_table_m)         # the bowl's floor: the same height the plunge stops above
-        obs += [dict(name="table", position=[sum(tx) / 2, sum(ty) / 2, tz + floor - 0.025],
-                     dims=[tx[1] - tx[0], ty[1] - ty[0], 0.05]),
-                dict(name="bowl_floor", position=[bx, by, tz + f / 2], dims=[2 * (r + e), 2 * (r + e), f])]
-        for k in range(12):
-            a = 2 * math.pi * k / 12
-            obs.append(dict(name="bowl_wall_%d" % k,
-                            position=[bx + r * math.cos(a), by + r * math.sin(a), (tz + top) / 2],
-                            dims=[0.006 + 2 * e, 2 * (r + e) * math.tan(math.pi / 12) + 0.004, top - tz],
-                            rpy_deg=[0.0, 0.0, math.degrees(a)]))
+        obs.append(dict(name="table", position=[sum(tx) / 2, sum(ty) / 2, tz + floor - 0.025],
+                        dims=[tx[1] - tx[0], ty[1] - ty[0], 0.05]))
+        skip_bowl = (exclude_near is not None and
+                     math.hypot(bx - float(exclude_near[0]), by - float(exclude_near[1])) < r + e + float(exclude_near[2]))
+        if not skip_bowl:
+            obs.append(dict(name="bowl_floor", position=[bx, by, tz + f / 2], dims=[2 * (r + e), 2 * (r + e), f]))
+            for k in range(12):
+                a = 2 * math.pi * k / 12
+                obs.append(dict(name="bowl_wall_%d" % k,
+                                position=[bx + r * math.cos(a), by + r * math.sin(a), (tz + top) / 2],
+                                dims=[0.006 + 2 * e, 2 * (r + e) * math.tan(math.pi / 12) + 0.004, top - tz],
+                                rpy_deg=[0.0, 0.0, math.degrees(a)]))
     m = user_mouth()
     if m is not None:
         obs += user_obstacles(m, _MOUTH.get("axis"))
@@ -511,7 +515,12 @@ def world(stand: bool = True, raise_table: bool = True, cup: bool = True) -> dic
         tz_cup = (ws["table_z"] if ws is not None else cfg.workspace.get("table_height_m", None))
         cbox = cup_box(None if tz_cup is None else float(tz_cup))
         if cbox is not None:
-            obs.append(cbox)
+            skip_cup = (exclude_near is not None and
+                        math.hypot(cbox["position"][0] - float(exclude_near[0]),
+                                   cbox["position"][1] - float(exclude_near[1])) <
+                        0.5 * cbox["dims"][0] + float(exclude_near[2]))
+            if not skip_cup:
+                obs.append(cbox)
     for o in obs:
         o["position"], o["dims"] = [float(v) for v in o["position"]], [float(v) for v in o["dims"]]
         o["rpy_deg"] = [float(v) for v in o.get("rpy_deg", [0.0, 0.0, 0.0])]
