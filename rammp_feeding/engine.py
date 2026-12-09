@@ -865,8 +865,8 @@ class Feeding(CapabilityEngine):
         try:
             ws, tip = scene.workspace(), arm.tip()
             over = math.hypot(tip[0] - ws["bowl_xy"][0], tip[1] - ws["bowl_xy"][1]) < ws["bowl_radius"] + float(
-                cfg.motion.free_space.bowl_margin_m)
-            low = over and tip[2] < scene.tip_floor(float(tip[0]), float(tip[1]))
+                cfg.motion.free_space.bowl_margin_m) + 0.04
+            low = over and tip[2] < scene.tip_floor(float(tip[0]), float(tip[1])) + 0.025
         except (OSError, KeyError, ValueError):              # (no bowl read this meal: nothing of ours to clear)
             return
         if low:

@@ -373,7 +373,12 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
                  1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid, also,
                  st["rim_radius_m"], tz, st["bowl_top_z"])
     elif fresh_ok:
-        st.update(bowl_xy=[float(v) for v in fresh["bowl_xy"]], source="fork_look", measured_at=fresh["t"],
+        top_z = st["bowl_top_z"]
+        m_top = fresh.get("bowl_top_z")
+        if m_top is not None and np.isfinite(m_top) and tz + 0.02 <= float(m_top) <= tz + 0.14:
+            top_z = max(top_z, float(m_top))
+        st.update(bowl_xy=[float(v) for v in fresh["bowl_xy"]], bowl_top_z=top_z, source="fork_look",
+                  measured_at=fresh["t"],
                   measured=dict({k: fresh[k] for k in ("rim_radius_m", "table_z", "bowl_top_z", "range_m")},
                                 laid_xy=laid))
         if tracked:
@@ -504,6 +509,9 @@ def refine(robot, arm) -> dict:
         tz = float(tz_site)
     dz_table = tz - float(st["table_z"])
     top_z = float(st["bowl_top_z"]) + (dz_table if abs(dz_table) > 0.015 else 0.0)
+    f_top = fit.get("bowl_top_z")
+    if f_top is not None and np.isfinite(f_top) and tz + 0.02 <= float(f_top) <= tz + 0.14:
+        top_z = max(top_z, float(f_top))
     st.update({k: fit[k] for k in ("bowl_xy", "rim_radius_m") if k in fit},
               table_z=tz, bowl_top_z=top_z, scene_bowl_xy=list(scene_xy), refined_by="the wrist camera")
     f.write_text(json.dumps(st, indent=1))
@@ -533,6 +541,9 @@ def skip_wrist_look() -> str | None:
         tz = float(tz_site)
     h_bowl = cfg.bowl.get("height_m", None)
     top_z = tz + float(h_bowl) if h_bowl is not None else float(st["bowl_top_z"])
+    m_top = m.get("bowl_top_z")
+    if m_top is not None and np.isfinite(m_top) and tz + 0.02 <= float(m_top) <= tz + 0.14:
+        top_z = max(top_z, float(m_top))
     st.update(rim_radius_m=float(m["rim_radius_m"]), table_z=tz, bowl_top_z=top_z,
               scene_bowl_xy=list(st.get("scene_bowl_xy", st["bowl_xy"])), refined_by="fork_look (wrist look skipped)")
     f.write_text(json.dumps(st, indent=1))

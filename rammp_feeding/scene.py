@@ -172,7 +172,9 @@ def deliver_joints() -> list[float]:
 
 def _vertical_pose(R: np.ndarray, ws: dict, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     from rammp_feeding.arm import MoveError
-    h = float(cfg.workspace.overlook_camera_height_m)
+    nom_h = float(cfg.bowl.get("height_m", 0.056) or 0.056)
+    extra_h = max(0.0, float(ws["bowl_top_z"]) - (float(ws["table_z"]) + nom_h))
+    h = float(cfg.workspace.overlook_camera_height_m) + extra_h
     cam, a = R @ cam_in_tool(), R @ cam_rot()[:, 2]             # the camera, and its optical axis, base frame
     if -a[2] < 0.5:
         raise MoveError("the wrist camera does not look down from the overlook (its axis %.0f deg off vertical)"

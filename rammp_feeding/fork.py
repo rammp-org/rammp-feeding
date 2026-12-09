@@ -158,9 +158,15 @@ class AtStand(Held):
         th, ext = cfg.workspace.get("table_height_m", None), cfg.workspace.table_extent_m
         if self.at is not None and math.hypot(x - self.at[0], y - self.at[1]) < float(P().stand_radius_m):
             return -math.inf
+        f = -math.inf
         if th is not None and ext.x[0] <= x <= ext.x[1] and ext.y[0] <= y <= ext.y[1]:
-            return float(th) + float(cfg.motion.free_space.min_tip_above_table_m)
-        return -math.inf
+            f = float(th) + float(cfg.motion.free_space.min_tip_above_table_m)
+        if self.fork:
+            try:
+                f = max(f, scene.tip_floor(x, y))
+            except (FileNotFoundError, KeyError, ValueError):
+                pass
+        return f
 
     def push_world(self, robot) -> None:
         scene.write_world(robot, stand_world(at=self.at))
@@ -1515,22 +1521,43 @@ def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str
 
 
 def _or_via_look(arm: Arm, move: Callable[[], None]) -> None:
-    """The way back over the holder (move); every plan of it refused by our tip floor: up to fork_look first, then that
-    move once more (utensil.pick.back_via_look; event fork_way_back)."""
+    """The way back over the holder (move); if refused by our tip floor or a start collision, first back off straight
+    up clear of the bowl/table and retry directly; if still refused, go up to fork_look with relaxed empty-fork tilt."""
     try:
         move()
+        return
     except PlanError as e:
-        if "under the floor" not in str(e) or not P().get("back_via_look", True):
+        msg = str(e)
+        if ("under the floor" not in msg and "collides" not in msg) or not P().get("back_via_look", True):
             raise
+        T, R = arm.tool()
+        backed = False
+        for dz in (0.07, 0.04):
+            try:
+                log.info("    back over the holder refused (%s): backing straight up %.0f mm first", msg, 1000 * dz)
+                arm.straight(T + np.array([0.0, 0.0, dz]), R, float(P().lift_mps), "back off clear of bowl",
+                             inside=("bowl", "stand", "table"), torque_stop=False)
+                backed = True
+                break
+            except MoveError:
+                continue
+        if backed:
+            try:
+                move()
+                return
+            except PlanError as e2:
+                e = e2
         from rammp_feeding.cli import home_tilt_cap
-        log.info("    every way back over the holder under our tip floor (%s): up to fork_look first", e)
+        log.info("    still blocked back over the holder (%s): up to fork_look first", e)
         record.event("fork_way_back", route="via fork_look", why=str(e)[:300])
-        arm.travel(scene.captured("fork_look"), "up to fork_look first", tilt_cap=home_tilt_cap(arm.q()))
+        cap = max(float(home_tilt_cap(arm.q()) or 0.0), 90.0)
+        arm.travel(scene.captured("fork_look"), "up to fork_look first", tilt_cap=cap)
         move()
 
 
 def _back(arm: Arm, goal, label: str, **kw) -> None:
-    """The put-back's first planned move, to goal."""
+    """The put-back's first planned move, to goal (empty fork: allow relaxed tilt so put-back never stalls)."""
+    kw.setdefault("tilt_cap", max(float(cfg.motion.max_tilt_deg), 60.0))
     arm.travel(goal, label, **kw)
 
 
