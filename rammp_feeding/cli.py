@@ -143,7 +143,21 @@ def detect(robot, arm, plan: bool = False, line_up=None, reuse: bool = False) ->
         return
     if not reuse and skip_wrist_look() is None:   # (fork_look_bowl.skip_wrist_look: fork_look's own;
                                                   # reuse: the look before the pick's)
-        refine(robot, arm)
+        try:
+            refine(robot, arm)
+        except RuntimeError as e:
+            if "sees no bowl" not in str(e):
+                raise
+            import numpy as np
+            from rammp_feeding.arm import MoveError
+            T, R = arm.tool()
+            try:
+                log.info("  no bowl in wrist view: raising 100 mm for a wider view")
+                arm.straight(T + np.array([0.0, 0.0, 0.10]), R, float(cfg.acquisition.over_speed_mps),
+                             "higher look at the bowl")
+            except MoveError:
+                raise e from None
+            refine(robot, arm)
     short = reach.judge(arm) if reach.on() else None
     if short is not None:
         if line_up is None:

@@ -170,14 +170,8 @@ def deliver_joints() -> list[float]:
     return captured("deliver")
 
 
-def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
-    """The straight-down look's tool pose: the captured overlook's orientation, the wrist camera
-    overlook_camera_height_m above the table with the bowl's centre on its optical axis -- the whole bowl in the middle
-    of its image, which a bowl reading a few cm off still leaves in view. bowl_xy: the bowl's centre there instead of
-    the reading's (rammp_feeding/reach.py: a place the bowl might be)."""
+def _vertical_pose(R: np.ndarray, ws: dict, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     from rammp_feeding.arm import MoveError
-    _, R = arm.tool(captured("overlook"))
-    ws = workspace()
     h = float(cfg.workspace.overlook_camera_height_m)
     cam, a = R @ cam_in_tool(), R @ cam_rot()[:, 2]             # the camera, and its optical axis, base frame
     if -a[2] < 0.5:
@@ -186,6 +180,15 @@ def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     off = cam[:2] + a[:2] * h / -a[2]                           # where the axis meets the table, from the tool point
     bx, by = ws["bowl_xy"] if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
     return np.array([bx - off[0], by - off[1], ws["table_z"] + h - cam[2]]), R
+
+
+def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
+    """The straight-down look's tool pose: the captured overlook's orientation, the wrist camera
+    overlook_camera_height_m above the table with the bowl's centre on its optical axis -- the whole bowl in the middle
+    of its image, which a bowl reading a few cm off still leaves in view. bowl_xy: the bowl's centre there instead of
+    the reading's (rammp_feeding/reach.py: a place the bowl might be)."""
+    _, R = arm.tool(captured("overlook"))
+    return _vertical_pose(R, workspace(), bowl_xy)
 
 
 def overlook_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
@@ -215,24 +218,72 @@ def rise_top(arm) -> float:
 
 
 _RESOLVED: dict[tuple, list[float]] = {}
+_OVERLOOK_YAWS_DEG = (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0, 105.0, -105.0, 135.0, -135.0, 180.0)
+
+
+def _adaptive_overlook(arm, ws: dict, xy, R: np.ndarray, seed: list[float], need_deg: float,
+                       tseeds: list[list[float]]) -> list[float] | None:
+    """Solve roomy food_detect_start IK using teacher seeds (if present) plus current/home/overlook seeds, rotating
+    camera yaw about vertical +z if needed so chair shifts, orientations, or different table heights never trap a
+    joint inside cuRobo's joint-limit margin."""
+    from rammp_feeding.geometry import rot
+    cand_seeds: list[list[float]] = list(tseeds)
+    for q in (arm.q(), seed):
+        cand_seeds.append(list(q))
+    try:
+        cand_seeds.append(captured("home"))
+    except Exception:  # noqa: BLE001
+        pass
+    best_q, best_m = None, -math.inf
+    good_enough = max(need_deg + 5.0, 15.0)
+    for yaw_deg in _OVERLOOK_YAWS_DEG:
+        R_yaw = R if yaw_deg == 0.0 else rot("z", math.radians(yaw_deg)) @ R
+        T_yaw, _ = _vertical_pose(R_yaw, ws, xy)
+        for sd in cand_seeds:
+            q = arm.ik(T_yaw, R_yaw, sd)
+            if q is None:
+                continue
+            m = arm.margin(q)
+            if m > best_m:
+                best_q, best_m = q, m
+            if yaw_deg == 0.0 and best_m >= need_deg:
+                return best_q
+            if best_m >= good_enough:
+                return best_q
+    return best_q
 
 
 def overlook_joints(arm, bowl_xy=None) -> list[float]:
-    """food_detect_start's joints: continuous IK from the captured overlook, its orientation held."""
+    """food_detect_start's joints: continuous IK from the captured overlook, falling back to multi-seed + vertical-axis
+    yaw IK when the captured shape is unreachable or inside cuRobo's joint-limit margin."""
+    from rammp_feeding import seeds as teacher_seeds
     from rammp_feeding.arm import MoveError
-    T1, R = overlook_goal(arm, bowl_xy)
+    ws = workspace()
+    xy = ws["bowl_xy"] if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
+    T1, R = overlook_goal(arm, xy)
     name = "food_detect_start"
     seed = captured("overlook")
-    key = tuple(np.round(T1, 5)) + tuple(np.round(seed, 3))      # (a new capture is a new shape)
+    tp = teacher_seeds._seed_path()
+    tkey = (str(tp), tp.stat().st_mtime) if tp is not None else None
+    key = tuple(np.round(T1, 5)) + tuple(np.round(seed, 3)) + (tkey,)
     if key not in _RESOLVED:
         T0, _ = arm.tool(seed)
         n = max(4, int(math.ceil(np.linalg.norm(T1 - T0) / 0.015)))
         path, why = arm.homotopy(seed, lambda s: (T0 + (T1 - T0) * s, R), n)
-        if path is None:
-            raise MoveError("%s over the bowl at (%.3f, %.3f) is not reachable from the captured overlook without "
-                            "changing the arm's shape (%s)" % (name, *(workspace()["bowl_xy"] if bowl_xy is None
-                                                                        else bowl_xy), why))
-        _RESOLVED[key] = path[-1]
+        q_hom = None if path is None else path[-1]
+        need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)) + 1.5
+        if q_hom is not None and arm.margin(q_hom) >= need:
+            _RESOLVED[key] = q_hom
+        else:
+            tseeds = teacher_seeds.nearest_seeds("feeding_bowl_seeds", "bowl_over", xy, k=8)
+            q_best = _adaptive_overlook(arm, ws, xy, R, seed, need, tseeds)
+            if q_best is not None and (q_hom is None or arm.margin(q_best) > arm.margin(q_hom)):
+                _RESOLVED[key] = q_best
+            elif q_hom is not None:
+                _RESOLVED[key] = q_hom
+            else:
+                raise MoveError("%s over the bowl at (%.3f, %.3f) is not reachable from the captured overlook without "
+                                "changing the arm's shape (%s)" % (name, xy[0], xy[1], why))
     return list(_RESOLVED[key])
 
 

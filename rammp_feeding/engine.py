@@ -642,7 +642,7 @@ class Feeding(CapabilityEngine):
         except Exception as e:  # noqa: BLE001        (never in the way of a meal that would have gone)
             log.warning("  reach before the pick: not checked (%s: %s)", type(e).__name__, e)
             return
-        look = bool(cfg.get("reach.before_pick_look", True))
+        look = bool(cfg.get("reach.before_pick_look", False))
         if short is not None:
             refused = short.to_zone is None
             record.event("reach_before_pick", xy=list(short.xy), refused=refused, message=short.message, look=look)

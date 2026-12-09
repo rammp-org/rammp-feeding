@@ -68,7 +68,7 @@ def nearest_seeds(
     *,
     yaw_deg: float | None = None,
     k: int = 5,
-    max_dist_m: float = 0.25,
+    max_dist_m: float = 0.35,
     path: str | Path | None = None,
 ) -> list[list[float]]:
     """Return up to k nearest teacher joint seeds (deg, 7-DOF) for (category, phase) near xy_base.
@@ -97,7 +97,10 @@ def nearest_seeds(
             continue
         cost = (dist_m / 0.05) ** 2
         if yaw_deg is not None and e.get("yaw_deg") is not None:
-            dyaw = ((float(e["yaw_deg"]) - float(yaw_deg) + 180.0) % 360.0) - 180.0
+            if category == "fjork_holder_seeds":
+                dyaw = ((float(e["yaw_deg"]) - float(yaw_deg) + 90.0) % 180.0) - 90.0
+            else:
+                dyaw = ((float(e["yaw_deg"]) - float(yaw_deg) + 180.0) % 360.0) - 180.0
             cost += (dyaw / 30.0) ** 2
         margin = float(e.get("margin_deg", 0.0))
         scored.append((cost, -margin, [float(v) for v in q]))

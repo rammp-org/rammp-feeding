@@ -141,15 +141,19 @@ def not_the_bowl(fit: dict, holder_xy=None, tapped: bool = False) -> str | None:
     holder (min_from_holder_m). When tapped=False (unprompted fork_look candidate), also checks rim_radius_tol_m and
     max_from_laid_m."""
     x, y = fit["bowl_xy"]
-    ext, e = cfg.workspace.get("table_extent_m", None), float(_fb("extent_margin_m", 0.10))
-    if ext is not None and not (min(ext["x"]) - e <= x <= max(ext["x"]) + e and min(ext["y"]) - e <= y <= max(ext["y"]) + e):
-        return "(%.3f, %.3f) is off the table (workspace.table_extent_m, +-%.2f)" % (x, y, e)
+    if tapped:
+        if float(np.hypot(x, y)) > 1.15:
+            return "(%.3f, %.3f) is off the table (%.2f m from arm base)" % (x, y, float(np.hypot(x, y)))
+    else:
+        ext, e = cfg.workspace.get("table_extent_m", None), float(_fb("extent_margin_m", 0.10))
+        if ext is not None and not (min(ext["x"]) - e <= x <= max(ext["x"]) + e and min(ext["y"]) - e <= y <= max(ext["y"]) + e):
+            return "(%.3f, %.3f) is off the table (workspace.table_extent_m, +-%.2f)" % (x, y, e)
     r0, h0 = cfg.bowl.get("rim_radius_m", None), cfg.bowl.get("height_m", None)
     if not tapped and r0 is not None and abs(fit["rim_radius_m"] - float(r0)) > float(_fb("rim_radius_tol_m", 0.02)):
         return "its rim radius %.3f m is not the bowl's %.3f (+-%.3f)" % (fit["rim_radius_m"], float(r0),
                                                                         float(_fb("rim_radius_tol_m", 0.02)))
     th = cfg.workspace.get("table_height_m", None)
-    if th is not None and abs(fit["table_z"] - float(th)) > float(_fb("table_tol_m", 0.05)):
+    if not tapped and th is not None and abs(fit["table_z"] - float(th)) > float(_fb("table_tol_m", 0.05)):
         return "the table round it reads z %.3f, not the site's %.3f (+-%.3f)" % (fit["table_z"], float(th),
                                                                                  float(_fb("table_tol_m", 0.05)))
     if h0 is not None and abs(fit["bowl_top_z"] - fit["table_z"] - float(h0)) > float(_fb("height_tol_m", 0.04)):
@@ -159,7 +163,10 @@ def not_the_bowl(fit: dict, holder_xy=None, tapped: bool = False) -> str | None:
     if not tapped and laid is not None and np.hypot(x - laid[0], y - laid[1]) > float(_fb("max_from_laid_m", 0.30)):
         return "%.0f mm from where it is laid (%.3f, %.3f), more than %.0f" % (
             1000 * np.hypot(x - laid[0], y - laid[1]), *laid, 1000 * float(_fb("max_from_laid_m", 0.30)))
-    if holder_xy is not None and np.hypot(x - holder_xy[0], y - holder_xy[1]) < float(_fb("min_from_holder_m", 0.08)):
+    min_h = float(_fb("min_from_holder_m", 0.08))
+    if tapped:
+        min_h = min(min_h, 0.04)
+    if holder_xy is not None and np.hypot(x - holder_xy[0], y - holder_xy[1]) < min_h:
         return "%.0f mm from the fork's holder: the holder" % (1000 * np.hypot(x - holder_xy[0], y - holder_xy[1]))
     return None
 
@@ -272,10 +279,20 @@ def from_selection(robot) -> dict:
         record.event("selection_bowl", **got)
         return got
     try:
-        tz = float(cfg.workspace.table_height_m)
         h = float(cfg.bowl.height_m)
     except (TypeError, ValueError, KeyError, AttributeError) as e:
-        return dict(none="the site's table or bowl height unset (%s)" % e)
+        return dict(none="the bowl height unset (%s)" % e)
+    tz_site = cfg.workspace.get("table_height_m", None)
+    raw = got.get("raw_xyz")
+    z_trk = float(raw[2]) - 0.5 * h if raw is not None and len(raw) >= 3 and np.isfinite(raw[2]) else None
+    if tz_site is None:
+        if z_trk is None:
+            return dict(none="the site's table height unset")
+        tz = z_trk
+    else:
+        tz = float(tz_site)
+        if z_trk is not None and abs(z_trk - tz) > 0.06:
+            tz = z_trk
     fit = dict(bowl_xy=list(got["xy"]), rim_radius_m=float(got["radius_m"]), table_z=tz, bowl_top_z=tz + h)
     why = not_the_bowl(fit, _holder_xy(), tapped=True)
     sel = {k: got[k] for k in ("instance_id", "tapped", "how", "age_s", "raw_xyz", "shift_m", "radius_m", "size_m",
@@ -470,8 +487,10 @@ def refine(robot, arm) -> dict:
         log.info("  the first look's sources against it: the tracker's %.0f mm off, the fork_look reading's %.0f mm",
                  moved, 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], st["fork_look_xy"]))))
     st["refine_moved_mm"] = round(moved, 1)
-    st.update({k: fit[k] for k in ("bowl_xy", "rim_radius_m", "table_z")}, scene_bowl_xy=list(scene_xy),
-              refined_by="the wrist camera")
+    dz_table = float(fit["table_z"]) - float(st["table_z"])
+    top_z = float(st["bowl_top_z"]) + (dz_table if abs(dz_table) > 0.015 else 0.0)
+    st.update({k: fit[k] for k in ("bowl_xy", "rim_radius_m", "table_z") if k in fit},
+              bowl_top_z=top_z, scene_bowl_xy=list(scene_xy), refined_by="the wrist camera")
     f.write_text(json.dumps(st, indent=1))
     record.event("refined", **st)
     return st

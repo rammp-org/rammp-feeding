@@ -833,8 +833,9 @@ class Arm:
             best, why = None, ""
             for k in range(int(FS.replans) + 1):
                 self._lead = 0
+                self._pose_fallback = False
                 try:                                  # to goal's tool pose (level: its tilt held on the way, a cup)
-                    pos, times = self._plan(q, goal, label, level, pose)
+                    pos, times = self._plan(q, goal, label, level, pose, allow_pose_fallback=not pose_settle)
                 except RuntimeError as e:
                     if "CONSTRAINT_VIOLATED" not in str(e):
                         raise PlanError("%s: %s" % (label, e))
@@ -893,7 +894,7 @@ class Arm:
                                                 None if vel is None else np.asarray(vel, float).tolist(),
                                                 None if acc is None else np.asarray(acc, float).tolist())
             self._settled = [float(v) for v in timed[-1]]
-            if level or pose:                         # (a plan to the pose ends there, maybe in other joints: kept)
+            if level or pose or getattr(self, "_pose_fallback", False):  # (a plan to the pose ends there: kept)
                 self.settle_pose(goal, label, kw.get("tilt_cap"))
             elif pose_settle and max_step(self.q(), goal) > float(M.settle_max_deg):
                 log.info("    %-28s ended %.0f deg from its joints: onto its pose", label, max_step(self.q(), goal))
@@ -902,14 +903,13 @@ class Arm:
                 self.settle(goal, label)
         return path
 
-    def _plan(self, q, goal, label: str, level: bool, pose: bool, _from_limit: bool = False):
+    def _plan(self, q, goal, label: str, level: bool, pose: bool, _from_limit: bool = False,
+              allow_pose_fallback: bool = True):
         """_ask; a start inside the planner's joint-limit margin (START_IN_LIMIT_MARGIN) stepped off it first
-        (_limit_escape, limit_escape); and a start the planner refuses for lying a little inside its static chair layers
-        (INVALID_START_STATE_WORLD_COLLISION, "start collides with seat/armrest (3 mm)": the arm resting a few tenths
-        of a degree off a captured pose, its tracking error) planned from that clear pose instead, a straight joint
-        step from here onto it put first (start_escape: at most motion.free_space.start_escape.max_deg away, only for
-        the layers in .layers, at most .max_mm deep). The step and the plan run as one path, checked and guarded as
-        every path is. Event start_escape; any other refusal, or the plan from the clear pose refused too, raised."""
+        (_limit_escape, limit_escape); a joint goal inside the planner's joint-limit margin (GOAL_IN_LIMIT_MARGIN)
+        planned to its tool pose instead so cuRobo picks a clear arm shape; and a start the planner refuses for lying a
+        little inside its static chair layers (INVALID_START_STATE_WORLD_COLLISION) planned from that clear pose
+        instead."""
         try:
             return self._ask(q, goal, label, level, pose)
         except RuntimeError as e:
@@ -917,6 +917,12 @@ class Arm:
                 L = self._limit_escape(q, str(e))
                 if L is not None:                     # (a start inside the planner's joint-limit margin: off it first)
                     return self._from_limit(q, L, goal, label, level, pose, str(e))
+            if allow_pose_fallback and not (level or pose) and "GOAL_IN_LIMIT_MARGIN" in str(e):
+                log.info("    %-28s goal inside the planner's joint-limit margin: planning to its tool pose instead",
+                         label)
+                record.event("goal_limit_pose_fallback", label=label, message=str(e)[:300])
+                self._pose_fallback = True
+                return self._plan(q, goal, label, False, True, _from_limit=_from_limit, allow_pose_fallback=False)
             P = self._escape_to(q, str(e))
             if P is None:
                 raise
