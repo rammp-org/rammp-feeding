@@ -62,13 +62,18 @@ def floor_bound() -> float:
 
 
 def _kept_floor() -> float | None:
-    """The floor a poke met this meal (scene_state.json bowl_floor_touched), whatever force.plunge.use says."""
+    """The floor a poke met this meal (scene_state.json bowl_floor_touched), ignoring any reading > 15 mm above the
+    calibrated bowl floor (a firm upper-layer food piece, not the bowl bottom)."""
     try:
         from rammp_feeding.config import read_json, state_dir
         got = read_json(state_dir() / "scene_state.json").get("bowl_floor_touched")
     except FileNotFoundError:
         return None
-    return None if not got else float(got["z"])
+    if not got:
+        return None
+    z = float(got["z"])
+    nom = float(scene.workspace()["table_z"]) + float(cfg.bowl.floor_above_table_m)
+    return z if z <= nom + 0.015 else None
 
 
 def speeds(down: float):
@@ -205,7 +210,7 @@ def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
         hit = tg.update(tau)
         if hit:
             return "joint %d torque step %s" % (hit[0] + 1, "in the food" if inside else "above the food")
-        fg.along_n = float(K("in_food_n", 8.0)) if inside else float(K("above_food_n", 3.0))
+        fg.along_n = float(K("in_food_n", 10.0)) if inside else float(K("above_food_n", 3.0))
         why = fg(q, tau, t)
         return why and "%s, %s" % (why, "in the food" if inside else "above the food")
     met = False
@@ -217,9 +222,10 @@ def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
         left = float(arm.tip()[2] - p["bound"])
         met = True
         z = float(arm.tip(fg.hit.get("q_onset") or arm.q())[2])
-        log.info("    the poke met the floor %.0f mm above its bound (%s): it ends here", 1000 * left, e)
+        log.info("    the poke met resistance %.0f mm above its bound (%s): it ends here", 1000 * left, e)
         record.event("poke_floor", left_m=left, felt=fg.hit, z=z)
-        if bool(K("persist_floor", True)):
+        floor_win = float(cfg.force.plunge.get("floor_within_m", 0.010))
+        if bool(K("persist_floor", True)) and left <= floor_win:
             from rammp_feeding.config import persist
             persist("scene_state.json", bowl_floor_touched=dict(z=round(z, 5), xy=[round(float(v), 5) for v in
                                                                                   arm.tip()[:2]], t=time.time()))

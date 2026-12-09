@@ -399,7 +399,7 @@ acquisition:
     ramp_start_frac: 0.25
     above_food_n: 3.0           # the force back up the fork (moving baseline, force.moving): stopped above the
                                 # piece's top as perceive read it (the rim, a wrong reading) ...
-    in_food_n: 8.0              # ... under it: the floor met (ends there). Snorlax 2026-12-06 plunges (joint torques):
+    in_food_n: 10.0             # ... under it: firm pieces pierce cleanly, real floor stops safely
                                 # a piece pierced moved it 2-5 N, the floor met at 0.008 m/s 10-20 N
     persist_floor: true         # the floor met kept for the meal (scene_state.json bowl_floor_touched): later pokes
                                 # end over it

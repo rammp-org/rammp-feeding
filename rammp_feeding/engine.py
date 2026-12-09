@@ -113,6 +113,7 @@ class _BitePress:
         self.shown, self.pressed, self.t_poll = False, None, 0.0
         self.no_food, self.raised, self.message = threading.Event(), False, None
         self.quit = threading.Event()
+        self._owner = threading.get_ident()
         self.reader, self.lock = None, threading.Lock()
 
     def buttons(self, mouth: bool) -> list:
@@ -191,7 +192,9 @@ class _BitePress:
             log.info("  [start_meal] pressed at the mouth: %s", button)
 
     def raise_if_no_food(self) -> None:
-        """NoFood, once, after No food was tapped (the engine's check(): every move and wait polls it)."""
+        """NoFood, once, on the main action thread only (never stolen by background camera/crop threads)."""
+        if threading.get_ident() != self._owner:
+            return
         if self.no_food.is_set() and not self.raised:
             self.raised = True
             raise NoFood()
