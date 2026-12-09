@@ -59,6 +59,47 @@ of grab_container's `ring_in_frame`):
 The wrist_look (refine) frames were saved without depth: the brim was found on 28 of 29 (conf 0.5 or more), but the
 fit could not be checked on them.
 
+## fork_holder_seg.pt
+
+The fork holder for `rammp_feeding/fork_holder_model.py` (not used by any finder yet). YOLO11n-seg, three classes in
+this order: `opening` (the dark mouth in the Fjork's blue top, at the blue/black edge: what `fork.find_sam3` asks SAM3
+for), `fjork_top` (the Fjork's blue top, a ring round the mouth) and `holder` (the whole stand, with the Fjork or
+empty). Input 416 x 640, the wrist camera's 640 x 400 frame letterboxed. Ships as the `.pt`: the image runs it through
+Ultralytics, as a TensorRT FP16 engine built once per robot into `/config/engines`
+(`ros2 run rammp_feeding build_fork_holder_engine`), on torch until then.
+
+### Provenance
+
+- Trained 2026-12-09 from the pretrained `yolo11n-seg.pt` (Ultralytics 8.4.230; the image runs 8.4.174, as the
+  kitchen engines' images do), 20 epochs at 640, AdamW, batch 16, no mosaic or flips.
+- Data: 6,500 RAMMS (Unreal) renders of the CAD (`fjork_uncut` holder and Fjork, the fork approximated) with every
+  surface, the fork's angle and length, the table and room (16 material families: steel, concrete, glass, wood, cloth,
+  ...), the lighting and the view randomized, blue bowls and plates as distractors, the gripper's fingertips in view;
+  mixed with 107 reviewed real wrist frames from Snorlax (fork looks and bowl views, 2026-12-04 to 12-07, and the
+  2026-12-09 lab bag's first half), each repeated 8 times. SAM3 proposed the real masks; each was reviewed by eye.
+- Threshold 0.35 (`CONF`), chosen on 19 real frames from 2026-12-08.
+- SHA-256: `b937689402954962f1b4f298a120986441ccd7abc9ab72fdb1f7c9ec322a9a30` (`tests/unit_fork_holder_model.py`
+  checks it).
+
+### Held out (2026-12-09, never in training or the threshold's choice; offline)
+
+65 frames: 9 fork looks saved by the node, 38 frames from the lab bag's second half, 10 bowl views with an empty
+stand and 8 delivery views with no holder.
+
+| | Found | Median mask IoU (worst) | False |
+| --- | ---: | ---: | ---: |
+| `opening` | 47 / 47 | 0.90 (0.69) | 0 |
+| `fjork_top` (the 9 looks) | 9 / 9 | 0.91 (0.79) | 0 on the 8 without a holder |
+| `holder` (looks and empty stands) | 17 / 19 | 0.95 (0.38) | 0 on the 8 without a holder |
+
+- Through `find_sam3`'s geometry (the mask laid on the rim's height, the 40 mm width gate), the opening passed on 8 of
+  the 9 looks. The ninth is a look with the holder cut off at the frame's top-left corner and the fork across the
+  mouth: its mask reads 42.1 mm wide and the gate refuses it. On the same 9 looks a replay of SAM3 with the node's
+  prompts passed 8 (and passed a phone on another), and the recorded `blue` finder 6.
+- The holder misses are bowl views with only a sliver of the empty stand at the frame's edge.
+- Time on 4 CPU cores (x86 desktop, ONNX): 17 ms a frame. Not measured on the Orin, with or without the engine.
+- One lab and one table; the arm never acted on it.
+
 ## forkfood.onnx
 
 `food_check.nn`'s classifier. Its training is in `tools/forkfood/`.

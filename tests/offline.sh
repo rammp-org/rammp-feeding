@@ -52,7 +52,8 @@ for t in \
   tests/unit_ui_text.py \
   tests/unit_reply_retry.py \
   tests/unit_blue_rim.py \
-  tests/unit_fork_finder.py; do
+  tests/unit_fork_finder.py \
+  tests/unit_fork_holder_model.py; do
   n=$((n + 1))
   queue "u$n" "$t" "$PY" -W ignore "$t"
 done
