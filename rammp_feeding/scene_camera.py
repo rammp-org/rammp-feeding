@@ -296,7 +296,37 @@ def from_selection(robot) -> dict:
     return res
 
 
-def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None = None) -> dict:
+def cup_from_selection(robot, bowl_xy: list[float] | None = None) -> dict | None:
+    """Extract any fresh drink cup / mug from the orchestrator's world snapshot (selection.kept()) so feeding's
+    RAMMP-CuRobo 3-obstacle world knows the drink cup location even on the first meal before drinking runs."""
+    from rammp_feeding import selection
+    C = cfg.get("workspace.drink_cup", None) or {}
+    if not bool(C.get("use", True)):
+        return None
+    classes = list(C.get("classes", ["drink cup", "cup", "mug"]))
+    got = selection.locate_any(robot, str(cfg.arm.base_frame), classes,
+                               max_age_s=float(C.get("max_age_s", 10.0)),
+                               front_bias_frac=float(_sel("front_bias_frac", 0.5)))
+    if got is None:
+        return None
+    xy = [float(got["xy"][0]), float(got["xy"][1])]
+    # Sanity check: must sit inside padded table extent and not overlap the bowl itself
+    ext = cfg.workspace.get("table_extent_m", None)
+    if ext is not None:
+        m = 0.12
+        if not (float(ext["x"][0]) - m <= xy[0] <= float(ext["x"][1]) + m and
+                float(ext["y"][0]) - m <= xy[1] <= float(ext["y"][1]) + m):
+            return None
+    if bowl_xy is not None and float(np.hypot(xy[0] - float(bowl_xy[0]), xy[1] - float(bowl_xy[1]))) < 0.08:
+        return None
+    log.info("  the drink cup from the scene tracker (%s, %.1f s old): (%.3f, %.3f) -- added to cuRobo 3-obstacle world",
+             got["instance_id"], got["age_s"], xy[0], xy[1])
+    return dict(cup_xy=xy, instance_id=got["instance_id"], age_s=round(float(got["age_s"]), 2),
+                perception_class=got.get("perception_class"))
+
+
+def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None = None,
+              tracked_cup: dict | None = None) -> dict:
     """The first look's bowl with no scene camera -> state_dir/scene_state.json, the first of: the tapped food container
     as the stack's tracker placed it (tracked: from_selection's, perception.bowl_from_selection); this meal's own reading
     from the fork pick's look (fresh: from_fork_look's, perception.fork_look_bowl); else -- the fallback, said as such
@@ -351,6 +381,9 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
         log.info("  FALLBACK, the bowl where it is laid (workspace.bowl_centre_m; no scene camera, %s): (%.3f, %.3f) "
                  "(+-%.2f m), rim radius %.3f m, table z %.3f, top z %.3f", why, *st["bowl_xy"],
                  float(cfg.workspace.bowl_centre_error_m), st["rim_radius_m"], tz, st["bowl_top_z"])
+    if tracked_cup and "cup_xy" in tracked_cup:
+        st["cup_xy"] = [round(float(v), 4) for v in tracked_cup["cup_xy"]]
+        st["cup_selected"] = tracked_cup
     (state_dir() / "scene_state.json").write_text(json.dumps(st, indent=1))
     record.event("located", **st)
     return st
@@ -359,12 +392,16 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
 def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
     """The meal's first look's bowl: the scene camera's (perception.scene.use), or with none site_bowl's -- the tapped
     food container as the stack's tracker placed it (from_selection), this meal's from_fork_look reading (fresh) where
-    there is one, else where it is laid."""
+    there is one, else where it is laid. Also records any fresh drink cup from the orchestrator's world snapshot into
+    scene_state.json['cup_xy'] for RAMMP-CuRobo's 3-obstacle world."""
     from rammp_feeding import fakes
     if fakes.on("food"):                                # (a new meal: every fake piece back in the bowl)
         fakes.refill()
     if not in_use():
-        return site_bowl(out, fresh, from_selection(robot) if selection_on() else None)
+        tracked = from_selection(robot) if selection_on() else None
+        bxy = tracked.get("bowl_xy") if isinstance(tracked, dict) else None
+        tracked_cup = cup_from_selection(robot, bowl_xy=bxy)
+        return site_bowl(out, fresh, tracked, tracked_cup=tracked_cup)
     T, source = extrinsic(robot)
     cam = robot.cameras["scene_camera"]
     since = time.time()

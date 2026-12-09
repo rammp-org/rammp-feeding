@@ -565,7 +565,7 @@ def _search(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list) -> tuple[np.n
     t0, tried = time.monotonic(), 0
     for long in longs:
         R = _down(long, k)
-        seeds = _seeds(arm)
+        seeds = _seeds(arm, hole=h)
         for over in (v for v in (arm.ik(tool_at(h, R, float(P().above_m)), R, sd) for sd in seeds) if v is not None):
             m = _way_in(arm, h, R, over)               # (each arm shape over it: in and up from there along the
             tried += 1
@@ -625,7 +625,8 @@ def holder_reach(arm: Arm, h: Hole) -> None:
     home = scene.captured("home")                    # planner's joint-limit margin, START_IN_LIMIT_MARGIN and no planned
                                                      # way on or back -- 2026-12-07 campaign r0011, r0022: the fork held
                                                      # over its holder with every move refused)
-    m = _quick_margin(arm, h, [arm.q(), home], ends)
+    t_seeds = _teacher_holder_seeds(h, k=4)
+    m = _quick_margin(arm, h, [arm.q(), home] + t_seeds, ends)
     xy = (float(h.centre[0]), float(h.centre[1]))
     if m is not None and m >= need - 1e-9:
         log.info("  reach: the fork's holder at (%.3f, %.3f) is in the arm's reach: its way in keeps %.1f deg (at least "
@@ -664,12 +665,29 @@ def _out_of_time(t0: float, tried: int) -> bool:
     return False
 
 
-def _seeds(arm: Arm) -> list[list[float]]:
-    """The IK seeds over the opening, in the order tried: the arm's joints and home's, each with the last joint turned
-    half round either way, then a fixed spread (a stand at the edge of reach)."""
+def _teacher_holder_seeds(hole: Hole | None, k: int = 6) -> list[list[float]]:
+    """Sim-mined high-margin Fjork holder IK seeds nearest hole (empty list when teacher_seeds.json is absent)."""
+    if hole is None:
+        return []
+    try:
+        from rammp_feeding import seeds as teacher_seeds
+        yaw = _yaw(hole.long_axis)
+        return teacher_seeds.nearest_seeds("fjork_holder_seeds", "fjork_hover", hole.centre[:2], yaw_deg=yaw, k=k)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _seeds(arm: Arm, hole: Hole | None = None) -> list[list[float]]:
+    """The IK seeds over the opening, in the order tried: the arm's joints, sim-mined teacher seeds nearest the holder
+    (when teacher_seeds.json is present), home's, each with the last joint turned half round either way, then a fixed
+    spread (a stand at the edge of reach)."""
     seeds = []
-    for q0 in (arm.q(), scene.captured("home")):
-        seeds += [list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)]
+    q_now = arm.q()
+    seeds += [list(q_now)] + [list(np.asarray(q_now) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)]
+    for tq in _teacher_holder_seeds(hole, k=6):
+        seeds.append(tq)
+    q_home = scene.captured("home")
+    seeds += [list(q_home)] + [list(np.asarray(q_home) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)]
     return seeds + [list(v) for v in np.random.default_rng(0).uniform(-170.0, 170.0, (60, 7))]
 
 
@@ -713,7 +731,8 @@ def _quick_way_in(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list | None =
     if longs is not None and len(longs) == 1:          # (grip_notch_side: the one way round asked for)
         ways = [(o, R) for o, R in ways if float(R[:, k] @ longs[0]) > 0]
     best, tried, t0 = None, 0, time.monotonic()
-    for i, sd in enumerate(_seeds(arm)):
+    seed_list = _seeds(arm, hole=h)
+    for i, sd in enumerate(seed_list):
         if _out_of_time(t0, tried):
             break
         for o, R in ways:
@@ -727,15 +746,15 @@ def _quick_way_in(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list | None =
                 log.info("    the way in: the first fit, seed %d %s, every joint %.1f deg or more from its limit "
                          "(quick_margin_deg %.1f; %d of %d tried)", i + 1,
                          "the fingers' own way round" if o == own else "turned half round", m, need_m, tried,
-                         len(ways) * len(_seeds(arm)))
+                         len(ways) * len(seed_list))
                 record.event("way_in", search="first_fit", seed=i + 1, own_way=o == own, margin_deg=round(m, 2),
-                             tried=tried, of=len(ways) * len(_seeds(arm)))
+                             tried=tried, of=len(ways) * len(seed_list))
                 return R, over
             key = (near, m, -o, -i)                    # (the full search: the best (near, m); a tie, its first found)
             if best is None or key > best[0]:
                 best = (key, R, over)
     log.info("    the way in: no arm shape keeps %.1f deg (quick_margin_deg) -- the full search's pick (%d of %d tried)",
-             need_m, tried, len(ways) * len(_seeds(arm)))
+             need_m, tried, len(ways) * len(seed_list))
     record.event("way_in", search="full_after_first_fit", tried=tried,
                  margin_deg=None if best is None else round(best[0][1], 2))
     if best is None:

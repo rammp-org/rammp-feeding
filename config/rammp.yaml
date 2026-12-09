@@ -118,6 +118,8 @@ planner:                         # the shared planner: the arm's paths; the uten
     prefix: feeding_            # each box's name in the planner (it refuses a name its own world already has) ...
     own_names: [pedestal]       # ... but these, sent under their own: the planner leaves a box named exactly pedestal
                                 # unpadded (its no_pad_names), and padded it would hold every start state in collision
+  teacher_seeds_file: null      # optional path to sim-mined teacher_seeds.json (null: auto-loads <state_dir>/teacher_seeds.json
+                                # if present) to warm-start bowl/holder/cup IK with nearest high-margin teacher poses
 
 arm:
   base_frame: arm_mount         # the model's root: every position here, the planner's world, the scene camera's parent
@@ -137,6 +139,14 @@ workspace:                      # arm base frame, m (where the bowl and the tabl
                                 # tip floor applies)
   table_height_m: null          # SITE: the table's top, z (a tape from the arm's base): the one table every module on this
                                 # robot uses (feeding, drinking); null: each meal's scene camera reading
+  drink_cup:                    # 3rd table obstacle in RAMMP-CuRobo's world (alongside food container bowl_* and fork_stand):
+    use: true                   # auto-reads cup_xy from scene_state.json (live tracker), drink_state/last_cup.json, or centre_m
+    classes: [drink cup, cup, mug]  # perception_class(es) read from the orchestrator world snapshot at meal start
+    max_age_s: 10.0             # maximum tracker age (s) for live drink_cup detection from orchestrator world snapshot
+    centre_m: null              # optional site default [x, y] in arm_mount frame (m) when perception has not logged cup_xy
+    radius_m: 0.068             # cup + Universal Cup Holder v3 handle radial envelope (m)
+    height_m: 0.220             # tumbler + coral-pink bent straw height above table (m)
+    error_m: 0.025              # safety padding around detected/known cup footprint (m)
   overlook_camera_height_m: 0.45   # food_detect_start: the wrist camera this high above the table, over the bowl
   overlook_tilt_deg: 0.0        # food_detect_start's wrist camera axis this far off vertical, through the bowl's centre,
                                 # the camera overlook_camera_height_m from it along the axis (0: straight down in the
@@ -480,6 +490,9 @@ acquisition:
                                 # continuous joint crosses +-180 on the plunge or the carry offsets a spring past
                                 # max_offset_deg. The torque and force.plunge guards and the plunge's end are unchanged
   scoop:
+    use: true                   # true (default): turn the utensil level after the stab; false: straight vertical retract
+                                # clear of the bowl rim (no pitch turn inside/over the bowl) and let cuRobo plan directly
+                                # from that vertical pose to the face-detection / delivery look around the 3 table obstacles
     speed_dps: 55.0             # fast on purpose: food slides off a slowly tilting utensil
     turn_deg: 90.0              # the turn about the base's x axis, from straight down to level: +90 ends with the tines
                                 # pointing +y (the user to the arm's left), -90 pointing -y (the user to its right)

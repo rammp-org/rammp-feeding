@@ -230,14 +230,55 @@ def run_after(arm: Arm, brk: dict | None, scoop: dict) -> None:
     rise(arm, "lift")                                     # clear of the planner's world: the swing starts from here
 
 
+def scoop_on() -> bool:
+    """acquisition.scoop.use: true (default) turns the utensil level after the stab; false retracts straight up clear of
+    the bowl rim and lets cuRobo plan directly from that vertical pose to the delivery / face-detection look."""
+    return bool(cfg.get("acquisition.scoop.use", True))
+
+
+def plan_vertical_retract(arm: Arm, q0, T0, R0, food: Food) -> dict:
+    """No-scoop vertical retract (acquisition.scoop.use: false): pulls the pierced piece straight up out of the bowl,
+    keeping R0 vertical (zero wrist pitch inside or over the bowl), until the tines clear the free-space tip floor by
+    acquisition.scoop.lift_m so cuRobo can plan directly from here to the face-detection / deliver pose."""
+    S = A.scoop
+    tip = arm.tip_tool
+    o_piv = tip - np.array([0, 0, max(0.0, food.height / 2.0 - food.floor_m)])
+    piv0 = T0 + R0 @ o_piv
+    ws = scene.workspace()
+    cx, cy = ws["bowl_xy"]
+    tip0_z = float((T0 + R0 @ tip)[2])
+    target_tip_z = scene.tip_floor(cx, cy) + float(S.lift_m)
+    rise_m = max(0.0, target_tip_z - tip0_z)
+    if rise_m <= float(cfg.motion.arrived_m):
+        log.info("    retract (no scoop): already %.0f mm above bowl rim (tines vertical, clear)",
+                 1000 * (tip0_z - ws["bowl_top_z"]))
+        return dict(path=[list(q0)], o_piv=o_piv, plan=np.array([piv0, piv0]), piv0=piv0, vertical_only=True)
+    n = max(4, int(math.ceil(rise_m / max(0.004, float(A.plunge.ik_step_m)))))
+
+    def piv_at(s):
+        return piv0 + np.array([0.0, 0.0, rise_m * s])
+
+    def at(s):
+        return T0 + np.array([0.0, 0.0, rise_m * s]), R0
+
+    path, why = arm.homotopy(q0, at, n)
+    if path is None:
+        raise MoveError("no continuous vertical retract out of the bowl (%s) -- nothing moved" % why)
+    log.info("    retract (no scoop): straight up %.0f mm (tines vertical, clear of bowl rim); joint margin >= %.1f deg",
+             1000 * rise_m, min(arm.margin(q) for q in path))
+    return dict(path=path, o_piv=o_piv, plan=np.array([piv_at(k / 200) for k in range(201)]),
+                piv0=piv0, vertical_only=True)
+
+
 def after_plunge(arm: Arm, q, T, R, food: Food, with_break: bool = True,
                  pre_deg: float = 0.0) -> tuple[dict | None, dict]:
-    """(the break or None, the scoop) planned from where the plunge ends: the scoop from where the break leaves the
-    utensil (where the plunge ended, with its back). acquisition.scoop.plan_level: a scoop (or its lift) the
-    continuation cannot run, or that takes a limited joint inside precheck.joint_margin_deg, planned instead (event
-    scoop_route). pre_deg: the utensil already turned that far toward the scoop's turn (the poke's rise end tilt)."""
+    """(the break or None, the scoop or vertical retract) planned from where the plunge ends: when acquisition.scoop.use
+    is false, retracts straight up clear of the bowl rim without tilting so cuRobo plans straight to the delivery look."""
     brk = plan_break(arm, q, T, R, food) if with_break and break_on() else None   # (the poke: its rise pries)
     start = brk["end"] if brk is not None else (q, T, R)
+    if not scoop_on():
+        record.event("scoop_route", route="vertical_retract")
+        return brk, plan_vertical_retract(arm, *start, food)
     if not bool(A.scoop.get("plan_level", False)):
         return brk, plan_scoop(arm, *start, food, pre_deg=pre_deg)
     try:
@@ -453,11 +494,16 @@ def plan_level(arm: Arm, q0, at, piv_at, o_piv, s0, piv0) -> dict:
     if up is None:
         raise MoveError("no continuous straight rise out of the bowl (%s) -- nothing moved" % why)
     T1, R1 = at(1.0)
+    from rammp_feeding import seeds as teacher_seeds
+    ws = scene.workspace()
+    t_seeds = teacher_seeds.nearest_seeds("feeding_bowl_seeds", "post_acquire", ws["bowl_xy"], k=5)
     rng, sols = np.random.default_rng(0), []
-    for seed in [up[-1]] + [np.asarray(up[-1]) + rng.normal(0.0, 45.0, 7) for _ in range(60)]:
+    for seed in t_seeds + [up[-1]] + [np.asarray(up[-1]) + rng.normal(0.0, 45.0, 7) for _ in range(60)]:
         q = arm.ik(T1, R1, list(seed))
         if q is not None:
             sols.append(q)
+            if len(sols) >= 3 and seed in t_seeds and arm.margin(q) >= 12.0:
+                break
     if not sols:
         raise MoveError("no arm shape reaches the scoop's end pose -- nothing moved")
     goal = max(sols, key=arm.margin)
@@ -561,6 +607,8 @@ def run_break(arm: Arm, plan: dict) -> None:
 
 
 def run_scoop(arm: Arm, plan: dict) -> None:
+    if len(plan["path"]) < 2:
+        return
     path = [arm.q()] + plan["path"][1:]
     arm.check_world(path, "scoop", inside=("bowl",), carrying=True, links=links_on())
     guard, worst, food_log = TorqueGuard(float(G.scoop)), [0.0], []
@@ -786,8 +834,8 @@ def start_in_world(e: Exception) -> bool:
         return False
     hits = start_collision(msg)
     if hits:
-        return any(k.split("/")[-1] in ("fork_stand", "table") for k, _ in hits)
-    return "fork_stand" in msg
+        return any(k.split("/")[-1] in ("fork_stand", "drink_cup", "table") for k, _ in hits)
+    return "fork_stand" in msg or "drink_cup" in msg
 
 
 def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Exception | str | None = None,
@@ -805,7 +853,7 @@ def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Except
     cap = max(0.0, cap - already_m)
     need, up = planner_margin(), 0.0
     depth = max([mm for k, mm in start_collision(str(refused))
-                 if k.split("/")[-1] in ("fork_stand", "table")] or [-1.0])
+                 if k.split("/")[-1] in ("fork_stand", "drink_cup", "table")] or [-1.0])
     at_least = min(cap, depth / 1000.0 + need) if depth >= 0 else 0.0
     first = arm.planner_gap(arm.q())
     got = first

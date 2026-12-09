@@ -147,3 +147,34 @@ def locate(robot, base_frame: str, classes, max_age_s: float = 3.0, nearest_m: f
         return dict(none="the tracked position could not be read (%s: %s)" % (type(e).__name__, e))
     return dict(out, instance_id=iid, tapped=k.get("instance_id", ""), how=how, age_s=_age(rec, float(k["t"])),
                 perception_class=rec.get("perception_class"))
+
+
+def locate_any(robot, base_frame: str, classes, max_age_s: float = 10.0,
+               front_bias_frac: float = 0.5, snapshot: dict | None = None) -> dict | None:
+    """Freshest tracked object of any perception_class in `classes` from the kept orchestrator world snapshot,
+    transformed into base_frame (arm_mount). Returns dict(xy, raw_xyz, radius_m, instance_id, age_s, perception_class)
+    or None if no fresh matching track is present. Never raises."""
+    k = kept() if snapshot is None else snapshot
+    if not k:
+        return None
+    classes_set = {str(c).strip().lower() for c in ([classes] if isinstance(classes, str) else classes)}
+    objects = (k.get("world") or {}).get("objects") or {}
+    at = float(k.get("t", 0.0))
+    cands = []
+    for iid, rec in objects.items():
+        cls = str(rec.get("perception_class") or "").strip().lower()
+        if cls not in classes_set or _xyz(rec) is None:
+            continue
+        age = _age(rec, at)
+        if age <= float(max_age_s):
+            cands.append((age, iid, rec))
+    if not cands:
+        return None
+    cands.sort(key=lambda t: t[0])
+    age, iid, rec = cands[0]
+    try:
+        T = robot.transform(base_frame, str(rec["pose_frame_id"]))
+        out = point(rec, T, front_bias_frac)
+    except Exception:  # noqa: BLE001
+        return None
+    return dict(out, instance_id=iid, age_s=age, perception_class=rec.get("perception_class"))

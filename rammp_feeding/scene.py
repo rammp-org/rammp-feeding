@@ -166,10 +166,12 @@ def captured(name: str) -> list[float]:
 
 
 def deliver_joints() -> list[float]:
-    """The delivery look: rammp capture deliver's joints, with acquisition.scoop.roll_deg added to joint 7 -- the
-    utensil rolled about its own axis as the scoop left it (the tool's z is joint 7's axis), the same look otherwise."""
+    """The delivery look: rammp capture deliver's joints, with acquisition.scoop.roll_deg added to joint 7 when scoop is
+    enabled -- the utensil rolled about its own axis as the scoop left it (the tool's z is joint 7's axis), the same
+    look otherwise."""
     q = captured("deliver")
-    q[6] += float(cfg.get("acquisition.scoop.roll_deg", 0.0) or 0.0)
+    if bool(cfg.get("acquisition.scoop.use", True)):
+        q[6] += float(cfg.get("acquisition.scoop.roll_deg", 0.0) or 0.0)
     return q
 
 
@@ -419,12 +421,19 @@ LOOK_SPREAD = 20                    # of the fork pick's fixed spread of seeds, 
 
 
 def look_seeds(arm) -> list[list[float]]:
-    """The tilted look's IK seeds: the captured overlook's, then the fork pick's own (fork._seeds: the arm's joints and
-    home's, each with joint 7 half round either way, then the first LOOK_SPREAD of its fixed spread)."""
-    from rammp_feeding import fork
+    """The tilted look's IK seeds: sim-mined teacher seeds nearest the current bowl (teacher_seeds.json, when present),
+    then the captured overlook's, then the fork pick's own (fork._seeds: the arm's joints and home's, each with joint 7
+    half round either way, then the first LOOK_SPREAD of its fixed spread)."""
+    from rammp_feeding import fork, seeds as teacher_seeds
+    t_seeds: list[list[float]] = []
+    try:
+        ws = workspace()
+        t_seeds = teacher_seeds.nearest_seeds("feeding_bowl_seeds", "bowl_over", ws["bowl_xy"], k=5)
+    except FileNotFoundError:
+        pass
     q0 = captured("overlook")
     pick = fork._seeds(arm)
-    return ([list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)] + pick[:6]
+    return (t_seeds + [list(q0)] + [list(np.asarray(q0) + [0, 0, 0, 0, 0, 0, t]) for t in (180.0, -180.0)] + pick[:6]
             + pick[6:6 + LOOK_SPREAD])
 
 
@@ -577,7 +586,8 @@ def overlook_search_at(arm, xy, azimuths=None) -> dict:
             Tb = Tc - np.array([0.0, 0.0, down])           # the look leaves is the one the turn to level runs in)
             brk = acq.plan_break(arm, plunge[-1], Tb, Rc, food) if acq.break_on() else None
             start = brk["end"] if brk is not None else (plunge[-1], Tb, Rc)
-            rest = [q for _, p_ in acq.after_parts(arm, brk, acq.plan_scoop(arm, *start, food)) for q in p_]
+            after_plan = acq.plan_scoop(arm, *start, food) if acq.scoop_on() else acq.plan_vertical_retract(arm, *start, food)
+            rest = [q for _, p_ in acq.after_parts(arm, brk, after_plan) for q in p_]
         except MoveError:
             return None
         return min(arm.margin(q) for q in densify(over + plunge[1:] + rest, 1.0))
@@ -673,7 +683,8 @@ def exempt(inside) -> tuple[list[tuple[float, float, float]], tuple[str, ...]]:
             cols.append((st["position"][0], st["position"][1], float(cfg.utensil.pick.stand_radius_m)))
     if "table" in inside:                               # (a touch onto the table: the floor nowhere, its guard instead)
         cols.append((0.0, 0.0, math.inf))
-    skip = tuple({"bowl": "bowl_", "stand": "fork_stand", "user": "user_"}[k] for k in inside if k != "table")
+    skip = tuple({"bowl": "bowl_", "stand": "fork_stand", "cup": "drink_cup", "user": "user_"}[k]
+                 for k in inside if k != "table")
     return cols, skip
 
 
@@ -732,7 +743,65 @@ def stand_outline(h) -> dict:
                 dims=[float(d[0]), float(d[1]), float(dn)], rpy_deg=[0.0, 0.0, yaw])
 
 
-def world(stand: bool = True, raise_table: bool = True) -> dict:
+def cup_box(table_z: float | None = None) -> dict | None:
+    """The drink cup on the table as the 3rd table obstacle cuboid in RAMMP-CuRobo's world (alongside food container
+    bowl_* and fork_stand). Resolves cup [x, y] in arm_mount frame from (1) scene_state.json['cup_xy'],
+    (2) drink_state.json when the cup is resting on the table (not currently held), or (3) workspace.drink_cup.centre_m.
+    Returns None when workspace.drink_cup.use is false or no cup location is known."""
+    C = cfg.get("workspace.drink_cup", None) or {}
+    if not bool(C.get("use", True)):
+        return None
+    xy = None
+    st_path = state_dir() / "scene_state.json"
+    if st_path.exists():
+        try:
+            st = read_json(st_path)
+            if st.get("cup_xy") is not None and len(st["cup_xy"]) >= 2:
+                xy = [float(st["cup_xy"][0]), float(st["cup_xy"][1])]
+        except Exception:  # noqa: BLE001
+            pass
+    if xy is None:
+        for fname in ("drink_state.json", "last_cup.json"):
+            ds_path = state_dir() / fname
+            if not ds_path.exists():
+                continue
+            try:
+                ds = read_json(ds_path)
+                if ds.get("holding", False):
+                    return None  # cup is currently held in the gripper, not sitting on the table
+                if ds.get("cup_xy") is not None and len(ds["cup_xy"]) >= 2:
+                    xy = [float(ds["cup_xy"][0]), float(ds["cup_xy"][1])]
+                    break
+                if isinstance(ds.get("handle"), dict) and ds["handle"].get("p") is not None:
+                    p = ds["handle"]["p"]
+                    xy = [float(p[0]), float(p[1])]
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+    if xy is None and C.get("centre_m") is not None:
+        xy = [float(C["centre_m"][0]), float(C["centre_m"][1])]
+    if xy is None:
+        return None
+    if table_z is None:
+        try:
+            table_z = float(workspace()["table_z"])
+        except FileNotFoundError:
+            th = cfg.workspace.get("table_height_m", None)
+            if th is None:
+                return None
+            table_z = float(th)
+    r = float(C.get("radius_m", 0.068))
+    h = float(C.get("height_m", 0.220))
+    e = float(C.get("error_m", 0.025))
+    return dict(
+        name="drink_cup",
+        position=[xy[0], xy[1], float(table_z) + (h + e) / 2.0],
+        dims=[2.0 * (r + e), 2.0 * (r + e), h + e],
+        rpy_deg=[0.0, 0.0, 0.0],
+    )
+
+
+def world(stand: bool = True, raise_table: bool = True, cup: bool = True) -> dict:
     """RAMMP-CuRobo's world (arm.base_frame): the table raised to our tip floor, a hollow bowl (a floor up to
     bowl.floor_above_table_m and 12 wall boxes: a solid box would put the utensil over its opening inside it), the
     user's head and torso round the measured mouth (once measured), the fork's stand (once known: stand_box), the
@@ -778,6 +847,11 @@ def world(stand: bool = True, raise_table: bool = True) -> dict:
     box = stand_box() if stand else None
     if box is not None:
         obs.append(box)
+    if cup:
+        tz_cup = (ws["table_z"] if ws is not None else cfg.workspace.get("table_height_m", None))
+        cbox = cup_box(None if tz_cup is None else float(tz_cup))
+        if cbox is not None:
+            obs.append(cbox)
     for o in obs:
         o["position"], o["dims"] = [float(v) for v in o["position"]], [float(v) for v in o["dims"]]
         o["rpy_deg"] = [float(v) for v in o.get("rpy_deg", [0.0, 0.0, 0.0])]
