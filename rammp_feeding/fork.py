@@ -291,7 +291,7 @@ FINDERS = ("sam3", "blue", "blue_sam3", "model", "model_sam3")
 
 def find(robot, arm: Arm, out: Path | None = None) -> Hole:
     """The opening on the fork's block, as the wrist camera sees it from here (the arm still), by utensil.pick.finder:
-    sam3, blue, blue_sam3, model (learned YOLO11n-seg TensorRT), or model_sam3 (model first -> blue -> SAM3)."""
+    sam3, blue, blue_sam3, model (learned YOLO11n-seg TensorRT), or model_sam3 (model first -> SAM3, skipping HSV blue)."""
     how = str(P().get("finder", "sam3"))
     if how == "sam3":
         return find_sam3(robot, arm, out)
@@ -301,16 +301,10 @@ def find(robot, arm: Arm, out: Path | None = None) -> Hole:
         try:
             return find_model(robot, arm, out)
         except (MoveError, ImportError, OSError) as e:
-            if how == "model" or "deep" in str(e):
+            if how == "model" or "deep" in str(e) or getattr(e, "hint_xy", None) is not None:
                 raise
-            log.info("    the learned fork-holder model refused (%s): falling back to blue/SAM3", e)
-            try:
-                return find_blue(robot, arm, out)
-            except MoveError as e2:
-                if "deep" in str(e2):
-                    raise
-                log.info("    the blue finder refused (%s): SAM3's instead", e2)
-                return find_sam3(robot, arm, out)
+            log.info("    the learned fork-holder model refused (%s): SAM3's instead", e)
+            return find_sam3(robot, arm, out)
     try:
         return find_blue(robot, arm, out)
     except MoveError as e:
@@ -411,7 +405,8 @@ def find_blue(robot, arm: Arm, out: Path | None = None) -> Hole:
 
 
 def _hole_from_dets(dets, W: np.ndarray, uv: np.ndarray, arm: Arm, q, out: Path | None, why: str,
-                    rim_mask: np.ndarray | None = None, source: str = "SAM3") -> Hole:
+                    rim_mask: np.ndarray | None = None, scale_z_to_opening: bool = True,
+                    source: str = "SAM3") -> Hole:
     """Shared mask -> 3D Hole geometry used by both find_model() and find_sam3()."""
     from scipy.ndimage import binary_dilation
     from rammp_feeding.perception import _in
@@ -428,15 +423,20 @@ def _hole_from_dets(dets, W: np.ndarray, uv: np.ndarray, arm: Arm, q, out: Path 
         if len(z) < int(p.min_points):
             why = "the rim round the opening has %d depth points (at least %d)" % (len(z), int(p.min_points))
             continue
-        h = opening(d.mask, float(np.median(z)), arm.cam, arm, q)
+        rim_z = float(np.median(z))
+        h = opening(d.mask, rim_z, arm.cam, arm, q)
         known = p.get("opening_m", None)
-        if known is not None:
+        if known is not None and scale_z_to_opening:
             o = scene.camera_pose(arm, q)[0]
             h = opening(d.mask, float(o[2] - (o[2] - h.centre[2]) * float(known[1]) / h.size_m[1]), arm.cam, arm, q)
         rz = rim_from_table()
         if rz is not None:
             log.info("  the rim's height from the table: %.3f (the finder's %.3f)", rz, h.centre[2])
             h = opening(d.mask, rz, arm.cam, arm, q)
+        if rim_mask is not None and np.count_nonzero(rim_mask) >= 50:
+            ft = opening(rim_mask, float(h.centre[2]), arm.cam, arm, q)
+            if ft.size_m[1] >= 1.2 * max(ft.size_m[0], 1e-6):
+                h.long_axis = ft.long_axis if float(ft.long_axis @ h.long_axis) >= 0.0 else -ft.long_axis
         h.centre = h.centre + np.asarray(p.look_offset_m, float)
         h.long_axis = _turn(h.long_axis, float(p.get("look_turn_deg", 0.0)))
         inside = W[_in(d.mask, uv), 2]
@@ -459,6 +459,28 @@ def _hole_from_dets(dets, W: np.ndarray, uv: np.ndarray, arm: Arm, q, out: Path 
     raise MoveError(why)
 
 
+def _holder_hint_xy(found: dict, W: np.ndarray, uv: np.ndarray, arm: Arm, q) -> np.ndarray | None:
+    """Rough base-frame (x, y) of the fork holder from fjork_top or holder mask so hover_step can re-center over it."""
+    from rammp_feeding.perception import _in
+    for key in ("fjork_top", "holder"):
+        if key not in found:
+            continue
+        mask = found[key][1]
+        pts = W[_in(mask, uv)]
+        if len(pts) >= 10:
+            return np.median(pts[:, :2], axis=0)
+        z_est = float(cfg.workspace.get("table_height_m", 0.163) or 0.163) + (0.105 if key == "fjork_top" else 0.06)
+        o, Rc = scene.camera_pose(arm, q)
+        v, u = np.nonzero(mask)
+        if not len(u):
+            continue
+        c = arm.cam.colour
+        d = Rc @ np.array([(float(u.mean()) - c.cx) / c.fx, (float(v.mean()) - c.cy) / c.fy, 1.0])
+        if d[2] < -0.1:
+            return o[:2] + d[:2] * ((z_est - o[2]) / d[2])
+    return None
+
+
 def find_model(robot, arm: Arm, out: Path | None = None) -> Hole:
     """Learned YOLO11n-seg fork-holder detector (fork_holder_model.py, TensorRT FP16 when built)."""
     from types import SimpleNamespace
@@ -472,18 +494,31 @@ def find_model(robot, arm: Arm, out: Path | None = None) -> Hole:
     D = cam.depth_median(int(p.depth_frames), since, wait_s=float(p.depth_wait_s))
     record.save_image(out, "colour.jpg", rgb, quality=95)
     record.save_npy(out, "depth.npy", D)
+    c = arm.cam.colour
+    K = np.array([[c.fx, 0.0, c.cx], [0.0, c.fy, c.cy], [0.0, 0.0, 1.0]])
+    o, Rc = scene.camera_pose(arm, q)
+    record.save_json(out, "camera.json", dict(K=K, o=o, Rc=Rc, joints=q, size=[c.width, c.height]))
     found, said = fork_holder_model.masks(rgb, log=lambda m: log.info("  %s", m))
     log.info("  fork_holder_model: %s", said)
+    W, uv, _ = world_points(arm.cam, arm, D, q)
+    hint_xy = _holder_hint_xy(found, W, uv, arm, q)
     if "opening" not in found:
-        raise MoveError("fork_holder_model found no opening (%s)" % said)
+        err = MoveError("fork_holder_model found no opening (%s)" % said)
+        if hint_xy is not None:
+            err.hint_xy = hint_xy
+        raise err
     sc, mask = found["opening"]
     ys, xs = np.nonzero(mask)
     box = [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())] if len(xs) else [0.0, 0.0, 0.0, 0.0]
     dets = [SimpleNamespace(label="opening", score=float(sc), box=box, mask=mask)]
     rim_mask = found["fjork_top"][1] if "fjork_top" in found else None
-    W, uv, _ = world_points(arm.cam, arm, D, q)
-    return _hole_from_dets(dets, W, uv, arm, q, out, "fork_holder_model found no valid opening",
-                           rim_mask=rim_mask, source="fork_holder_model")
+    try:
+        return _hole_from_dets(dets, W, uv, arm, q, out, "fork_holder_model found no valid opening",
+                               rim_mask=rim_mask, scale_z_to_opening=False, source="fork_holder_model")
+    except MoveError as e:
+        if hint_xy is not None:
+            e.hint_xy = hint_xy
+        raise
 
 
 def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
@@ -993,10 +1028,31 @@ def look_step(r: Run) -> None:
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
 
 
+def _center_camera_over(arm: Arm, xy: np.ndarray, T_ref: np.ndarray, R_ref: np.ndarray, label: str) -> bool:
+    """Translate the wrist camera directly above base-frame `xy` keeping fork_look's height & downward orientation
+    (so look_offset_m stays exact). Falls back to a half-step if full reach hits a limit; returns True if moved."""
+    cam_in_t = scene.cam_in_tool()
+    cam_off = (R_ref @ cam_in_t)[:2] if cam_in_t is not None else np.zeros(2)
+    T_goal = np.array([float(xy[0]) - float(cam_off[0]), float(xy[1]) - float(cam_off[1]), float(T_ref[2])])
+    T_now = arm.tool()[0]
+    for frac in (1.0, 0.5):
+        T_try = T_now + frac * (T_goal - T_now)
+        T_try[2] = float(T_ref[2])
+        if float(np.linalg.norm(T_try - T_now)) < 0.015:
+            return False
+        try:
+            arm.straight(T_try, R_ref, float(cfg.acquisition.over_speed_mps), label)
+            return True
+        except MoveError:
+            continue
+    return False
+
+
 def hover_step(r: Run) -> None:
     """The opening found from here; a planned path to its pose above_m over it (the planner's arm shape, inside its
     margins), the way in checked from the shape it ends in (room_in)."""
     r.step("find", 0.2, "Finding the fork's holder")
+    T_look, R_look = r.arm.tool()
     bowl = bowl_look_started(r.robot, r.arm, r.out)   # (beside the find: the same still frames)
     try:
         r.h = sensing.now().opening(r.robot, r.arm, r.out)
@@ -1006,34 +1062,86 @@ def hover_step(r: Run) -> None:
         if bowl is not None:
             wait([bowl])
             bowl = None
-        T, R = r.arm.tool()
         last_err = e
-        for shift, lbl in (([-0.08, 0.0, 0.0], "closer look for the fork"),
-                           ([0.08, 0.0, 0.0], "farther look for the fork")):
-            try:
-                log.info("  no fork holder in view from fork_look (%s): shifting %s for a wider view", last_err, shift)
-                r.arm.straight(T + np.array(shift, float), R, float(cfg.acquisition.over_speed_mps), lbl)
-            except MoveError:
-                continue
-            bowl = bowl_look_started(r.robot, r.arm, r.out)
-            try:
-                r.h = sensing.now().opening(r.robot, r.arm, r.out)
-                break
-            except RuntimeError as e2:
-                if type(e2).__name__ == "Cancelled":
-                    raise
-                last_err = e2
-            finally:
-                if bowl is not None:
-                    wait([bowl])
-                    if r.h is None:
-                        bowl = None
-        else:
-            raise last_err from None
+        hint = getattr(e, "hint_xy", None)
+        if hint is not None:
+            log.info("  holder seen off-center at (%.3f %.3f) (%s): centering camera directly above it",
+                     hint[0], hint[1], last_err)
+            if _center_camera_over(r.arm, hint, T_look, R_look, "center over the fork holder"):
+                bowl = bowl_look_started(r.robot, r.arm, r.out)
+                try:
+                    r.h = sensing.now().opening(r.robot, r.arm, r.out)
+                except RuntimeError as e2:
+                    if type(e2).__name__ == "Cancelled":
+                        raise
+                    last_err = e2
+                finally:
+                    if bowl is not None:
+                        wait([bowl])
+                        if r.h is None:
+                            bowl = None
+        if r.h is None:
+            shifts = (
+                ([0.0, 0.0, 0.08], "higher look for the fork"),
+                ([-0.08, 0.0, 0.06], "closer higher look for the fork"),
+                ([0.08, 0.0, 0.06], "farther higher look for the fork"),
+                ([0.0, -0.08, 0.06], "right look for the fork"),
+                ([0.0, 0.08, 0.06], "left look for the fork"),
+            )
+            for shift, lbl in shifts:
+                try:
+                    log.info("  no fork holder in view (%s): shifting %s for a wider view", last_err, shift)
+                    r.arm.straight(T_look + np.array(shift, float), R_look, float(cfg.acquisition.over_speed_mps), lbl)
+                except MoveError:
+                    continue
+                bowl = bowl_look_started(r.robot, r.arm, r.out)
+                try:
+                    r.h = sensing.now().opening(r.robot, r.arm, r.out)
+                    break
+                except RuntimeError as e2:
+                    if type(e2).__name__ == "Cancelled":
+                        raise
+                    last_err = e2
+                    h2 = getattr(e2, "hint_xy", None)
+                    if h2 is not None:
+                        if bowl is not None:
+                            wait([bowl])
+                            bowl = None
+                        log.info("  holder spotted at (%.3f %.3f) from wider view: centering directly above it",
+                                 h2[0], h2[1])
+                        if _center_camera_over(r.arm, h2, T_look, R_look, "center over the fork holder"):
+                            bowl = bowl_look_started(r.robot, r.arm, r.out)
+                            try:
+                                r.h = sensing.now().opening(r.robot, r.arm, r.out)
+                                break
+                            except RuntimeError as e3:
+                                if type(e3).__name__ == "Cancelled":
+                                    raise
+                                last_err = e3
+                finally:
+                    if bowl is not None:
+                        wait([bowl])
+                        if r.h is None:
+                            bowl = None
+            else:
+                raise last_err from None
     finally:
         if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
             wait([bowl])                               # SAM3 are done (a find that fails waits for them too)
     r.bowl = bowl_from_here(r.robot, r.arm, r.h, r.out, reading=bowl)
+    # If the first read was at an extreme oblique angle (>28 cm off-axis), center directly above once for a nadir read
+    if not cfg.get("fakes.holder", None):
+        cam_o = scene.camera_pose(r.arm, r.arm.q())[0]
+        off_m = float(math.hypot(cam_o[0] - r.h.centre[0], cam_o[1] - r.h.centre[1]))
+        if off_m > 0.28:
+            log.info("  opening seen %.0f mm off-axis: re-centering directly above for clean top-down read", 1000.0 * off_m)
+            if _center_camera_over(r.arm, r.h.centre[:2], T_look, R_look, "top-down look over the fork"):
+                try:
+                    r.h = sensing.now().opening(r.robot, r.arm, r.out)
+                except RuntimeError as e:
+                    if type(e).__name__ == "Cancelled":
+                        raise
+                    log.info("  top-down re-read refused (%s): keeping initial opening reading", e)
     if r.check_bowl is not None:
         r.check_bowl(r.bowl)
     r.R, over = insertion(r.arm, r.arm.tool()[1], r.h)
