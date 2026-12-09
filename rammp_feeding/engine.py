@@ -1283,10 +1283,10 @@ class Feeding(CapabilityEngine):
 
     def _poke_up(self, robot, arm, step, view, perceive_target, record, fork, MoveError) -> bool:
         """acquisition.sequence poke's pick-up: the plan made before the press where it still holds (poke.Prepared;
-        the first pick-up after a press only), else the piece found and planned now; the ring on it, OVER, the poke,
-        the rise with the tilt -- ending with the fork straight down, the tips over the bowl, for the wiggle
-        (_pick_checked) and then the turn to level (_feed). True: the bowl is empty."""
-        from rammp_feeding import poke, scene, wrist_view
+        the first pick-up after a press only), else the piece found and planned now; if an edge piece fails poke.plan()
+        before moving (e.g. J6 limit on OVER), automatically avoids it and tries the next ranked piece (up to 3 tries).
+        True: the bowl is empty."""
+        from rammp_feeding import perception, poke, scene, wrist_view
         prep = getattr(self, "_prep", None)
         self._prep = None
         p, why = prep.take() if prep is not None else (None, "not planned ahead")
@@ -1301,25 +1301,37 @@ class Feeding(CapabilityEngine):
                 self._recover(robot, arm)
                 if not self._back_over_bowl(robot, arm):
                     raise MoveError("not over the bowl -- not poking")
-            step("perceive", 0.1, "Finding the food" if view is None else wrist_view.LOOKING)
-            if view is not None:
-                view.look()
-            try:
-                rc, target = perceive_target(robot, arm)
-            except (MoveError, RuntimeError, ValueError) as e:
-                self._fell_back("pickup_retry", "perceive", e, robot, arm)
-            if rc == 3:
-                return True
-            if rc != 0:
-                self._belief = {"ended": "no_pickable_piece", "food": None}
-                raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
+            target = None
+            for attempt in range(3):
+                step("perceive", 0.1, "Finding the food" if view is None else wrist_view.LOOKING)
+                if view is not None:
+                    view.look()
+                try:
+                    rc, target = perceive_target(robot, arm)
+                except (MoveError, RuntimeError, ValueError) as e:
+                    self._fell_back("pickup_retry", "perceive", e, robot, arm)
+                if rc == 3:
+                    return True
+                if rc != 0:
+                    self._belief = {"ended": "no_pickable_piece", "food": None}
+                    raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
+                try:
+                    p = poke.plan(robot, arm, target)
+                    break
+                except (MoveError, RuntimeError, ValueError) as e:
+                    xy = (target.get("piece") or {}).get("xy") if isinstance(target, dict) else None
+                    if xy is not None:
+                        perception.avoid(xy)
+                    if attempt < 2:
+                        log.info("  [start_meal] piece %s unreachable (%s) -- trying another piece (%d of 3)",
+                                 xy, e, attempt + 2)
+                        continue
+                    self._fell_back("pickup_retry", "acquire", e, robot, arm)
         self._last_target = target                               # (where it aimed: fork_wiggle's retries)
         if view is not None:
             view.aim(target)                                     # (the yellow ring, at once)
         step("acquire", 0.25, "Picking up the food" if view is None else wrist_view.AIMING)
         try:
-            if p is None:
-                p = poke.plan(robot, arm, target)
             poke.run(robot, arm, p, record.stage("acquire"))
         except (fork.ForkLost, fork.LiftRecovered):
             raise

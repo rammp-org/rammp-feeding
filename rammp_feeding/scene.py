@@ -218,37 +218,30 @@ def rise_top(arm) -> float:
 
 
 _RESOLVED: dict[tuple, list[float]] = {}
-_OVERLOOK_YAWS_DEG = (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0, 105.0, -105.0, 135.0, -135.0, 180.0)
+_OVERLOOK_YAWS_DEG = (0.0, 45.0, -45.0, 90.0, -90.0)
 
 
 def _adaptive_overlook(arm, ws: dict, xy, R: np.ndarray, seed: list[float], need_deg: float,
-                       tseeds: list[list[float]]) -> list[float] | None:
-    """Solve roomy food_detect_start IK using teacher seeds (if present) plus current/home/overlook seeds, rotating
-    camera yaw about vertical +z if needed so chair shifts, orientations, or different table heights never trap a
-    joint inside cuRobo's joint-limit margin."""
+                       tseeds: list[list[float]], budget_s: float = 1.5) -> list[float] | None:
+    """Solve roomy food_detect_start IK using top teacher seeds plus current/overlook seeds, rotating camera yaw
+    about vertical +z only if needed, bounded by budget_s so transition from fork pick to bowl stays snappy (<1.5 s)."""
     from rammp_feeding.geometry import rot
-    cand_seeds: list[list[float]] = list(tseeds)
-    for q in (arm.q(), seed):
-        cand_seeds.append(list(q))
-    try:
-        cand_seeds.append(captured("home"))
-    except Exception:  # noqa: BLE001
-        pass
+    cand_seeds: list[list[float]] = [list(s) for s in tseeds[:2]] + [list(seed), list(arm.q())]
     best_q, best_m = None, -math.inf
-    good_enough = max(need_deg + 5.0, 15.0)
+    t0 = time.monotonic()
     for yaw_deg in _OVERLOOK_YAWS_DEG:
         R_yaw = R if yaw_deg == 0.0 else rot("z", yaw_deg) @ R
         T_yaw, _ = _vertical_pose(R_yaw, ws, xy)
         for sd in cand_seeds:
+            if best_q is not None and (time.monotonic() - t0) >= budget_s:
+                return best_q
             q = arm.ik(T_yaw, R_yaw, sd)
             if q is None:
                 continue
             m = arm.margin(q)
             if m > best_m:
                 best_q, best_m = q, m
-            if yaw_deg == 0.0 and best_m >= need_deg:
-                return best_q
-            if best_m >= good_enough:
+            if best_m >= need_deg:
                 return best_q
     return best_q
 
@@ -271,11 +264,11 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
         n = max(4, int(math.ceil(np.linalg.norm(T1 - T0) / 0.015)))
         path, why = arm.homotopy(seed, lambda s: (T0 + (T1 - T0) * s, R), n)
         q_hom = None if path is None else path[-1]
-        need = max(math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)) + 1.5, 15.0)
+        need = max(math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)) + 1.5, 12.0)
         if q_hom is not None and arm.margin(q_hom) >= need:
             _RESOLVED[key] = q_hom
         else:
-            tseeds = teacher_seeds.nearest_seeds("feeding_bowl_seeds", "bowl_over", xy, k=8)
+            tseeds = teacher_seeds.nearest_seeds("feeding_bowl_seeds", "bowl_over", xy, k=4)
             q_best = _adaptive_overlook(arm, ws, xy, R, seed, need, tseeds)
             if q_best is not None and (q_hom is None or arm.margin(q_best) > arm.margin(q_hom)):
                 _RESOLVED[key] = q_best
@@ -496,7 +489,7 @@ def world(stand: bool = True, raise_table: bool = True, cup: bool = True, exclud
         obs.append(dict(name="table", position=[sum(tx) / 2, sum(ty) / 2, tz + floor - 0.025],
                         dims=[tx[1] - tx[0], ty[1] - ty[0], 0.05]))
         skip_bowl = (exclude_near is not None and
-                     math.hypot(bx - float(exclude_near[0]), by - float(exclude_near[1])) < r + e + float(exclude_near[2]))
+                     math.hypot(bx - float(exclude_near[0]), by - float(exclude_near[1])) < r + e + float(exclude_near[2]) + 0.05)
         if not skip_bowl:
             obs.append(dict(name="bowl_floor", position=[bx, by, tz + f / 2], dims=[2 * (r + e), 2 * (r + e), f]))
             for k in range(12):
@@ -518,7 +511,7 @@ def world(stand: bool = True, raise_table: bool = True, cup: bool = True, exclud
             skip_cup = (exclude_near is not None and
                         math.hypot(cbox["position"][0] - float(exclude_near[0]),
                                    cbox["position"][1] - float(exclude_near[1])) <
-                        0.5 * cbox["dims"][0] + float(exclude_near[2]))
+                        0.5 * cbox["dims"][0] + float(exclude_near[2]) + 0.06)
             if not skip_cup:
                 obs.append(cbox)
     for o in obs:

@@ -300,7 +300,14 @@ class Prepared:
                     if not self._quit.is_set():
                         self.plan, self.rc, self.why = None, e.rc, str(e)
                 return
-            p = plan(self.robot, self.arm, target, q)
+            try:
+                p = plan(self.robot, self.arm, target, q)
+            except MoveError:
+                xy = (target.get("piece") or {}).get("xy") if isinstance(target, dict) else None
+                if xy is not None:
+                    from rammp_feeding import perception
+                    perception.avoid(xy)
+                raise
             with self._lock:
                 if self._quit.is_set():
                     return                                # (pressed meanwhile: dropped, the view left alone)
