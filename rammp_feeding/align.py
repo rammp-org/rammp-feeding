@@ -83,18 +83,28 @@ def _static_boxes() -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     return out
 
 
+EXTRA_FEED_SEEDS: tuple[list[float], ...] = (
+    [-48.0, -21.0, -95.0, -52.0, 2.0, -106.0, 87.0],    # right-side elbow-up (chair-center / right bowls)
+    [-70.0, -35.0, -90.0, -70.0, 10.0, -95.0, 90.0],    # deep right-side
+    [30.0, -30.0, 100.0, -65.0, 0.0, -100.0, -90.0],    # left mirror
+    [0.0, 40.0, 0.0, 110.0, 0.0, -60.0, 90.0],          # front high-elbow
+)
+
+
 def _feeding_seeds() -> list[list[float]]:
-    """Deterministic seed bank for feeding overlook: fork_look, overlook, home, plus teacher bowl seeds."""
+    """Deterministic seed bank covering fork_look, overlook, home, right/left elbow branches, and teacher seeds."""
     raw: list[list[float]] = []
     for name in ("fork_look", "overlook", "home"):
         try:
             raw.append([float(v) for v in scene.captured(name)])
         except Exception:  # noqa: BLE001
             pass
+    for s in EXTRA_FEED_SEEDS:
+        raw.append(list(s))
     try:
         from rammp_feeding import seeds as teacher_seeds
         bank = teacher_seeds.load_bank() or {}
-        for entry in (bank.get("feeding_bowl_seeds") or [])[:8]:
+        for entry in (bank.get("feeding_bowl_seeds") or [])[:6]:
             q_ov = (entry.get("seeds") or {}).get("bowl_over")
             if q_ov and len(q_ov) == 7:
                 raw.append([float(v) for v in q_ov])
@@ -211,12 +221,12 @@ def compute_reach_map(arm, nx: int = 8, ny: int = 11) -> FeedingReachMap | None:
         tip_tool = np.array([0.0, 0.0, (d_tip + float(cam_in_t @ cam_rot_z)) / cam_rot_z[2]])
     floor_z = table_z + float(cfg.bowl.floor_above_table_m) + float(cfg.utensil.punch_floor_margin_m)
 
-    seeds = _feeding_seeds()[:6]
+    seeds = _feeding_seeds()[:8]
     if not seeds:
         return None
-    yaws = (0.0, -45.0, 45.0, -90.0, 90.0)
+    yaws = (0.0, -45.0, 45.0, -90.0, 90.0, -135.0, 135.0)
 
-    T_ov_list, T_bot_list, R_list, S_list, meta = [], [], [], [], []
+    T_ov_list, T_over_list, T_bot_list, R_list, S_list, meta = [], [], [], [], [], []
     for yd in yaws:
         Ry = R_ov if yd == 0.0 else rot("z", yd) @ R_ov
         cam = Ry @ cam_in_t
@@ -225,13 +235,16 @@ def compute_reach_map(arm, nx: int = 8, ny: int = 11) -> FeedingReachMap | None:
             continue
         off = cam[:2] + ax[:2] * ov_h / -ax[2]
         tz_tool = table_z + ov_h - cam[2]
-        tip_z = tz_tool + float((Ry @ tip_tool)[2])
+        tip_off = Ry @ tip_tool
+        tip_z = tz_tool + float(tip_off[2])
         down = max(0.02, tip_z - floor_z)
         for i, (x, y) in enumerate(pts_xy):
             T_ov = np.array([x - off[0], y - off[1], tz_tool], float)
-            T_bot = np.array([T_ov[0], T_ov[1], T_ov[2] - down], float)
+            T_over = np.array([x - tip_off[0], y - tip_off[1], tz_tool], float)
+            T_bot = np.array([T_over[0], T_over[1], T_over[2] - down], float)
             for sd in seeds:
                 T_ov_list.append(T_ov)
+                T_over_list.append(T_over)
                 T_bot_list.append(T_bot)
                 R_list.append(Ry)
                 S_list.append(sd)
@@ -240,6 +253,7 @@ def compute_reach_map(arm, nx: int = 8, ny: int = 11) -> FeedingReachMap | None:
     best_m = np.full(N, -1.0)
     if meta:
         T_ov_arr = np.array(T_ov_list, float)
+        T_over_arr = np.array(T_over_list, float)
         T_bot_arr = np.array(T_bot_list, float)
         R_arr = np.array(R_list, float)
         S_arr = np.array(S_list, float)
@@ -249,8 +263,8 @@ def compute_reach_map(arm, nx: int = 8, ny: int = 11) -> FeedingReachMap | None:
         if len(idx_live):
             q_end, ok_c, m_c = bk.chain_batch(
                 q_ov[idx_live],
-                [T_ov_arr[idx_live], T_bot_arr[idx_live]],
-                [R_arr[idx_live], R_arr[idx_live]],
+                [T_ov_arr[idx_live], T_over_arr[idx_live], T_bot_arr[idx_live]],
+                [R_arr[idx_live], R_arr[idx_live], R_arr[idx_live]],
                 step_m=0.030,
                 floor_deg=0.0,
                 max_jump_deg=25.0,
@@ -428,9 +442,14 @@ def render_overlay(
     for a, b in edge_g:
         draw.line([sc(a), sc(b)], fill=GREEN_EDGE, width=3)
 
-    # Dashed arm axis (y=0) and robot base centerline
+    # Dashed arm base centerline (y=0, arm_mount) and wheelchair center (base_link)
     x0, x1 = float(rmap.xs[0]), float(rmap.xs[-1])
     _draw_dashed_ray(draw, proj, sc, 0.0, max(0.25, x0), x1, rmap.table_z, ARM_AXIS, width=2)
+    uv_a, val_a = proj(np.array([[max(x0 + 0.14, 0.50), 0.0, rmap.table_z]], float))
+    if val_a[0]:
+        pa = sc(uv_a[0])
+        if 10 <= pa[0] <= SIZE[0] - 10 and 10 <= pa[1] <= SIZE[1] - 10:
+            _draw_pill(draw, pa, "ARM", fg=ARM_AXIS)
     if base_xy is not None:
         by = float(base_xy[1])
         _draw_dashed_ray(draw, proj, sc, by, max(0.25, x0), x1, rmap.table_z, BASE_MARK, width=3)
@@ -438,7 +457,7 @@ def render_overlay(
         if val_b[0]:
             px, py = sc(uv_b[0])
             if 10 <= px <= SIZE[0] - 10 and 10 <= py <= SIZE[1] - 10:
-                _draw_pill(draw, (px, py), "BASE", fg=BASE_MARK)
+                _draw_pill(draw, (px, py), "CHAIR", fg=BASE_MARK)
 
     # Sweet-spot crosshair
     if rmap.sweet_xy is not None:

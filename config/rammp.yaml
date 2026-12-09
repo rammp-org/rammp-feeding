@@ -145,27 +145,11 @@ workspace:                      # arm base frame, m (where the bowl and the tabl
     error_m: 0.025              # safety padding around detected/known cup footprint (m)
   overlook_camera_height_m: 0.45   # food_detect_start: the wrist camera this high above the table, over the bowl
 
-reach:                          # the chair lined up with the bowl (rammp_feeding/reach.py; box opening's line-up): once the
-                                # wrist camera has read the bowl, the engine's chain from there (food_detect_start from
-                                # the captured overlook, OVER, the plunge to the floor and the lift back) is checked; where
-                                # it does not go the user is told which way and about how far to move the chair, watched
-                                # while they do, and asked before the arm goes on
-  use: true                     # false: no check, the meal goes on as before (its moves refused where they go too far)
-  step_m: 0.02                  # the moves of the bowl tried: rings this far apart ...
-  max_m: 0.30                   # ... out to this far ("The arm cannot reach the bowl from here" past it) ...
-  directions: 12                # ... this many round each
-  margin_m: 0.03                # the move said is this much past the smallest that goes: the chair stops inside, not on
-                                # the edge (box opening's reach_zone.MARGIN_M)
-  line_up_s: 300.0              # how long the user has to move into reach (box opening's UI_LINE_UP_S); past it the
-                                # meal ends (not_lined_up, the fork still held) with the last instruction
-  look_s: 1.0                   # between looks while the user moves (each look: the wrist camera's bowl, then the check)
-  steady_m: 0.015               # in reach on two looks in a row within this of each other: the chair has stopped, ask
-  search_s: 3.0                 # the search for the chair move that brings the bowl in stops after this (0: no limit); none
-                                # found by then: "out of reach", no move said
-  before_pick_look: false       # false: go straight to fork pick and check reach once at the bowl (avoids an extra
-                                # pre-pick look failing when the chair or holder shifts). true: empty arm looks first
-  align_before_pick: true       # URDF-derived cushioned reachability check + live scene-camera overlay before pick
+reach:                          # URDF-derived cushioned pre-start alignment & reachability map (rammp_feeding/align.py)
+  use: true                     # false: disable pre-start alignment check
+  align_before_pick: true       # live scene-camera alignment overlay before picking up the fork (green/amber proceed)
   comfortable_margin_deg: 6.0   # green high-confidence margin (deg, above cuRobo's 5.7 deg); amber (>=0 deg) also proceeds
+  line_up_s: 300.0              # max wait (s) while user drives the wheelchair into the green zone
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)

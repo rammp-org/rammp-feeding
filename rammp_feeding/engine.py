@@ -302,9 +302,7 @@ class Feeding(CapabilityEngine):
         self._held_seen = None                               # the held object's class, as availability() last saw it
         self._run_ui = None                                  # the running action's (RunUI, ctx): the line-up's panel
         self._chair = None                                   # fork.DriveWatch on the MIB's speed (the node's life)
-        self._chair_at_pick = None                           # its total() as the fork was picked (in memory only: a new
-                                                             # process does not know it, the put-back as before)
-        self._bowl_looked = None                             # (time, chair total): the empty arm's look before the pick
+        self._chair_at_pick = None                           # its total() as the fork was picked
         self._user_forced_start = False                      # user tapped "Start anyway" on alignment overlay this run
         self._world_client = None                            # live /rammp_orchestrator/get_world_state for alignment
         try:
@@ -607,7 +605,6 @@ class Feeding(CapabilityEngine):
         the bowl found, one bite per Feed tap until Finish is tapped or the bowl runs out, then the fork put back
         (gripper.holding cleared)."""
         from rammp_feeding import fork, sensing
-        self._bowl_looked = None
         resuming = fork.used() and fork.holding()
         if resuming:
             log.info("  [start_meal] fork already held: resuming meal from current state")
@@ -628,7 +625,6 @@ class Feeding(CapabilityEngine):
             from rammp_feeding import align
             self._user_forced_start = False
             self._align_before_pick(robot, arm, ctx, step, ui)
-            self._reach_before_pick(robot, arm, step)    # (legacy before_pick_look if explicitly enabled)
             sensing.warm_face()                          # (node.warm_face: the landmarker loads while the arm picks)
             picked = None
             for attempt in range(2):
@@ -789,54 +785,6 @@ class Feeding(CapabilityEngine):
         if st == "red":
             msg, _, _ = rmap.direction_for(xy)
             raise align.BowlPrePickOutOfReach(xy, msg)
-
-    def _reach_before_pick(self, robot, arm, step=None) -> None:
-        """The bowl as the tapped food container places it (scene_camera.from_selection), judged by the reach chain
-        before the fork is picked, nothing held. Where no chair move within reach.max_m brings it in: refused
-        (reach.NoWayOver: bowl_out_of_reach, recoverable, nothing moved). Else, with reach.before_pick_look (on by
-        default), the empty arm looks at it as the meal does after the pick (cli.detect: the first look, the wrist
-        camera's reading, reach.judge, and out of reach the line-up -- "Move closer, about 5 cm", watched, Start), so
-        the pick starts only with the bowl in reach by the reading and the chain the meal goes by. 2026-12-08 02:25,
-        Snorlax: the tracker's bowl read in reach, the fork was picked, the wrist camera then read the bowl 84 mm off it
-        and out of reach, and the user was told to move the chair with the fork in the gripper; the put-back then met
-        the stand where the chair had left it. before_pick_look off: the tracker's reading alone, refused where the
-        move into reach is longer than reach.before_pick_tolerance_m, as before. No selection, or reach.use off:
-        nothing here (the meal's own look after the pick decides, and puts the fork back first if it must:
-        _put_back_first)."""
-        import numpy as np
-
-        from rammp_feeding import reach, record
-        from rammp_feeding.config import cfg
-        from rammp_feeding.scene_camera import from_selection, selection_on, site_bowl
-        if not (reach.on() and selection_on()):
-            return
-        try:
-            got = from_selection(robot)
-            if "bowl_xy" not in got:
-                return
-            site_bowl(None, None, got)               # (scene_state.json: the tapped bowl; locate writes it again)
-            short = reach.judge(arm)
-        except Exception as e:  # noqa: BLE001        (never in the way of a meal that would have gone)
-            log.warning("  reach before the pick: not checked (%s: %s)", type(e).__name__, e)
-            return
-        look = bool(cfg.get("reach.before_pick_look", False))
-        if short is not None:
-            refused = short.to_zone is None
-            record.event("reach_before_pick", xy=list(short.xy), refused=refused, message=short.message, look=look)
-            if refused:
-                raise reach.NoWayOver("REFUSED before the fork was picked, nothing moved: %s" % short.line(),
-                                      short.message)
-            if not look:
-                return
-        if not look:
-            return
-        from rammp_feeding.cli import detect
-        if step is not None:
-            step("detect", 0.02, "Looking at the bowl")
-        log.info("  reach before the pick: the bowl looked at with nothing held, as the meal will after the pick")
-        detect(robot, arm, line_up=lambda s: self._line_up(robot, arm, s, 0.02))
-        self._bowl_looked = (time.time(), self._chair_total())   # (the meal's look after the pick reuses it, fresh)
-        record.event("reach_before_pick", look=True, in_reach=True)
 
     def _feed_loop(self, robot, arm, ctx, step, ui, first: bool = True) -> dict:
         """One bite per Feed tap, until Finish is tapped, the bowl runs out, or there is no UI to wait on at all
@@ -1050,21 +998,11 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.scene_camera import locate
         record.end_session()
         step("locate", pct[0], "Finding the bowl")
-        reuse, st = self._looked_fresh(), None
-        if reuse:                                        # (the wrist camera's reading from the look before the pick)
-            from rammp_feeding.config import read_json, state_dir
-            try:
-                st = read_json(state_dir() / "scene_state.json")
-            except (OSError, ValueError) as e:
-                log.warning("the look before the pick not read back (%s): the bowl located again", e)
-                reuse = False
-        if not reuse:
-            st = locate(robot, record.session("meal"), fresh=seen)
+        st = locate(robot, record.session("meal"), fresh=seen)
         step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
         from rammp_feeding import reach
         try:
-            detect(robot, arm, line_up=lambda short: self._line_up(robot, arm, short, pct[1]),
-                   **({"reuse": True} if reuse else {}))
+            detect(robot, arm)
         except reach.OutOfReach as e:
             if not self._fork_held():
                 raise
@@ -1078,50 +1016,6 @@ class Feeding(CapabilityEngine):
             food_check.forget()
         food_check.crops.start(robot, arm, lambda: getattr(self, "_holding", None), record.session("meal"))
         return st
-
-    def _looked_fresh(self) -> bool:
-        """The empty arm's look before this meal's pick (_reach_before_pick) still good for the meal: no older than
-        perception.fork_look_bowl.max_age_s (fork_look's own rule) and the chair not driven since (fork.DriveWatch;
-        not known: by age alone, as fork_look's). Once: the next look reads again. Saves the second wrist look after
-        the pick (about 3 s on Snorlax)."""
-        from rammp_feeding import fork
-        from rammp_feeding.config import cfg
-        looked, self._bowl_looked = getattr(self, "_bowl_looked", None), None
-        if looked is None:
-            return False
-        age = time.time() - looked[0]
-        driven = fork.driven_why(looked[1], self._chair_total())
-        fresh = age <= float(cfg.get("perception.fork_look_bowl.max_age_s", 300.0) or 0.0) and driven is None
-        log.info("  the bowl as the wrist camera read it before the pick, %.0f s ago: %s", age,
-                 "reused, not looked at again" if fresh else "looked at again (%s)" % (driven or "too old"))
-        return fresh
-
-    def _line_up(self, robot, arm, short, pct: float) -> None:
-        """The bowl out of the chain's reach from where the chair stands (reach.judge, between detect's two moves): box
-        opening's line-up (reach.line_up) -- the user told which way to move the chair and about how far, the wrist
-        camera looking at the bowl again while they do, and the meal going on only at Start on "Ready. Start eating?".
-        Ends the action not_lined_up (recoverable, the fork still held) where there is no UI to guide the user or
-        reach.line_up_s runs out."""
-        from rammp_feeding import reach, ui_text
-        from rammp_feeding.scene_camera import refine
-        if self._fork_held():                                # never a chair move with the fork in the gripper: back
-            raise reach.OutOfReach("the bowl out of reach with the fork held: %s" % short.line(), short.message)
-        ui, ctx = self._run_ui
-
-        def look():
-            ctx.checkpoint()
-            st = refine(robot, arm)
-            return tuple(st["bowl_xy"]), reach.judge(arm)
-
-        def progress(message):
-            ctx.progress("line_up", pct, message, pausable=False)
-        try:
-            reach.line_up(short, look, ui, progress, rejected=lambda: ui_rejected(ctx))
-        except reach.NoWayOver:                              # (the panel rejected: bowl_out_of_reach, error_code)
-            raise
-        except reach.OutOfReach as e:
-            raise EngineError("not_lined_up", "%s -- %s%s" % (e, ui_text.TOLD, e.told), recoverable=True) from e
-        ui.moving("Moving over the bowl", pct, "detect")       # (the panel with Stop again, as the arm moves)
 
     def _put_back_first(self, robot, arm, step, e) -> None:
         """The bowl out of reach once the fork is held (the look after the pick, its line-up refused with the fork held,

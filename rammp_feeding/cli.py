@@ -122,15 +122,9 @@ def home_tilt_cap(*ends) -> float | None:
     return None if cap is None or not any(max_step(q, home) <= float(cfg.motion.near_pose_deg) for q in ends) else float(cap)
 
 
-def detect(robot, arm, plan: bool = False, line_up=None, reuse: bool = False) -> None:
+def detect(robot, arm, plan: bool = False, reuse: bool = False) -> None:
     """To food_detect_start, the wrist camera centred on the bowl: on the first look's reading (coarse), then on the
-    bowl as the wrist camera measures it from there (fine). Both moves end settled onto food_detect_start's joints: the
-    utensil as the captured overlook holds it, the camera looking down. Between them the engine's chain is checked at
-    the bowl as measured (reach.judge, reach.use): out of reach, line_up(short) guides the user until it is (the
-    engine's line-up: it returns at their yes), or with no line_up (the CLI) the move is refused with what to do, the
-    arm left at the first look. reuse: scene_state.json holds the wrist camera's reading from this meal's look before
-    the pick (the engine's: fresh, the chair not driven since), so its look is not taken again."""
-    from rammp_feeding import reach
+    bowl as the wrist camera measures it from there (fine)."""
     from rammp_feeding.scene_camera import refine, skip_wrist_look
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look: %s, %s)", *ws["bowl_xy"], ws["table_z"],
@@ -141,8 +135,7 @@ def detect(robot, arm, plan: bool = False, line_up=None, reuse: bool = False) ->
     over_bowl(arm, first)
     if plan:
         return
-    if not reuse and skip_wrist_look() is None:   # (fork_look_bowl.skip_wrist_look: fork_look's own;
-                                                  # reuse: the look before the pick's)
+    if not reuse and skip_wrist_look() is None:
         try:
             refine(robot, arm)
         except RuntimeError as e:
@@ -169,11 +162,6 @@ def detect(robot, arm, plan: bool = False, line_up=None, reuse: bool = False) ->
                     last_err = e2
             else:
                 raise last_err from None
-    short = reach.judge(arm) if reach.on() else None
-    if short is not None:
-        if line_up is None:
-            raise reach.OutOfReach("REFUSED, nothing moved toward the bowl: %s" % short.line(), short.message)
-        line_up(short)
     over_bowl(arm, lambda goal: arm.travel(goal, "to food_detect_start"))
 
 
@@ -194,14 +182,19 @@ def over_bowl(arm, go) -> None:
 
 
 def reach_now(arm, xy=None) -> int:
-    """rammp reach: the engine's chain at the bowl as last read (or at xy), and what the user would be told. Never
-    moves. 0: in reach (or not checked); 1: out of reach."""
-    from rammp_feeding import reach
-    short = reach.judge(arm, xy)
-    if short is None:
-        log.info("  in reach (or not checked: the line above says which)")
+    """rammp reach: URDF reachability check at the bowl (or xy). Never moves. 0: green/amber; 1: red."""
+    from rammp_feeding import align
+    rmap = align.get_reach_map(arm)
+    if rmap is None:
+        log.info("  reachability map unavailable")
         return 0
-    log.info("  OUT OF REACH -- the user is told: %s", short.message)
+    pt = tuple(scene.workspace()["bowl_xy"]) if xy is None else (float(xy[0]), float(xy[1]))
+    st, margin = rmap.check_point(pt)
+    msg, _, _ = rmap.direction_for(pt)
+    if st in ("green", "amber"):
+        log.info("  in reach (%s, margin %.1f deg) at (%.3f, %.3f)", st, margin, *pt)
+        return 0
+    log.info("  OUT OF REACH at (%.3f, %.3f) -- %s", *pt, msg)
     return 1
 
 

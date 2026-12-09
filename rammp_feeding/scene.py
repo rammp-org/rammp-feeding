@@ -219,15 +219,16 @@ def rise_top(arm) -> float:
 
 
 _RESOLVED: dict[tuple, list[float]] = {}
-_OVERLOOK_YAWS_DEG = (0.0, 45.0, -45.0, 90.0, -90.0)
+_OVERLOOK_YAWS_DEG = (0.0, -45.0, 45.0, -90.0, 90.0, -135.0)
+_RIGHT_ELBOW_SEED = [-48.0, -21.0, -95.0, -52.0, 2.0, -106.0, 87.0]
 
 
 def _adaptive_overlook(arm, ws: dict, xy, R: np.ndarray, seed: list[float], need_deg: float,
                        tseeds: list[list[float]], budget_s: float = 1.5) -> list[float] | None:
-    """Solve roomy food_detect_start IK using top teacher seeds plus fork_look/overlook/current seeds, rotating camera
-    yaw about vertical +z only if needed, bounded by budget_s so transition from fork pick to bowl stays snappy (<1.5 s)."""
+    """Solve roomy food_detect_start IK using top teacher seeds plus fork_look/overlook/right-elbow/current seeds,
+    rotating camera yaw about vertical +z only if needed, bounded by budget_s (<1.5 s)."""
     from rammp_feeding.geometry import rot
-    cand_seeds: list[list[float]] = [list(s) for s in tseeds[:2]] + [list(seed), list(arm.q())]
+    cand_seeds: list[list[float]] = [list(s) for s in tseeds[:2]] + [list(seed), list(_RIGHT_ELBOW_SEED), list(arm.q())]
     try:
         cand_seeds.insert(2, captured("fork_look"))
     except Exception:  # noqa: BLE001
