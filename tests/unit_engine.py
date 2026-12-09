@@ -1452,8 +1452,10 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
 
     def test_before_the_pick_the_line_up_runs_with_nothing_held_then_the_pick(self):
         from rammp_feeding import fork, reach
+        from unit_motion import setting
         self.before_short = reach.Short((0.530, -0.281), "joint 6", (-0.05, 0.0), "Move closer, about 5 cm", "x")
-        got = self.meal(before_pick_judge=None)
+        with setting({"reach.before_pick_look": True}):
+            got = self.meal(before_pick_judge=None)
         self.before_short = None
         self.assertTrue(got.get("put_down"), got)
         order = [x[:2] for x in self.log if x[0] in ("detect", "line_up", "pick_up_fork", "ask")]
@@ -1474,6 +1476,7 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
         from rammp_feeding import fork, reach, scene, scene_camera
         from rammp_feeding.arm import Arm
         from rammp_feeding.config import state_dir
+        from unit_motion import setting
         sc = Scene()
         robot = FakeRobot(sc, scene.captured("home"))
         g = fork.Gripper(robot.gripper, robot.gripper_position)
@@ -1498,7 +1501,8 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
         e._run_ui = (ui, ctx)
         tracked = dict(bowl_xy=list(sc.bowl_xy), selected={"instance_id": "c1"})
         refines, real_refine = [], scene_camera.refine
-        with mock.patch.object(engine.Feeding, "_gripper", lambda self_: g), \
+        with setting({"reach.before_pick_look": True}), \
+                mock.patch.object(engine.Feeding, "_gripper", lambda self_: g), \
                 mock.patch.object(engine.Feeding, "_feed_loop", return_value={"bites": 0}), \
                 mock.patch("rammp_feeding.sensing.warm_face", lambda: None), \
                 mock.patch.object(scene_camera, "selection_on", return_value=True), \

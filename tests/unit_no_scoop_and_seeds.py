@@ -202,6 +202,52 @@ class TestThreeObstacleWorldAndNoScoop(unittest.TestCase):
         finally:
             selection.forget()
 
+    def test_overlook_joints_uses_teacher_seeds_and_goal_limit_falls_back_to_pose(self):
+        from unittest import mock
+        # 1. Verify GOAL_IN_LIMIT_MARGIN on arm.travel falls back to plan_pose seamlessly
+        asked = []
+        real_pose = self.robot.plan_pose
+
+        def fail_joints(*a, **k):
+            asked.append("joints")
+            raise RuntimeError("cuRobo found no collision-free path: GOAL_IN_LIMIT_MARGIN")
+
+        def ok_pose(*a, **k):
+            asked.append("pose")
+            return real_pose(*a, **k)
+
+        goal = scene.overlook_joints(self.arm)
+        with mock.patch.object(self.robot, "plan_joints", fail_joints), \
+                mock.patch.object(self.robot, "plan_pose", ok_pose):
+            self.arm.travel(goal, "to food_detect_start")
+        self.assertEqual(asked, ["joints", "pose"])
+
+        # 2. Verify tapped bowl at 64 mm from stale holder is accepted (while 30 mm is still refused)
+        fit64 = dict(bowl_xy=[0.50, -0.20], rim_radius_m=0.055, table_z=self.sc.table_z,
+                     bowl_top_z=self.sc.table_z + self.sc.rim_height)
+        with setting({"workspace.table_height_m": self.sc.table_z, "bowl.height_m": self.sc.rim_height}):
+            self.assertIsNone(scene_camera.not_the_bowl(fit64, holder_xy=[0.564, -0.20], tapped=True))
+            self.assertIsNotNone(scene_camera.not_the_bowl(fit64, holder_xy=[0.530, -0.20], tapped=True))
+
+        # 3. Verify fjork_holder_seeds treats holder yaw mod 180 deg
+        bank_path = state_dir() / "teacher_seeds.json"
+        bank = {
+            "schema_version": 1,
+            "frame": "arm_mount_m_and_joints_deg",
+            "fjork_holder_seeds": [
+                {"xy": [0.58, 0.0], "yaw_deg": 90.0, "margin_deg": 25.0,
+                 "seeds": {"fjork_hover": [1.0, -20.0, 170.0, -80.0, 0.0, -70.0, 90.0]}},
+                {"xy": [0.58, 0.0], "yaw_deg": 0.0, "margin_deg": 25.0,
+                 "seeds": {"fjork_hover": [2.0, -20.0, 170.0, -80.0, 0.0, -70.0, 0.0]}},
+            ],
+        }
+        bank_path.write_text(json.dumps(bank))
+        seeds._CACHE.clear()
+        with setting({"planner.teacher_seeds_file": str(bank_path)}):
+            # -90 deg is 180 deg equivalent to +90 deg!
+            got = seeds.nearest_seeds("fjork_holder_seeds", "fjork_hover", [0.58, 0.0], yaw_deg=-90.0, k=1)
+            self.assertEqual(got[0], [1.0, -20.0, 170.0, -80.0, 0.0, -70.0, 90.0])
+
 
 if __name__ == "__main__":
     unittest.main()
