@@ -239,15 +239,15 @@ def scoop_on() -> bool:
 def plan_vertical_retract(arm: Arm, q0, T0, R0, food: Food) -> dict:
     """No-scoop vertical retract (acquisition.scoop.use: false): pulls the pierced piece straight up out of the bowl,
     keeping R0 vertical (zero wrist pitch inside or over the bowl), until the tines clear the free-space tip floor by
-    acquisition.scoop.lift_m so cuRobo can plan directly from here to the face-detection / deliver pose."""
-    S = A.scoop
+    10 mm (ignoring the old horizontal scoop's large lift_m so poke's already-cleared vertical rise does not hit J6's
+    upper limit) so cuRobo can plan directly from here to the face-detection / deliver pose."""
     tip = arm.tip_tool
     o_piv = tip - np.array([0, 0, max(0.0, food.height / 2.0 - food.floor_m)])
     piv0 = T0 + R0 @ o_piv
     ws = scene.workspace()
     cx, cy = ws["bowl_xy"]
     tip0_z = float((T0 + R0 @ tip)[2])
-    target_tip_z = scene.tip_floor(cx, cy) + float(S.lift_m)
+    target_tip_z = scene.tip_floor(cx, cy) + 0.010
     rise_m = max(0.0, target_tip_z - tip0_z)
     if rise_m <= float(cfg.motion.arrived_m):
         log.info("    retract (no scoop): already %.0f mm above bowl rim (tines vertical, clear)",
