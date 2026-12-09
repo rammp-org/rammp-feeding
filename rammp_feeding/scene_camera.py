@@ -164,8 +164,6 @@ def not_the_bowl(fit: dict, holder_xy=None, tapped: bool = False) -> str | None:
         return "%.0f mm from where it is laid (%.3f, %.3f), more than %.0f" % (
             1000 * np.hypot(x - laid[0], y - laid[1]), *laid, 1000 * float(_fb("max_from_laid_m", 0.30)))
     min_h = float(_fb("min_from_holder_m", 0.08))
-    if tapped:
-        min_h = min(min_h, 0.04)
     if holder_xy is not None and np.hypot(x - holder_xy[0], y - holder_xy[1]) < min_h:
         return "%.0f mm from the fork's holder: the holder" % (1000 * np.hypot(x - holder_xy[0], y - holder_xy[1]))
     return None
@@ -474,6 +472,17 @@ def refine(robot, arm) -> dict:
     dets = robot.detect("camera", list(cfg.perception.bowl_prompts), float(cfg.perception.bowl_score_threshold))
     fits = [bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)) for d in dets]
     bowls = [m for m in fits if "bowl_xy" in m]
+    hxy = _holder_xy()
+    min_h = float(_fb("min_from_holder_m", 0.08))
+    if hxy is not None and min_h > 0:
+        kept = []
+        for m in bowls:
+            d = float(np.hypot(m["bowl_xy"][0] - hxy[0], m["bowl_xy"][1] - hxy[1]))
+            if d < min_h:
+                m["rejected"] = "%.0f mm from the fork's holder: the holder" % (1000 * d)
+            else:
+                kept.append(m)
+        bowls = kept
     if not bowls:
         raise RuntimeError("the wrist camera sees no bowl (%d candidates: %s)" % (len(fits), ", ".join(
             m.get("rejected") for m in fits) or "none"))
