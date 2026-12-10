@@ -380,7 +380,7 @@ acquisition:
                                 # rise with the break's tilt in it, the food check at its top, then the turn to level
   poke:                         # acquisition.sequence poke
     fast_mps: 0.12              # down at this ...
-    slow_mps: 0.06              # ... to slow_zone_m above the floor bound, this from there: crisp pierce into firm food
+    slow_mps: 0.08              # ... to slow_zone_m above the floor bound, this from there: crisp pierce into firm food
     slow_zone_m: 0.025          # stops it within ~2.5 mm at 0.03 (the observer's 25-40 ms and trip_samples' 40 ms),
                                 # ~10 mm at 0.12 -- a table 15 mm higher than the site's still met slowly
     ease_m: 0.010               # the change of speed, a smoothstep this long
@@ -388,9 +388,9 @@ acquisition:
     ramp_start_frac: 0.25
     above_food_n: 3.0           # the force back up the fork (moving baseline, force.moving): stopped above the
                                 # piece's top as perceive read it (the rim, a wrong reading) ...
-    in_food_n: 12.0             # ... under it: hardware/bowl-bottom safety ceiling on the moving baseline (not a food
-                                # type assumption; soft, medium, and firm pieces all enter gently at slow_mps and pierce
-                                # to bite_m / floor_bound while rigid bowl contact still stops safely within ~3-4 mm)
+    in_food_n: 20.0             # ... under it: hardware/bowl-bottom safety ceiling on the moving baseline (not a food
+                                # type assumption; soft, medium, and firm pieces such as raw apple routinely need 13-18 N
+                                # to pierce to bite_m / floor_bound while rigid bowl contact still stops safely)
     persist_floor: false        # false: never let one firm-piece contact poison bowl_floor_touched for later layers
     rise_mps: 0.10              # the rise to the tips acquisition.scoop.turn_after_tip_clears_m over the bowl's top
     rise_max_joint_dps: 25.0    # per-segment joint-speed time-scaling cap on the rise (stretches dt smoothly; never aborts)
