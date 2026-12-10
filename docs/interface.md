@@ -215,9 +215,19 @@ a robot.
    would (`meal_food_1`, `meal_fork_1`, `meal_drink_<n>`, in `arm_mount`). The bowl is the look's own measurement
    (`meal.bowl_from_look`): its place and its measured top, which the bowl look trusts before its first move
    (`perception.fork_look_bowl.trust_before_first_move`), so the tip floor over it uses the wrist camera's error.
+   **Both the bowl and the holder are measured again from close by before they are touched, from a look aimed at
+   the place the meal's look gave them** (`rammp_feeding/aimed_look.py`), never from a pose that only faces where
+   they once stood. The bowl (`meal.remeasure`, every eat leg, whatever `skip_wrist_look` says): the place is
+   projected into the wrist camera's picture from where the arm is before a frame is taken (its middle outside the
+   picture: refused, nothing measured); a bowl found more than `max_off_m` (10 cm) from the look's place is another
+   thing and not taken; one found more than `recentre_m` (3 cm) off, or cut by the picture's edge, has the camera
+   re-centred over it and is measured once more, and one still cut is refused. A refusal is the bowl look's
+   failure, as "sees no bowl" is.
    The fork's pick goes from `meal_look` straight to a close look over the holder the look saw (`meal.pick_direct`,
-   `utensil.pick.near_look`), not up to `fork_look`. The opening is read there with the fork-holder model, and the
-   pick goes to `fork_look` as before when that pose is out of reach, refused, or no opening is found. The pick and
+   `utensil.pick.near_look`), not up to `fork_look`. The opening is read there with the fork-holder model; an
+   opening more than `near_look.max_off_m` (8 cm) from where the look aims is not the holder. No opening from there:
+   a wider look from `wider_above_rim_m` (0.45 m) over the same place, and only then the captured `fork_look`, as
+   before (also when the close look's pose is out of reach or refused). The pick and
    the put-back go nowhere near `feeding_start` (`meal.direct_moves`): after the put-back the arm goes from over the
    empty holder straight back to `meal_look`, and the last look's items are kept: no SAM 3 again after a leg that
   went well (the chair has not moved, the fork is back, the drink was set down where it stood). The look is taken

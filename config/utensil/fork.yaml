@@ -91,6 +91,12 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
     depth_frames: 3             # depth frames for the rim's height from there (depth_frames elsewhere: 6 on Snorlax)
     holder_near_m: 0.08         # aimed at the last pick's opening (utensil_state.json) where the look's holder is this
                                 # close to it, else at the look's holder (its outline's middle: 19 mm off on Snorlax)
+    max_off_m: 0.08             # an opening found from the close look further than this from where it aims is
+                                # another thing: not picked from (rammp_feeding/aimed_look.py)
+    wider_above_rim_m: 0.45     # no opening from the close look: the same look from this high over the place the
+                                # meal's look gave the holder (more of the table in the picture, about fork_look's own
+                                # distance from it; still aimed at the holder), and only then the captured fork_look,
+                                # which faces where the holder stood at its capture. 0: straight to fork_look
   seat_tol_m: 0.02              # going back down, the guard's stop this close above the seat's depth: seated (the holder
                                 # takes the fork's weight); higher: on something else, stopped
   lift_m: 0.10                  # the fork straight up this far from the opening, off its stand

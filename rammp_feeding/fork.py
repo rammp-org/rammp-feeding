@@ -1087,6 +1087,7 @@ class Run:
     visual: bool = False                                # put_down: visually re-localize the empty holder first
     near: Optional[np.ndarray] = None                   # the meal's look's holder (x, y, its top z): the close look
     near_ok: bool = False                               # ... the arm at the close look over it (near_look_step)
+    near_aim: Optional[np.ndarray] = None               # ... and where that look aims (the opening must be near it)
     q_over: Optional[list] = None                       # the arm's joints over the opening, room_in passed (the pick)
     way_in_m: Optional[float] = None                    # ... and the least margin room_in found on the way in and up
 
@@ -1169,7 +1170,8 @@ def look_step(r: Run) -> None:
 
 
 def _NL() -> dict:
-    d = dict(use=True, camera_above_rim_m=0.30, depth_frames=3, holder_near_m=0.08)
+    d = dict(use=True, camera_above_rim_m=0.30, depth_frames=3, holder_near_m=0.08, max_off_m=0.08,
+             wider_above_rim_m=0.45)
     d.update({k: v for k, v in dict(P().get("near_look", None) or {}).items() if v is not None})
     return d
 
@@ -1200,19 +1202,20 @@ def near_look_pose(R_look: np.ndarray, target, camera_above_m: float) -> np.ndar
     return o - cam_off
 
 
-def near_look_step(r: Run) -> bool:
+def near_look_step(r: Run, above_m: float | None = None, label: str = "to look over the fork's holder") -> bool:
     """The meal's pick (utensil.pick.near_look.use): from wherever the arm is (the meal's look), a planned path straight
     to a close look over the holder as the meal's look placed it (near_target; near_look_pose: fork_look's orientation,
-    the camera camera_above_rim_m over it) -- not up to fork_look and back down. True: there (r.near_ok); False: no arm
-    shape keeps the planner's joint-limit margin there, or the planner refused it -- nothing moved, the caller goes to
-    fork_look as before."""
+    the camera camera_above_rim_m over it, or above_m: _wider_look's) -- not up to fork_look and back down. True: there
+    (r.near_ok, r.near_aim: where it aims); False: no arm shape keeps the planner's joint-limit margin there, or the
+    planner refused it -- nothing moved, the caller goes to fork_look as before."""
     if not bool(_NL()["use"]):
         return False
     from rammp_feeding.arm import PlanError
+    above = float(_NL()["camera_above_rim_m"]) if above_m is None else float(above_m)
     try:
         target = near_target(r.near)
         R_look = r.arm.tool(scene.captured("fork_look"))[1]
-        T = near_look_pose(R_look, target, float(_NL()["camera_above_rim_m"]))
+        T = near_look_pose(R_look, target, above)
     except (MoveError, FileNotFoundError, KeyError, ValueError) as e:
         log.info("    the close look over the holder: not computed (%s) -- fork_look", e)
         return False
@@ -1227,18 +1230,51 @@ def near_look_step(r: Run) -> bool:
         return False
     q = max(qs, key=r.arm.margin)   # (the clearest: Snorlax's model, fork_look's seed 28 deg, meal_look's 9 deg)
     log.info("    the close look over the holder at (%.3f, %.3f, %.3f) (%s): the camera %.2f m over it",
-             *target, "the meal's look" if np.allclose(target, r.near) else "the last pick's opening",
-             float(_NL()["camera_above_rim_m"]))
+             *target, "the meal's look" if np.allclose(target, r.near) else "the last pick's opening", above)
     try:
-        r.arm.travel(q, "to look over the fork's holder")
+        r.arm.travel(q, label)
     except PlanError as e:
         log.info("    the close look over the holder refused (%s) -- fork_look", e)
         record.event("near_look", ok=False, why=str(e)[:300], target=[round(float(v), 4) for v in target])
         return False
     record.event("near_look", ok=True, target=[round(float(v), 4) for v in target],
-                 joints=[round(float(v), 3) for v in q])
+                 joints=[round(float(v), 3) for v in q], above_m=round(above, 3))
     r.near_ok = True
+    r.near_aim = np.asarray(target, float)
     return True
+
+
+def _not_the_holder(r: Run, h: Hole) -> str | None:
+    """Why an opening found from the close look is not the meal's holder, or None: the look is aimed at the place the
+    meal's look gave the holder (r.near_aim), and an opening more than near_look.max_off_m from it is another thing
+    (rammp_feeding/aimed_look.py) -- never picked from."""
+    from rammp_feeding import aimed_look
+    aim = getattr(r, "near_aim", None)
+    if aim is None:
+        return None
+    d = aimed_look.off_m(h.centre[:2], aim[:2])
+    if d <= float(_NL()["max_off_m"]):
+        return None
+    return "an opening at (%.3f, %.3f), %.0f mm from where the meal's look placed the holder (over %.0f): not it" % (
+        float(h.centre[0]), float(h.centre[1]), 1000 * d, 1000 * float(_NL()["max_off_m"]))
+
+
+def _wider_look(r: Run) -> bool:
+    """The close look found no opening: before the captured fork_look (which faces where the holder stood when it was
+    captured, not where it stands now), the same look from higher (near_look.wider_above_rim_m: more of the table in
+    the picture, about fork_look's own distance from the holder) over the place the meal's look gave the holder --
+    still aimed at the holder. True: the opening found from there (r.h). False: off (0), no higher than the close
+    look, no such pose (no arm shape, the planner's refusal), or nothing found."""
+    above = float(_NL()["wider_above_rim_m"] or 0.0)
+    if above < float(_NL()["camera_above_rim_m"]) + 0.05:
+        return False
+    log.info("    a wider look over the holder's place, the camera %.2f m over it", float(above))
+    r.near_ok = False
+    if not near_look_step(r, above_m=float(above), label="to a wider look over the fork's holder"):
+        return False
+    found = _near_find(r)
+    record.event("near_look_wider", ok=bool(found), above_m=round(float(above), 3))
+    return found
 
 
 def _near_find(r: Run) -> bool:
@@ -1249,9 +1285,12 @@ def _near_find(r: Run) -> bool:
     T_look, R_look = r.arm.tool()
     _FRAMES["n"] = int(_NL()["depth_frames"])
     try:
+        hint = None
         try:
             r.h = sensing.now().opening(r.robot, r.arm, r.out)
-            return True
+            why = _not_the_holder(r, r.h)
+            if why is None:
+                return True
         except RuntimeError as e:
             if type(e).__name__ == "Cancelled":
                 raise
@@ -1259,7 +1298,9 @@ def _near_find(r: Run) -> bool:
         if hint is not None and _center_camera_over(r.arm, hint, T_look, R_look, "center over the fork holder"):
             try:
                 r.h = sensing.now().opening(r.robot, r.arm, r.out)
-                return True
+                why = _not_the_holder(r, r.h)
+                if why is None:
+                    return True
             except RuntimeError as e2:
                 if type(e2).__name__ == "Cancelled":
                     raise
@@ -1321,10 +1362,11 @@ def hover_step(r: Run) -> None:
     there (_near_find), else up to fork_look and found there as before."""
     r.step("find", 0.2, "Finding the fork's holder")
     if r.near_ok:
-        if _near_find(r):
+        if _near_find(r) or _wider_look(r):
             _over_the_fork(r)
             return
         r.near_ok = False
+        log.info("    the holder not found from the looks aimed at its place: the captured fork_look, as before")
         r.arm.travel(scene.captured("fork_look"), "to fork_look")
     T_look, R_look = r.arm.tool()
     bowl = _bowl_started(r)   # (beside the find: the same still frames)

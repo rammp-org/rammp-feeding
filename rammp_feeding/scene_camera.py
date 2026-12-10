@@ -610,11 +610,16 @@ def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
     return st
 
 
-def refine(robot, arm) -> dict:
+def refine(robot, arm, max_off_m: float | None = None, edge_px: float = 6.0) -> dict:
     """The bowl as the wrist camera sees it from food_detect_start (SAM3 with perception.bowl_prompts, its depth through
     the measured mount, locate's own fit, the utensil's own pixels left out): of its bowls, the one nearest the latest
     reading, however far, gives scene_state.json its centre, radius and the table's height round it. The bowl's top stays
-    the first look's (the scene camera's, or the site's ruler). Refused only when the wrist camera sees no bowl."""
+    the first look's (the scene camera's, or the site's ruler). Refused only when the wrist camera sees no bowl.
+
+    max_off_m (meal_mode's look aimed at the place its far look measured, rammp_feeding/aimed_look.py): a bowl further
+    than this from the first look's place is another thing, not taken -- with none nearer, "sees no bowl". The state's
+    refine_clipped says whether the bowl taken touches the picture's edge (within edge_px): a part of it."""
+    from rammp_feeding import aimed_look
     from rammp_feeding.scene import camera_pose
     cam, model = robot.cameras["camera"], robot.camera_model("camera")
     since = time.time()
@@ -630,8 +635,20 @@ def refine(robot, arm) -> dict:
     pc = model.depth_points(D)
     uv = np.round(np.stack(model.pixel(pc.T), 1)).astype(int)
     dets = _detect_bowls(robot, "camera", rgb, cfg.perception.bowl_prompts, float(cfg.perception.bowl_score_threshold))
-    fits = [bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)) for d in dets]
+    fits = [dict(bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)),
+                 edge_clipped=aimed_look.clipped(d.box, rgb.shape, edge_px)) for d in dets]
     bowls = [m for m in fits if "bowl_xy" in m]
+    placed = st.get("scene_bowl_xy", st["bowl_xy"])       # (the first look's own reading, kept through refinements)
+    if max_off_m is not None:
+        kept = []
+        for m in bowls:
+            d = aimed_look.off_m(m["bowl_xy"], placed)
+            if d > float(max_off_m):
+                m["rejected"] = "%.0f mm from where the first look placed the bowl (over %.0f): another thing" % (
+                    1000 * d, 1000 * float(max_off_m))
+            else:
+                kept.append(m)
+        bowls = kept
     hxy = _holder_xy()
     min_h = float(_fb("min_from_holder_m", 0.08))
     if hxy is not None and min_h > 0:
@@ -656,6 +673,9 @@ def refine(robot, arm) -> dict:
         log.info("  the first look's sources against it: the tracker's %.0f mm off, the fork_look reading's %.0f mm",
                  moved, 1000 * float(np.hypot(*np.subtract(fit["bowl_xy"], st["fork_look_xy"]))))
     st["refine_moved_mm"] = round(moved, 1)
+    st["refine_clipped"] = bool(fit.get("edge_clipped", False))
+    if st["refine_clipped"]:
+        log.info("  the wrist camera: that bowl's box %s touches the picture's edge: part of it is out of view", fit["box"])
     tz = float(fit["table_z"])
     tz_site = cfg.workspace.get("table_height_m", None)
     if tz_site is not None and abs(tz - float(tz_site)) > 0.025:

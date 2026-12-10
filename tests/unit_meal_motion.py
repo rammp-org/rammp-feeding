@@ -267,7 +267,7 @@ class NearLook(unittest.TestCase):
         self.assertEqual(self.look(np.zeros(3), False), ["to fork_look"])       # (the close look failed)
         self.assertEqual(self.look(np.zeros(3), True), [])                      # (there: no fork_look)
 
-    def hover(self, found, near=None, near_ok=True, bowl_from_look=True):
+    def hover(self, found, near=None, near_ok=True, bowl_from_look=True, wider=False):
         travels, over, bowls = [], [], []
         arm = types.SimpleNamespace(travel=lambda q, l, **k: travels.append(l), tool=lambda: (np.zeros(3), np.eye(3)),
                                     q=lambda: [0.0] * 7)
@@ -276,6 +276,7 @@ class NearLook(unittest.TestCase):
         sens = types.SimpleNamespace(opening=lambda *a: HOLE)
         with setting({"fakes.holder": True, "meal.bowl_from_look": bowl_from_look}), \
                 mock.patch.object(fork, "_near_find", lambda r_: found), \
+                mock.patch.object(fork, "_wider_look", lambda r_: travels.append("wider look") or wider), \
                 mock.patch.object(fork, "_over_the_fork", lambda r_: over.append(r_.h)), \
                 mock.patch.object(fork.scene, "captured", lambda name: [0.0] * 7), \
                 mock.patch.object(fork, "bowl_look_started", lambda *a: bowls.append("started")), \
@@ -288,7 +289,7 @@ class NearLook(unittest.TestCase):
     def test_the_meals_fallback_to_fork_look_reads_no_bowl_there(self):
         # eat.json note 13(a, d): the meal look has the bowl and its reach was checked on the menu
         travels, over, r = self.hover(False, near=np.zeros(3))
-        self.assertEqual(travels, ["to fork_look"])
+        self.assertEqual(travels, ["wider look", "to fork_look"])
         self.assertEqual(self.bowls, [])
         self.assertIsNone(r.bowl)                                      # (check_bowl(None): no pre-pick reach check)
         travels, over, r = self.hover(None, near=None, near_ok=False)  # (plain start_meal: as before)
@@ -301,9 +302,12 @@ class NearLook(unittest.TestCase):
         self.assertEqual(travels, [])
         self.assertEqual(len(over), 1)
         travels, over, r = self.hover(False)
-        self.assertEqual(travels, ["to fork_look"])                    # (then found from there, as before)
+        self.assertEqual(travels, ["wider look", "to fork_look"])      # (the aimed wider look first, then as before)
         self.assertIs(over[0], HOLE)
         self.assertFalse(r.near_ok)
+        travels, over, r = self.hover(False, wider=True)               # (found from the wider look aimed at its place:
+        self.assertEqual(travels, ["wider look"])                      # the captured fork_look is never gone to)
+        self.assertEqual(len(over), 1)
 
     def near_find(self, results):
         frames, centred = [], []

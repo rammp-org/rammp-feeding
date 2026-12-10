@@ -55,7 +55,8 @@ for t in \
   tests/unit_meal.py \
   tests/unit_meal_ui.py \
   tests/unit_fork_finder.py \
-  tests/unit_meal_motion.py; do
+  tests/unit_meal_motion.py \
+  tests/unit_aimed_look.py; do
   n=$((n + 1))
   queue "u$n" "$t" "$PY" -W ignore "$t"
 done

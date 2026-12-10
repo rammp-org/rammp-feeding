@@ -1404,7 +1404,8 @@ class Feeding(CapabilityEngine):
         scene_camera.from_fork_look's), else where it is laid -- then the wrist camera's from over it
         (scene_state.json), the arm left at food_detect_start. Once a meal (start_meal, or the meal's first feed); every
         bite after it uses it. over: the arm still over the fork's holder (utensil.pick.then_home off), the move to the
-        bowl said so. remeasure: Re-scan bowl -- the wrist camera measures it again from over it (cli.detect)."""
+        bowl said so. remeasure: Re-scan bowl -- the wrist camera measures it again from over it (cli.detect). In
+        meal_mode it is always measured again there, the look aimed and checked (_aimed_bowl)."""
         from rammp_feeding import record
         from rammp_feeding.cli import detect
         from rammp_feeding.scene_camera import locate
@@ -1413,8 +1414,9 @@ class Feeding(CapabilityEngine):
         st = locate(robot, record.session("meal"), fresh=seen)
         step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
         from rammp_feeding import reach
+        aimed = self._aimed_bowl()
         try:
-            detect(robot, arm, remeasure=remeasure)
+            detect(robot, arm, remeasure=remeasure, **({"aimed": True} if aimed else {}))
         except reach.OutOfReach as e:
             if not self._fork_held():
                 raise
@@ -1428,6 +1430,14 @@ class Feeding(CapabilityEngine):
             food_check.forget()
         food_check.crops.start(robot, arm, lambda: getattr(self, "_holding", None), record.session("meal"))
         return st
+
+    def _aimed_bowl(self) -> bool:
+        """meal_mode's eat leg with meal.remeasure.use (on): the bowl is measured again from over it before the leg's
+        first bite, the wrist camera aimed at the place the meal's look gave it and the look checked (cli.detect's
+        aimed, rammp_feeding/aimed_look.py) -- whatever perception.fork_look_bowl.skip_wrist_look says: the look's
+        place may be minutes old (meal.look_after_leg false) and the bowl may have been nudged since."""
+        from rammp_feeding.cli import aimed_settings
+        return bool(getattr(self, "_in_meal", False)) and bool(aimed_settings()["use"])
 
     def _put_back_first(self, robot, arm, step, e) -> None:
         """The bowl out of reach once the fork is held (the look after the pick, its line-up refused with the fork held,
