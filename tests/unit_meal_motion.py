@@ -267,21 +267,34 @@ class NearLook(unittest.TestCase):
         self.assertEqual(self.look(np.zeros(3), False), ["to fork_look"])       # (the close look failed)
         self.assertEqual(self.look(np.zeros(3), True), [])                      # (there: no fork_look)
 
-    def hover(self, found):
-        travels, over = [], []
+    def hover(self, found, near=None, near_ok=True, bowl_from_look=True):
+        travels, over, bowls = [], [], []
         arm = types.SimpleNamespace(travel=lambda q, l, **k: travels.append(l), tool=lambda: (np.zeros(3), np.eye(3)),
                                     q=lambda: [0.0] * 7)
-        r = types.SimpleNamespace(arm=arm, near_ok=True, step=lambda *a: None, robot=None, out=None, h=None)
+        r = types.SimpleNamespace(arm=arm, near_ok=near_ok, near=near, step=lambda *a: None, robot=None, out=None,
+                                  h=None)
         sens = types.SimpleNamespace(opening=lambda *a: HOLE)
-        with setting({"fakes.holder": True}), \
+        with setting({"fakes.holder": True, "meal.bowl_from_look": bowl_from_look}), \
                 mock.patch.object(fork, "_near_find", lambda r_: found), \
                 mock.patch.object(fork, "_over_the_fork", lambda r_: over.append(r_.h)), \
                 mock.patch.object(fork.scene, "captured", lambda name: [0.0] * 7), \
-                mock.patch.object(fork, "bowl_look_started", lambda *a: None), \
-                mock.patch.object(fork, "bowl_from_here", lambda *a, **k: None), \
+                mock.patch.object(fork, "bowl_look_started", lambda *a: bowls.append("started")), \
+                mock.patch.object(fork, "bowl_from_here", lambda *a, **k: bowls.append("read") or {"bowl_xy": [0, 0]}), \
                 mock.patch.object(fork.sensing, "now", lambda: sens):
             fork.hover_step(r)
+        self.bowls = bowls
         return travels, over, r
+
+    def test_the_meals_fallback_to_fork_look_reads_no_bowl_there(self):
+        # eat.json note 13(a, d): the meal look has the bowl and its reach was checked on the menu
+        travels, over, r = self.hover(False, near=np.zeros(3))
+        self.assertEqual(travels, ["to fork_look"])
+        self.assertEqual(self.bowls, [])
+        self.assertIsNone(r.bowl)                                      # (check_bowl(None): no pre-pick reach check)
+        travels, over, r = self.hover(None, near=None, near_ok=False)  # (plain start_meal: as before)
+        self.assertEqual(self.bowls, ["started", "read"])
+        travels, over, r = self.hover(False, near=np.zeros(3), bowl_from_look=False)
+        self.assertEqual(self.bowls, ["started", "read"])
 
     def test_hover_from_the_close_look_or_fork_look_when_not_found_there(self):
         travels, over, r = self.hover(True)

@@ -1115,6 +1115,18 @@ def bowl_from_here(robot, arm: Arm, h: Hole | None, out: Path | None = None, rea
         return dict(none="the reading from fork_look failed (%s)" % e)
 
 
+def _bowl_from_look(r) -> bool:
+    """The meal's pick (r.near: the meal's look placed the holder) with meal.bowl_from_look on: the bowl is the meal
+    look's, and its reach was checked on the menu -- so a pick that falls back to fork_look reads no bowl there (about
+    3 s of SAM3) and runs no pre-pick reach check on it (check_bowl(None)), as the close look does not."""
+    return getattr(r, "near", None) is not None and bool(cfg.get("meal.bowl_from_look", True))
+
+
+def _bowl_started(r):
+    """bowl_look_started for hover_step's finds; None where the bowl comes from the meal's look (_bowl_from_look)."""
+    return None if _bowl_from_look(r) else bowl_look_started(r.robot, r.arm, r.out)
+
+
 def bowl_look_started(robot, arm: Arm, out: Path | None = None):
     """perception.fork_look_bowl.beside_find (on): the bowl's camera part from fork_look (scene_camera.fork_look_reading:
     its frames and SAM3) started on a thread as the holder's find starts, the two reading the same still frames -- the
@@ -1315,7 +1327,7 @@ def hover_step(r: Run) -> None:
         r.near_ok = False
         r.arm.travel(scene.captured("fork_look"), "to fork_look")
     T_look, R_look = r.arm.tool()
-    bowl = bowl_look_started(r.robot, r.arm, r.out)   # (beside the find: the same still frames)
+    bowl = _bowl_started(r)   # (beside the find: the same still frames)
     try:
         r.h = sensing.now().opening(r.robot, r.arm, r.out)
     except RuntimeError as e:
@@ -1330,7 +1342,7 @@ def hover_step(r: Run) -> None:
             log.info("  holder seen off-center at (%.3f %.3f) (%s): centering camera directly above it",
                      hint[0], hint[1], last_err)
             if _center_camera_over(r.arm, hint, T_look, R_look, "center over the fork holder"):
-                bowl = bowl_look_started(r.robot, r.arm, r.out)
+                bowl = _bowl_started(r)
                 try:
                     r.h = sensing.now().opening(r.robot, r.arm, r.out)
                 except RuntimeError as e2:
@@ -1356,7 +1368,7 @@ def hover_step(r: Run) -> None:
                     r.arm.straight(T_look + np.array(shift, float), R_look, float(cfg.acquisition.over_speed_mps), lbl)
                 except MoveError:
                     continue
-                bowl = bowl_look_started(r.robot, r.arm, r.out)
+                bowl = _bowl_started(r)
                 try:
                     r.h = sensing.now().opening(r.robot, r.arm, r.out)
                     break
@@ -1372,7 +1384,7 @@ def hover_step(r: Run) -> None:
                         log.info("  holder spotted at (%.3f %.3f) from wider view: centering directly above it",
                                  h2[0], h2[1])
                         if _center_camera_over(r.arm, h2, T_look, R_look, "center over the fork holder"):
-                            bowl = bowl_look_started(r.robot, r.arm, r.out)
+                            bowl = _bowl_started(r)
                             try:
                                 r.h = sensing.now().opening(r.robot, r.arm, r.out)
                                 break
@@ -1390,7 +1402,7 @@ def hover_step(r: Run) -> None:
     finally:
         if bowl is not None:                           # the arm never leaves fork_look before the bowl's frames and
             wait([bowl])                               # SAM3 are done (a find that fails waits for them too)
-    r.bowl = bowl_from_here(r.robot, r.arm, r.h, r.out, reading=bowl)
+    r.bowl = None if _bowl_from_look(r) else bowl_from_here(r.robot, r.arm, r.h, r.out, reading=bowl)
     # If the first read was at an extreme oblique angle (>28 cm off-axis), center directly above once for a nadir read
     if not cfg.get("fakes.holder", None):
         cam_o = scene.camera_pose(r.arm, r.arm.q())[0]
@@ -2129,7 +2141,7 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
 def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str = "", start_at: str = "",
              visual: bool = False, home: bool = True) -> dict:
     """The fork hung back on its stand: PUT_STEPS from start_at to stop_after (the whole routine: then home). home
-    False (the meal's, meal.direct_moves): it ends above_m over the empty opening, the fingers open; the caller's next
+    False (the meal's, meal.direct_moves): it ends above_m over the empty opening, the fingers closed (release_step); the caller's next
     planned move (Meal.look: to meal_look) leaves the stand as the move home does."""
     need()
     r = Run(robot, arm, g, None, _recorded(step), visual=visual)
