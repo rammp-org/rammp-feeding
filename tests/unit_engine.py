@@ -1952,6 +1952,87 @@ class EatLegRecovery(unittest.TestCase):
         self.assertIs(e._holding, False)                               # (note 16: an earlier leg's loaded fork)
 
 
+class BiteRecovery(unittest.TestCase):
+    """eat.json notes 6, 8, 9: a bite failure with the arm verified back at food_detect_start and the fork held is the
+    question again (delivery_retry); anywhere else the meal ends as before."""
+
+    def engine(self):
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen, e._meal, e._in_meal = None, None, True, True
+        return e
+
+    def retry(self, err, there=True, held=True):
+        from rammp_feeding import scene
+        e = self.engine()
+        with mock.patch.object(scene, "is_at_food_detect_start", lambda arm: there), \
+                mock.patch.object(engine.Feeding, "_fork_held", staticmethod(lambda: held)):
+            try:
+                e._retry_if_over_bowl("delivery_retry", "bite", err, None)
+            except Exception as exc:  # noqa: BLE001
+                return exc, e
+
+    def test_a_bite_stop_after_the_retract_is_the_question_again(self):
+        from rammp_feeding.arm import MoveError
+        err = MoveError("the hold's limit: 30 s")
+        got, e = self.retry(err)
+        self.assertEqual(got.code, "delivery_retry")
+        from rammp_feeding import ui_text
+        self.assertIn("delivery_retry", ui_text.BITE_RETRY_CODES)
+        self.assertEqual((e._belief["stage"], e._holding), ("bite", None))
+
+    def test_not_back_over_the_bowl_or_the_fork_lost_ends_as_before(self):
+        from rammp_feeding import fork
+        from rammp_feeding.arm import MoveError
+        err = MoveError("STOPPED at the user")
+        self.assertIs(self.retry(err, there=False)[0], err)
+        self.assertIs(self.retry(err, held=False)[0], err)
+        lost = fork.ForkLost("the fingers closed")
+        self.assertIs(self.retry(lost)[0], lost)
+
+    def test_feed_turns_a_deliver_move_error_into_the_retry(self):
+        from rammp_feeding import scene
+        from rammp_feeding.arm import MoveError, PlanError
+        e = self.engine()
+        e._holding, e._run_ui = True, None
+        for err, stage in ((MoveError("the force estimate gone"), "bite"),
+                           (PlanError("retract's travel refused"), "retract")):
+            def deliver(*a, err=err, stage=stage):
+                a[5]["stage"] = stage                                  # (_deliver's info: the stage it reached)
+                raise err
+            with mock.patch.object(engine.Feeding, "_recover", lambda *a, **k: None), \
+                    mock.patch.object(engine.Feeding, "_fell_back", side_effect=AssertionError("moved")), \
+                    mock.patch.object(engine.Feeding, "_deliver", side_effect=deliver), \
+                    mock.patch.object(scene, "is_at_food_detect_start", lambda arm: True), \
+                    mock.patch.object(engine.Feeding, "_fork_held", staticmethod(lambda: True)), \
+                    mock.patch("rammp_feeding.record.stage", lambda n: None):
+                e._holding = True
+                with self.assertRaises(engine.EngineError) as got:
+                    e._feed(None, types.SimpleNamespace(bite_press=None), lambda *a: None)
+            self.assertEqual(got.exception.code, "delivery_retry")
+            self.assertEqual(e._belief["stage"], stage)
+
+    def test_no_foods_retract_failure_is_caught_where_safe(self):
+        from rammp_feeding import deliver, scene
+        from rammp_feeding.arm import MoveError
+        e = self.engine()
+        tries = engine._NoFoodTries()
+        for there, want in ((True, engine.EngineError), (False, MoveError)):
+            with mock.patch.object(deliver, "retract", side_effect=MoveError("halted")), \
+                    mock.patch.object(scene, "is_at_food_detect_start", lambda arm: there), \
+                    mock.patch.object(engine.Feeding, "_fork_held", staticmethod(lambda: True)):
+                with self.assertRaises(want):
+                    e._no_food(None, None, lambda *a: None, tries, {"stage": "bite"})
+
+    def test_an_empty_pick_is_never_retried_from_off_the_bowl(self):
+        from rammp_feeding.arm import MoveError
+        e = self.engine()
+        with mock.patch.object(engine.Feeding, "_back_over_bowl", lambda *a: False), \
+                self.assertRaisesRegex(MoveError, "could not get back over the bowl"):
+            e._over_bowl_or_end(None, None)
+        with mock.patch.object(engine.Feeding, "_back_over_bowl", lambda *a: True):
+            e._over_bowl_or_end(None, None)
+
+
 class MealLegToMenu(unittest.TestCase):
     """meal_mode (meal.leg_fail_to_menu, on): an eat leg whose state fails with the gripper empty -- the bowl out of
     reach after the fork was put back first (Snorlax 2026-12-10 16:29: 60 s on "Find bowl: failed" with the fork in its

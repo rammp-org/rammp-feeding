@@ -1642,8 +1642,10 @@ class Feeding(CapabilityEngine):
                 rc = self._deliver(deliver, robot, arm, sensing, stage_dir, info, N, found_s, step, food_check, fork)
             except PlanError as e:                          # (the swing's plan refused: nothing moved, over the bowl)
                 if info.get("stage", "swing") != "swing":
-                    raise
+                    self._retry_if_over_bowl("delivery_retry", info.get("stage", "deliver"), e, arm)
                 self._fell_back("delivery_retry", "swing", e, robot, arm)
+            except MoveError as e:                          # (the bite's stop -- the hold's limit, the force estimate
+                self._retry_if_over_bowl("delivery_retry", info.get("stage", "deliver"), e, arm)   # -- after retract)
             except NoFood:                                  # (No food tapped: the arm halted where it was)
                 say = self._no_food(robot, arm, step, tries, info)
                 continue
@@ -1685,7 +1687,11 @@ class Feeding(CapabilityEngine):
         if carry is not None:
             carry.close()                                    # (its reader gone before the Stop watcher's comes back)
         step("retract", 0.9, "OK, no food on the fork. Going back to the bowl.")
-        dv.retract(robot, arm)
+        from rammp_feeding.arm import MoveError
+        try:
+            dv.retract(robot, arm)
+        except MoveError as e:                               # (escaped the meal before: only where back over the bowl)
+            self._retry_if_over_bowl("delivery_retry", "retract", e, arm)
         self._holding = False
         xy = ((getattr(self, "_last_target", None) or {}).get("piece") or {}).get("xy")
         if not tries.retry(xy):
@@ -1728,14 +1734,14 @@ class Feeding(CapabilityEngine):
         if tries.n <= 1:
             tries.say = "Missed the piece -- trying again deeper"
             log.warning("  [start_meal] empty fork after pick (p=%.3f) -- auto-retrying deeper", p)
-            self._back_over_bowl(robot, arm)
+            self._over_bowl_or_end(robot, arm)
             return "retry"
         # Subsequent miss: let the user choose Try again / Different piece / Deliver anyway / Done eating!
         run_ui = getattr(self, "_run_ui", None)
         if run_ui is None:
             return None
         ui, _ = run_ui
-        self._back_over_bowl(robot, arm)
+        self._over_bowl_or_end(robot, arm)
         tapped = ui.ask(
             "The fork came up empty. Tap Try again to pierce deeper, pick a different piece, or deliver anyway.",
             [RETRY_FOOD_BUTTON, OTHER_PIECE_BUTTON, DELIVER_ANYWAY_BUTTON, FINISH_BUTTON],
@@ -1969,6 +1975,34 @@ class Feeding(CapabilityEngine):
         self._belief = {"ended": code, "food": None, "stage": stage, "message": str(e),
                         "source": ui_text.source_of(code, e, stage)}
         raise EngineError(code, "%s: %s" % (stage, e), recoverable=True) from e
+
+    def _retry_if_over_bowl(self, code: str, stage: str, e: Exception, arm) -> None:
+        """A bite's failure after which the arm may already be back at food_detect_start (deliver retracts before it
+        re-raises the bite's stop; the No food path's own retract): there, the fork held -- EngineError(code, in
+        ui_text.BITE_RETRY_CODES), the question again with what failed, the food on the fork not claimed. Anywhere
+        else (not verified safe): e, as before -- the meal ends where the arm stopped. Nothing moves here."""
+        from rammp_feeding import fork, scene, ui_text
+        if isinstance(e, (fork.ForkLost, fork.LiftRecovered)):   # (the fork not in the fingers: never the question)
+            raise e
+        try:
+            there = bool(scene.is_at_food_detect_start(arm))
+        except Exception:  # noqa: BLE001
+            there = False
+        if not there or not self._fork_held():
+            raise e
+        log.warning("  [start_meal] the bite failed at %s with the arm back over the bowl (%s) -- the question again",
+                    stage, e)
+        self._holding = None
+        self._belief = {"ended": code, "food": None, "stage": stage, "message": str(e),
+                        "source": ui_text.source_of(code, e, stage)}
+        raise EngineError(code, "%s: %s" % (stage, e), recoverable=True) from e
+
+    def _over_bowl_or_end(self, robot, arm) -> None:
+        """_back_over_bowl, which must succeed: an empty pick is retried or asked about only from over the bowl. False
+        (the arm could not get back): MoveError -- the meal ends there, as the retry's own pick-up then ended it."""
+        from rammp_feeding.arm import MoveError
+        if not self._back_over_bowl(robot, arm):
+            raise MoveError("the fork came up empty and the arm could not get back over the bowl -- not retrying")
 
     def _back_over_bowl(self, robot, arm) -> bool:
         """The arm back to food_detect_start after a failed bite near the bowl: out of the bowl (_recover: straight
