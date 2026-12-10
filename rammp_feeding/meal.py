@@ -307,6 +307,8 @@ class Meal:
             food_xy = [float(v) for v in cfg.workspace.bowl_centre_m]
         from rammp_feeding import fork
         if fork.used():                                      # the empty gripper as the fork's own look takes it there
+            fork.recover(robot, arm)                         # (a pick that failed with the fingers in the opening,
+                                                             # now straight to the menu: straight up out of it first)
             arm.hold(fork.AtStand())                         # (fork.look_step: the fingers closed, out of the
             fork._grip(self.engine._gripper(), fork.closed())   # camera's view; the fingertips over the table)
         else:

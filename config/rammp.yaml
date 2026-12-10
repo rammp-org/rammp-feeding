@@ -782,6 +782,10 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
   idle_s: 600.0                 # nothing tapped on its menu for this long: the meal ends (the gripper is empty there)
   look_each_round: false        # true: the arm looks at the table again before every menu (a few seconds a round); false:
                                 # once, and again at Look again or after a part that moved the arm and failed
+  leg_fail_to_menu: true        # the eat leg failing with the gripper empty (the fork put back first, or never picked:
+                                # bowl_out_of_reach, the bowl not found, the pick failed): straight back to the menu,
+                                # what happened in one line there -- not start_meal's recovery panel, which waited 60 s
+                                # with nothing held (Snorlax 2026-12-10). false: the panel, as start_meal has it
   look:                         # its look (rammp_feeding/meal_look.py): the wrist camera from a high pose over the table
                                 # finds the food's container, the fork's holder and the drinks -- the scene camera sees
                                 # them in a line and loses the ones behind

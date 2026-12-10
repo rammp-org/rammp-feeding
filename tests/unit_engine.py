@@ -1785,5 +1785,69 @@ class CupHeld(unittest.TestCase):
         self.assertFalse(engine.cup_held())
 
 
+class MealLegToMenu(unittest.TestCase):
+    """meal_mode (meal.leg_fail_to_menu, on): an eat leg whose state fails with the gripper empty -- the bowl out of
+    reach after the fork was put back first (Snorlax 2026-12-10 16:29: 60 s on "Find bowl: failed" with the fork in its
+    holder), the bowl not found, the pick failed -- raises straight back to the meal's menu, no recovery panel; with
+    the fork held, or outside meal_mode, or the key off, the panel as before."""
+
+    def run_meal(self, in_meal=True, held=False, fail_at="find_bowl", key=True):
+        from rammp_feeding import fork, sensing
+        from unit_motion import setting
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen, e._meal, e._in_meal = None, None, False, in_meal
+        asked = []
+        ui = types.SimpleNamespace(connected=True, ask=lambda text, buttons, **k: asked.append(text) or None,
+                                   moving=lambda *a: None)
+        err = _Error("bowl_out_of_reach" if fail_at == "find_bowl" else "pickup_failed", "the move refused",
+                     recoverable=True)
+
+        def pick(*a, **k):
+            if fail_at == "pick_fork":
+                raise err
+            return {"holding": True, "home": False}
+
+        def find_bowl(*a, **k):
+            raise err
+        with setting({"meal.leg_fail_to_menu": key}), \
+                mock.patch.object(fork, "holding", return_value=False), \
+                mock.patch.object(sensing, "warm_face", lambda: None), \
+                mock.patch.object(engine.Feeding, "_align_before_pick", lambda *a, **k: None), \
+                mock.patch.object(engine.Feeding, "_fork", side_effect=pick), \
+                mock.patch.object(engine.Feeding, "_sync_fork", lambda *a, **k: None), \
+                mock.patch.object(engine.Feeding, "_chair_total", lambda *a: None), \
+                mock.patch.object(engine.Feeding, "_find_bowl", side_effect=find_bowl), \
+                mock.patch.object(engine.Feeding, "_fork_held", staticmethod(lambda: held)):
+            with self.assertRaises(_Error) as got:
+                e._start_meal(None, types.SimpleNamespace(hold=lambda h: None), None, lambda *a: None, ui)
+        return got.exception, asked
+
+    def test_out_of_reach_after_the_put_back_goes_straight_to_the_menu(self):
+        with self.assertLogs("rammp", "INFO") as logs:
+            exc, asked = self.run_meal()
+        self.assertEqual(exc.code, "bowl_out_of_reach")
+        self.assertEqual(asked, [])                                    # (no 60 s panel)
+        self.assertTrue(any("back to the meal's menu" in m for m in logs.output))
+
+    def test_a_failed_pick_in_a_meal_goes_straight_to_the_menu(self):
+        exc, asked = self.run_meal(fail_at="pick_fork")
+        self.assertEqual(asked, [])
+
+    def test_the_fork_held_still_asks(self):
+        _, asked = self.run_meal(held=True)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("Couldn't find or reach the bowl", asked[0])
+
+    def test_start_meal_unchanged(self):
+        _, asked = self.run_meal(in_meal=False)
+        self.assertEqual(len(asked), 1)
+        _, asked = self.run_meal(in_meal=False, fail_at="pick_fork")
+        self.assertEqual(len(asked), 1)
+
+    def test_the_key_off_asks(self):
+        _, asked = self.run_meal(key=False)
+        self.assertEqual(len(asked), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

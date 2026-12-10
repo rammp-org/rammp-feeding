@@ -717,6 +717,24 @@ class Feeding(CapabilityEngine):
             return tapped
         return None
 
+    def _meal_leg_ends(self, where: str, e: Exception) -> bool:
+        """meal_mode's eat leg, a state failed with the gripper empty (the fork put back first, or never picked): True
+        -- the caller raises e as it is and the meal's menu says what happened in one line (meal.py), not this state's
+        recovery panel (its Retry is the menu's Eat; an empty gripper has nothing to put back, and waiting on the
+        panel for STATE_ASK_WAIT_S held the arm still for nothing: Snorlax 2026-12-10 16:29, 60 s with the fork
+        already in its holder). meal.leg_fail_to_menu false, outside meal_mode, or the fork held: False (the panel, as
+        before)."""
+        from rammp_feeding.config import cfg
+        if not getattr(self, "_in_meal", False) or not bool(cfg.get("meal.leg_fail_to_menu", True)):
+            return False
+        if self._fork_held():
+            return False
+        from rammp_feeding import record
+        log.info("  [meal_mode] %s failed with the gripper empty: back to the meal's menu, no recovery panel (%s)",
+                 where, " ".join(str(e).split())[:200])
+        record.event("meal_leg_to_menu", state=where, message=str(e)[:300])
+        return True
+
     def _start_meal(self, robot, arm, ctx, step, ui) -> dict:
         """The whole meal, one continuous state machine (align -> pick_fork -> find_bowl -> feed -> put_back).
         Every state provides clear Previous / Retry / Next / Stop recovery buttons over standard RunUI so the user
@@ -784,6 +802,8 @@ class Feeding(CapabilityEngine):
                 except Exception as e:
                     if isinstance(e, Cancelled):
                         raise
+                    if self._meal_leg_ends("pick_fork", e):
+                        raise
                     in_meal = getattr(self, "_in_meal", False)   # (meal_mode: the chair stays put, no Back to align)
                     tapped = self._ask_recovery(
                         ui, "Pick up fork: failed",
@@ -820,6 +840,8 @@ class Feeding(CapabilityEngine):
                 except Exception as e:
                     if isinstance(e, Cancelled):
                         raise
+                    if self._meal_leg_ends("resume_bowl", e):
+                        raise
                     tapped = self._ask_recovery(
                         ui, "Find bowl: failed",
                         "Couldn't move over the bowl. Retry finding the bowl, or put the fork back first.",
@@ -843,6 +865,8 @@ class Feeding(CapabilityEngine):
                     state = "feed"
                 except Exception as e:
                     if isinstance(e, Cancelled):
+                        raise
+                    if self._meal_leg_ends("find_bowl", e):    # (bowl_out_of_reach: the fork already put back)
                         raise
                     tapped = self._ask_recovery(
                         ui, "Find bowl: failed",
