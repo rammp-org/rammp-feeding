@@ -656,9 +656,20 @@ class Feeding(CapabilityEngine):
         self._user_forced_start = False
 
         if resuming:
+            # Reconcile stale utensil_state.json against the live gripper sensor: if the fingers are physically empty
+            # (closed or fully open), auto-clear holding=False and start a fresh fork pickup instead of blocking.
+            try:
+                fork.check_held(self._gripper().position, "before resuming the meal",
+                                on=fork.put_down_check_on(), then="clearing stale record")
+            except fork.ForkLost as e:
+                log.info("  [start_meal] stale holding=True (%s): clearing to empty and starting fresh fork pick", e)
+                fork.save_state(dict(fork.state(), holding=False, in_holder=False))
+                self._sync_fork(ctx)
+                resuming = False
+                first_bite = True
+
+        if resuming:
             log.info("  [start_meal] fork already held: resuming meal from current state")
-            fork.check_held(self._gripper().position, "before resuming the meal",
-                            on=fork.put_down_check_on(), then="cannot resume with an empty gripper")
             self._sync_fork(ctx)
             fork_id = self._fork_id
             sensing.warm_face()
