@@ -214,7 +214,7 @@ def out_of_reach_text(told: str, began: bool = False) -> str:
     Before the meal's first leg the chair may still be moved (told: align's "Move closer, about 5 cm", where it has
     one); once it has begun (began) the chair stays put, so it is the food that is moved."""
     return "The food is out of the arm's reach from here. %s, then tap Look again." % (
-        "Move the food nearer the arm" if began else told if str(told).startswith("Move") else "Move closer to it")
+        "Move the food toward the arm" if began else told if str(told).startswith("Move") else "Move closer to it")
 
 
 def menu(found: list, drink_why: str, default: str, note: str = "", chosen: str = "",
@@ -228,7 +228,7 @@ def menu(found: list, drink_why: str, default: str, note: str = "", chosen: str 
         same = [j for j in drinks if j.label == i.label]
         which = ("" if len(same) == 1 else ("left ", "right ")[same.index(i)] if len(same) == 2 else
                  "%s " % ("first", "second", "third", "fourth", "fifth")[min(same.index(i), 4)])
-        label = DRINK_BUTTON["label"] if len(drinks) == 1 else "Drink: the %s%s" % (which, i.label)
+        label = DRINK_BUTTON["label"] if len(drinks) == 1 else "Drink from %s%s" % (which, i.label)
         buttons.append({"button_id": "drink:%s" % i.instance_id, "label": label})
     if drink_why:
         buttons = [b for b in buttons if not b["button_id"].startswith("drink")]
@@ -246,11 +246,16 @@ def menu(found: list, drink_why: str, default: str, note: str = "", chosen: str 
     if drinks and drink_why:
         lines.append("No drink for now: %s." % drink_why)
     elif not drinks and not drink_why:
-        lines.append("For a drink, put it where the camera sees it and tap Look again.")
+        lines.append("For a drink, place it in view of the camera and tap Look again.")
     if eat_why:                                             # (said before anything is picked: the chair is moved
         lines.append(out_of_reach_text(eat_why, began))     # now, or not at all)
     legs = ([] if eat_why else ["Eat"]) + (["drink"] if first_drink else [])
-    lines.append(("%s, or done?" % " or ".join(legs)).capitalize() if legs else "Look again, or done?")
+    if len(legs) == 2:
+        lines.append("Eat, drink, or done?")
+    elif legs:
+        lines.append("%s or done?" % legs[0].capitalize())
+    else:
+        lines.append("Look again, or done?")
     return "\n".join(lines), buttons
 
 

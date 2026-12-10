@@ -34,8 +34,8 @@ log = logging.getLogger("rammp")
 STOP_BUTTON = {"button_id": "stop", "label": "Stop"}
 POLL_S = 0.05                                               # the UI's events and the stick read this often
 RIPPLE_S = 0.5
-STICK_TEXT = "Joystick: left or right to choose, hold forward to go, hold back for Done."
-TAP_TEXT = "Tap a food or drink in the picture to choose it, tap it again to go."
+STICK_TEXT = "Joystick: left/right to choose, hold forward to start, hold back for Done."
+TAP_TEXT = "Tap food or a drink in the picture to select it, then tap again to start."
 LET_GO_TEXT = stick.LET_GO_TEXT
 STARTING_TEXT = "Starting..."
 GO_ON = ("eat", "look")                                     # (and drink:<id>: the menu's results that move the arm on)
@@ -118,7 +118,7 @@ class Picture:
         elif stick:
             hints = ("< > choose", "hold ^ go", "hold v done")
         else:
-            message = "Tap to choose, tap again to go"
+            message = "Tap to select, tap again to start"
         rip = meal_view.ripple_at(*ripple) if ripple is not None else None
         return meal_view.menu_overlay(outl, title, hints, message, cd, self.crop, rip)
 

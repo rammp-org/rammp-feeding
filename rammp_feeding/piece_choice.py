@@ -31,8 +31,8 @@ log = logging.getLogger("rammp_feeding")
 GO_BUTTON = {"button_id": "piece_go", "label": "This one"}
 STOP_BUTTON = {"button_id": "stop", "label": "Stop"}
 TEXT = "Going for this piece."
-STICK_TEXT = "Tap a piece, or the stick: < > another, hold ^ go."
-TAP_TEXT = "Tap a piece to go for another."
+STICK_TEXT = "Tap a piece, or use the joystick: < > choose, hold ^ go."
+TAP_TEXT = "Tap a piece to choose a different one."
 POLL_S = 0.05
 
 
