@@ -59,7 +59,9 @@ GOT_BUTTON = {"button_id": "got", "label": "Got it"}             # the bite take
 NOT_NOW_BUTTON = {"button_id": "not_now", "label": "Not now"}    # back over the bowl with the food, no bite
 
 
-NO_FOOD_BUTTON = {"button_id": "no_food", "label": "No food"}   # the carry and the mouth: the fork is empty
+NO_FOOD_BUTTON = {"button_id": "no_food", "label": "No food — try again"}   # the carry and the mouth: the fork is empty
+RETRY_FOOD_BUTTON = {"button_id": "retry_food", "label": "Try again", "default": True}
+DELIVER_ANYWAY_BUTTON = {"button_id": "deliver_anyway", "label": "Deliver anyway"}
 # on the failure panel of a put-back that cannot go where the pick was (Feeding._offer_release): the fingers let go
 RELEASE_FORK_BUTTON = {"button_id": "release_fork", "label": "Release the fork"}
 # State-machine Prev / Retry / Next navigation buttons (standard RunUI / sheppy-ui-bridge contract)
@@ -938,6 +940,11 @@ class Feeding(CapabilityEngine):
             record.event("align_pre_pick", xy=list(bowl_xy), status=st, margin_deg=round(margin, 1))
             if st in ("green", "amber"):
                 return
+            _, dist_m = rmap.nearest_target(bowl_xy)
+            if dist_m <= 0.22:
+                log.info("  align: tracked bowl is %.0f mm outside reach map (within odom3d bias) -- verifying with wrist camera at fork_look",
+                         1000.0 * dist_m)
+                return
         except Exception as e:  # noqa: BLE001
             log.warning("  align: pre-pick check skipped (%s: %s)", type(e).__name__, e)
             return
@@ -1059,6 +1066,13 @@ class Feeding(CapabilityEngine):
                 bites += bool(result.get("bite_taken"))
                 if result.get("bowl_empty"):
                     return {"bites": bites, "bowl_empty": True}
+                if result.get("finish_meal"):
+                    return {"bites": bites}
+                if result.get("choose_other"):
+                    self._holding = False
+                    self._belief = {"ended": "pickup_empty", "food": False,
+                                    "message": "No food stayed on the fork. Pick another piece or tap New bite."}
+                    continue
                 ended = ("bite" if result.get("bite_taken") else "declined" if result.get("declined") else
                          "not_now" if result.get("not_now") else "early_food")
                 if self._belief.get("ended") != ended:          # (_after_delivery's own, with its food check, kept)
@@ -1411,6 +1425,14 @@ class Feeding(CapabilityEngine):
                         poke.level(arm)
                     except MoveError as e:
                         self._fell_back("pickup_retry", "level", e, robot, arm)
+                empty_act = self._after_pick_check(robot, arm, step, food_check, tries)
+                if empty_act == "retry":
+                    say = tries.say or "No food on the fork -- trying deeper"
+                    continue
+                if empty_act == "choose_other":
+                    return {"bite_taken": False, "choose_other": True}
+                if empty_act == "finish":
+                    return {"bite_taken": False, "finish_meal": True}
                 self._holding = True
             stage_dir = record.stage("deliver")
             info = {}
@@ -1470,6 +1492,65 @@ class Feeding(CapabilityEngine):
             self._belief = {"ended": "pickup_empty", "food": False, "stage": "no_food", "message": tries.message}
             raise EngineError("pickup_empty", "No food tapped, %d stab(s) this bite" % tries.n, recoverable=True)
         return tries.say
+
+    def _after_pick_check(self, robot, arm, step, food_check, tries) -> str | None:
+        """Fast (~15 ms) forkfood.onnx check right after poke+rise over the bowl (before wasting 25 s swinging an
+        empty fork to the user). On confirmed empty tines (p <= empty_max): auto-retries once deeper, and if still
+        empty offers Try again / Different piece / Deliver anyway / Done eating right over the bowl."""
+        from rammp_feeding import perception, record
+        from rammp_feeding.config import cfg
+        if not (food_check.on() and bool(cfg.get("food_check.nn.use", False))):
+            return None
+        cam = getattr(robot, "cameras", {}).get("camera") if isinstance(getattr(robot, "cameras", None), dict) else None
+        if cam is None:
+            return None
+        try:
+            time.sleep(0.15)
+            _, rgb = cam.frame(after=time.time() - 0.05)
+            p, _ = food_check.nn_score(rgb)
+            empty_max = float(cfg.get("food_check.nn.empty_max", 0.20) or 0.20)
+            food_min = float(cfg.get("food_check.nn.food_min", 0.80) or 0.80)
+            verdict = food_check.judge(p, food_min, empty_max)
+            log.info("  fork food after pick: %s (p=%.3f; empty <= %.2f, food >= %.2f)",
+                     verdict.upper(), p, empty_max, food_min)
+            record.event("fork_food", after="acquire", verdict=verdict, score=round(float(p), 4), nn=True)
+            food_check.LAST.clear()
+            food_check.LAST.update(after="acquire", verdict=verdict, score=float(p), t=time.time())
+        except Exception as e:  # noqa: BLE001
+            log.info("  fork food after pick skipped (%s: %s)", type(e).__name__, e)
+            return None
+        if verdict != food_check.EMPTY:
+            return None
+        xy = ((getattr(self, "_last_target", None) or {}).get("piece") or {}).get("xy")
+        if xy is not None:
+            perception.avoid(xy)
+        # First miss: auto-retry once immediately with deeper pierce (+15 mm) without nagging the user.
+        if tries.n <= 1:
+            tries.say = "Missed the piece -- trying again deeper"
+            log.warning("  [start_meal] empty fork after pick (p=%.3f) -- auto-retrying deeper", p)
+            self._back_over_bowl(robot, arm)
+            return "retry"
+        # Subsequent miss: let the user choose Try again / Different piece / Deliver anyway / Done eating!
+        run_ui = getattr(self, "_run_ui", None)
+        if run_ui is None:
+            return None
+        ui, _ = run_ui
+        self._back_over_bowl(robot, arm)
+        tapped = ui.ask(
+            "The fork came up empty. Tap Try again to pierce deeper, pick a different piece, or deliver anyway.",
+            [RETRY_FOOD_BUTTON, OTHER_PIECE_BUTTON, DELIVER_ANYWAY_BUTTON, FINISH_BUTTON],
+            timeout_s=STATE_ASK_WAIT_S,
+            title="Start the meal: no food on fork",
+        )
+        record.event("bite_choice", button=tapped, at="after_pick", food_check_last=dict(food_check.LAST))
+        if tapped == RETRY_FOOD_BUTTON["button_id"]:
+            tries.say = "Trying again deeper"
+            return "retry"
+        if tapped == DELIVER_ANYWAY_BUTTON["button_id"]:
+            return None
+        if tapped == FINISH_BUTTON["button_id"]:
+            return "finish"
+        return "choose_other"
 
     def _pick_checked(self, robot, arm, step, scene, acquire, back_over, perceive_target, record, fork, MoveError,
                       tries=None) -> bool:

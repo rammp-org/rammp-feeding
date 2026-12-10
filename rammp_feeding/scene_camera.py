@@ -464,7 +464,9 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
         m_top = fresh.get("bowl_top_z")
         if m_top is not None and np.isfinite(m_top) and tz + 0.02 <= float(m_top) <= tz + 0.14:
             top_z = max(top_z, float(m_top))
-        st.update(bowl_xy=[float(v) for v in fresh["bowl_xy"]], bowl_top_z=top_z, source="fork_look",
+        m_tz = fresh.get("table_z")
+        use_tz = float(m_tz) if (m_tz is not None and np.isfinite(m_tz) and abs(float(m_tz) - tz) <= 0.025) else tz
+        st.update(bowl_xy=[float(v) for v in fresh["bowl_xy"]], table_z=use_tz, bowl_top_z=top_z, source="fork_look",
                   measured_at=fresh["t"], edge_clipped=bool(fresh.get("edge_clipped", False)),
                   measured=dict({k: fresh[k] for k in ("rim_radius_m", "table_z", "bowl_top_z", "range_m")},
                                 laid_xy=laid))
@@ -472,9 +474,10 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
             st["selection_none"] = tracked.get("none")
         log.info("  the bowl as the wrist camera saw it from fork_look at this meal's start (%.0f s ago): (%.3f, %.3f) "
                  "(+-%.2f m), %.0f mm from where it is laid (%.3f, %.3f); rim radius %.3f m, table z %.3f, top z %.3f "
-                 "(the profile's, the site's table)%s%s", age, *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m),
+                 "(%s)%s%s", age, *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m),
                  1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid,
-                 st["rim_radius_m"], tz, st["bowl_top_z"],
+                 st["rim_radius_m"], use_tz, st["bowl_top_z"],
+                 "wrist-measured table" if use_tz != tz else "the profile's, the site's table",
                  " [edge-clipped]" if st["edge_clipped"] else "",
                  "" if not tracked else "; not the tapped food container's: %s" % tracked.get("none"))
     elif scene_fb and "bowl_xy" in scene_fb:

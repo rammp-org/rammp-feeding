@@ -377,7 +377,7 @@ acquisition:
                                 # rise with the break's tilt in it, the food check at its top, then the turn to level
   poke:                         # acquisition.sequence poke
     fast_mps: 0.12              # down at this ...
-    slow_mps: 0.03              # ... to slow_zone_m above the floor bound, this from there: the force along the fork
+    slow_mps: 0.06              # ... to slow_zone_m above the floor bound, this from there: crisp pierce into firm food
     slow_zone_m: 0.025          # stops it within ~2.5 mm at 0.03 (the observer's 25-40 ms and trip_samples' 40 ms),
                                 # ~10 mm at 0.12 -- a table 15 mm higher than the site's still met slowly
     ease_m: 0.010               # the change of speed, a smoothstep this long
@@ -392,8 +392,8 @@ acquisition:
     rise_mps: 0.10              # the rise to the tips acquisition.scoop.turn_after_tip_clears_m over the bowl's top
     top_clear_m: 0.03           # (where that is null: this) ...
     tilt_deg: null              # ... the fork turned this about its tips on the way (null: acquisition.break.turn_deg)
-    tilt_up_m: 0.015            # over the first this of the rise (the pry) ...
-    tilt_back_frac: 0.6         # ... and back to straight down by this fraction of it
+    tilt_up_m: 0.020            # over the first this of the rise (the pry) ...
+    tilt_back_frac: 0.85        # ... and back to straight down by this fraction of it
     redetect_s: 2.0             # before the press: refresh interval if the arm moved or the plan expired
     max_age_s: 120.0            # a plan older than this planned again at the press
     under_read: false           # true: the under-tip depth read at OVER kept (the poke still to the floor bound)

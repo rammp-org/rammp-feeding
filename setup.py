@@ -4,7 +4,7 @@ from setuptools import setup
 
 setup(
     name="rammp_feeding",
-    version="0.8.67",
+    version="0.8.68",
     packages=["rammp_feeding"],
     package_data={"rammp_feeding": ["models/*.onnx", "models/*.pt"]},
     data_files=[

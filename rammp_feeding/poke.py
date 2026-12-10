@@ -84,7 +84,7 @@ def speeds(down: float, slow_at_max: float | None = None):
     """The poke's tool speed at x m down (of down): ramp_m from ramp_start_frac of fast_mps up to it, fast_mps until
     slow_zone_m above the end (or slow_at_max -- the piece's top, so tall/firm pieces are never slammed at fast_mps),
     a smoothstep to slow_mps over ease_m before that, slow_mps to the end."""
-    fast, slow = float(K("fast_mps", 0.12)), float(K("slow_mps", 0.03))
+    fast, slow = float(K("fast_mps", 0.12)), float(K("slow_mps", 0.06))
     zone, ease, ramp = float(K("slow_zone_m", 0.025)), float(K("ease_m", 0.010)), float(K("ramp_m", 0.030))
     slow_at = max(0.0, down - zone)
     if slow_at_max is not None:
@@ -115,9 +115,9 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
     if rise <= float(cfg.motion.arrived_m):
         return [list(q0)], [], 0.0
     tilt = K("tilt_deg", None)
-    tilt = float(cfg.get("acquisition.break.turn_deg", 3.0) if tilt is None else tilt)
-    up = min(1.0, float(K("tilt_up_m", 0.015)) / rise)
-    back = max(up + 1e-3, min(1.0, float(K("tilt_back_frac", 0.6))))
+    tilt = float(cfg.get("acquisition.break.turn_deg", -10.0) if tilt is None else tilt)
+    up = min(1.0, float(K("tilt_up_m", 0.020)) / rise)
+    back = max(up + 1e-3, min(1.0, float(K("tilt_back_frac", 0.85))))
 
     def ang(s: float) -> float:
         x = (s / up) if s <= up else 1.0 - min(1.0, (s - up) / (back - up))
