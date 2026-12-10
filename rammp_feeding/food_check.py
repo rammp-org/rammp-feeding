@@ -536,7 +536,19 @@ class CropLog:
         while not self._stop.is_set() and self.n < cap:
             t0 = time.time()
             try:
-                t, rgb = robot.cameras["camera"].frame(after=last, wait_s=1.0)
+                cam = robot.cameras["camera"]
+                c = getattr(cam, "colour", None)
+                if isinstance(c, tuple):
+                    if c[0] <= last:
+                        self._stop.wait(max(0.05, period - (time.time() - t0)))
+                        continue
+                    from rammp_feeding.ros import image_array
+                    t, rgb = float(c[0]), image_array(c[1])
+                elif c is None and hasattr(cam, "cv"):
+                    self._stop.wait(max(0.05, period - (time.time() - t0)))
+                    continue
+                else:
+                    t, rgb = cam.frame(after=last, wait_s=1.0)
                 last = t
                 try:
                     q = [round(float(v), 3) for v in arm.q()]

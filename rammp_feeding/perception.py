@@ -361,17 +361,28 @@ def perceive(robot, arm, out: Path | None) -> dict:
         raise NoTarget("no food in the bowl (%d food detection(s); dropped: %s)" % (
             len(fd), ", ".join("%s %d" % (k, counts[k]) for k in REJECTS)), 3)
     log_ranked(ranked, ws)
-    d, g = ranked[0]["d"], ranked[0]["g"]
     T, _ = arm.tool(q)
-    tg = scene.target_goal(arm, q, g["xy"])
-    goal = tg["tool_goal"]
-    tgt = dict(piece=dict(g, box=d.box, score=d.score), tool_now=[float(v) for v in T], **tg, t=time.time())
+    all_masks = [r["d"].mask for r in ranked]
+
+    def _make_tgt(idx: int) -> dict:
+        ri = ranked[idx]
+        di, gi = ri["d"], ri["g"]
+        tgi = scene.target_goal(arm, q, gi["xy"])
+        return dict(piece=dict(gi, box=di.box, score=di.score), tool_now=[float(v) for v in T], **tgi, t=time.time())
+
+    cands = [_make_tgt(i) for i in range(len(ranked))]
+    for i, c in enumerate(cands):
+        c["_view"] = View([float(v) for v in q], all_masks, i, bowl)
+    tgt = dict(cands[0])
+    tgt.pop("_view", None)
     record.save_json(out, "target.json", tgt)
+    g, goal = tgt["piece"], tgt["tool_goal"]
     log.info("  target: the piece at (%.3f, %.3f), its top z %.3f (median %.3f); the tool slides %+.1f, %+.1f mm",
              *g["xy"], g["top_z"], g["height_z"], 1000 * (goal[0] - T[0]), 1000 * (goal[1] - T[1]))
     record.event("perceived", target=tgt, pieces=len(geo))
-    tgt["_view"] = View([float(v) for v in q], [r["d"].mask for r in ranked], 0, bowl)  # (the wrist view's
-    return tgt                                                   # outlines: in memory only, never in target.json)
+    tgt["_view"] = cands[0]["_view"]                               # (in memory only, never in target.json)
+    tgt["_candidates"] = cands
+    return tgt
 
 
 class View:

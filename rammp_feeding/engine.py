@@ -63,6 +63,7 @@ NO_FOOD_BUTTON = {"button_id": "no_food", "label": "No food"}   # the carry and 
 RELEASE_FORK_BUTTON = {"button_id": "release_fork", "label": "Release the fork"}
 # State-machine Prev / Retry / Next navigation buttons (standard RunUI / sheppy-ui-bridge contract)
 RESCAN_BOWL_BUTTON = {"button_id": "rescan_bowl", "label": "Re-scan bowl"}
+OTHER_PIECE_BUTTON = {"button_id": "other_piece", "label": "Different piece"}
 BACK_ALIGN_BUTTON = {"button_id": "back_align", "label": "Back to align"}
 RETRY_FORK_BUTTON = {"button_id": "retry_fork", "label": "Retry fork"}
 SKIP_FORK_BUTTON = {"button_id": "skip_fork", "label": "Next: Find bowl"}
@@ -968,6 +969,7 @@ class Feeding(CapabilityEngine):
         bites, deliveries = 0, 0
         last_fail, repeats = None, 0                             # (the same failure in a row: said at 3)
         self._belief = {"ended": None, "food": None}
+        piece_note = None
         while True:
             if ctx is not None and hasattr(ctx, "checkpoint"):
                 ctx.checkpoint()
@@ -977,11 +979,30 @@ class Feeding(CapabilityEngine):
             text, default = ui_text.bite_choice(ended, food, self._belief.get("message"),
                                                 self._belief.get("repeat", 0), source=self._belief.get("source"),
                                                 stage=self._belief.get("stage"), detail=self._belief.get("detail"))
-            buttons = ([FEED_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON] if first else
-                       [NEW_BUTTON, SAME_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON])
+            if piece_note:
+                text = piece_note
+            buttons = ([FEED_BUTTON, OTHER_PIECE_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON] if first else
+                       [NEW_BUTTON, OTHER_PIECE_BUTTON, SAME_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON])
             buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
             self._prepare(robot, arm)                            # (acquisition.sequence poke: planned meanwhile)
             tapped = ui.ask(text, buttons, timeout_s=poll_s)
+            if tapped == OTHER_PIECE_BUTTON["button_id"]:
+                record.event("bite_choice", button=tapped, default=default, ended=ended, food_check=food,
+                             holding=getattr(self, "_holding", None), bites=bites)
+                prep = getattr(self, "_prep", None)
+                if prep is None:
+                    self._holding = False
+                    self._prepare(robot, arm)
+                    prep = getattr(self, "_prep", None)
+                picked_info = prep.next_piece() if prep is not None else None
+                if picked_info is not None:
+                    i_now, n_tot = picked_info
+                    piece_note = ("Piece %d of %d highlighted in yellow. Tap %s to pick it up, or Different piece."
+                                  % (i_now, n_tot, FEED_BUTTON["label"] if first else NEW_BUTTON["label"]))
+                else:
+                    piece_note = "No other piece in view right now. Tap Re-scan bowl or try feeding."
+                continue
+            piece_note = None
             if tapped in (FINISH_BUTTON["button_id"], SAME_BUTTON["button_id"], RESCAN_BOWL_BUTTON["button_id"]):
                 self._unprepare()                                # (no new piece: the plan and its view dropped)
             if tapped == RESCAN_BOWL_BUTTON["button_id"]:
@@ -1501,32 +1522,25 @@ class Feeding(CapabilityEngine):
                 self._recover(robot, arm)
                 if not self._back_over_bowl(robot, arm):
                     raise MoveError("not over the bowl -- not poking")
-            target = None
-            for attempt in range(3):
-                step("perceive", 0.1, "Finding the food" if view is None else wrist_view.LOOKING)
-                if view is not None:
-                    view.look()
-                try:
-                    rc, target = perceive_target(robot, arm)
-                except (MoveError, RuntimeError, ValueError) as e:
-                    self._fell_back("pickup_retry", "perceive", e, robot, arm)
-                if rc == 3:
-                    return True
-                if rc != 0:
-                    self._belief = {"ended": "no_pickable_piece", "food": None}
-                    raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
-                try:
-                    p = poke.plan(robot, arm, target)
-                    break
-                except (MoveError, RuntimeError, ValueError) as e:
-                    xy = (target.get("piece") or {}).get("xy") if isinstance(target, dict) else None
-                    if xy is not None:
-                        perception.avoid(xy)
-                    if attempt < 2:
-                        log.info("  [start_meal] piece %s unreachable (%s) -- trying another piece (%d of 3)",
-                                 xy, e, attempt + 2)
-                        continue
-                    self._fell_back("pickup_retry", "acquire", e, robot, arm)
+            step("perceive", 0.1, "Finding the food" if view is None else wrist_view.LOOKING)
+            if view is not None:
+                view.look()
+            try:
+                rc, target = perceive_target(robot, arm)
+            except (MoveError, RuntimeError, ValueError) as e:
+                self._fell_back("pickup_retry", "perceive", e, robot, arm)
+            if rc == 3:
+                return True
+            if rc != 0:
+                self._belief = {"ended": "no_pickable_piece", "food": None}
+                raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
+            try:
+                p, target, _ = poke.plan_best(robot, arm, target)
+            except (MoveError, RuntimeError, ValueError) as e:
+                xy = (target.get("piece") or {}).get("xy") if isinstance(target, dict) else None
+                if xy is not None:
+                    perception.avoid(xy)
+                self._fell_back("pickup_retry", "acquire", e, robot, arm)
         self._last_target = target                               # (where it aimed: fork_wiggle's retries)
         if view is not None:
             view.aim(target)                                     # (the yellow ring, at once)

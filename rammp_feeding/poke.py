@@ -49,21 +49,25 @@ def K(key: str, default):
 
 
 def floor_bound() -> float:
-    """The lowest the tines' tips go: this meal's touched floor (force.plunge.persist_floor) + the margin, else the
-    table + bowl.floor_above_table_m + utensil.punch_floor_margin_m (plunge_depth's own bound)."""
+    """The lowest the tines' tips go: the calibrated table + bowl.floor_above_table_m + utensil.punch_floor_margin_m
+    (plus this meal's touched floor only when acquisition.poke.persist_floor is explicitly enabled)."""
     from rammp_feeding.acquire import touched_floor
     margin = float(cfg.utensil.punch_floor_margin_m)
-    touched = touched_floor() if bool(K("persist_floor", True)) else None
-    if touched is None and bool(K("persist_floor", True)):
+    if bool(K("persist_floor", False)):
         touched = _kept_floor()
-    if touched is not None:
-        return touched + margin
+        if touched is None:
+            t_acq = touched_floor()
+            nom = float(scene.workspace()["table_z"]) + float(cfg.bowl.floor_above_table_m)
+            if t_acq is not None and t_acq <= nom + 0.010:
+                touched = t_acq
+        if touched is not None:
+            return touched + margin
     return float(scene.workspace()["table_z"]) + float(cfg.bowl.floor_above_table_m) + margin
 
 
 def _kept_floor() -> float | None:
-    """The floor a poke met this meal (scene_state.json bowl_floor_touched), ignoring any reading > 15 mm above the
-    calibrated bowl floor (a firm upper-layer food piece, not the bowl bottom)."""
+    """The floor a poke met this meal (scene_state.json bowl_floor_touched), ignoring any reading > 10 mm above the
+    calibrated bowl floor (a firm food piece, not the bowl bottom)."""
     try:
         from rammp_feeding.config import read_json, state_dir
         got = read_json(state_dir() / "scene_state.json").get("bowl_floor_touched")
@@ -73,15 +77,18 @@ def _kept_floor() -> float | None:
         return None
     z = float(got["z"])
     nom = float(scene.workspace()["table_z"]) + float(cfg.bowl.floor_above_table_m)
-    return z if z <= nom + 0.015 else None
+    return z if z <= nom + 0.010 else None
 
 
-def speeds(down: float):
+def speeds(down: float, slow_at_max: float | None = None):
     """The poke's tool speed at x m down (of down): ramp_m from ramp_start_frac of fast_mps up to it, fast_mps until
-    slow_zone_m above the end, a smoothstep to slow_mps over ease_m before that, slow_mps to the end."""
+    slow_zone_m above the end (or slow_at_max -- the piece's top, so tall/firm pieces are never slammed at fast_mps),
+    a smoothstep to slow_mps over ease_m before that, slow_mps to the end."""
     fast, slow = float(K("fast_mps", 0.12)), float(K("slow_mps", 0.03))
     zone, ease, ramp = float(K("slow_zone_m", 0.025)), float(K("ease_m", 0.010)), float(K("ramp_m", 0.030))
     slow_at = max(0.0, down - zone)
+    if slow_at_max is not None:
+        slow_at = min(slow_at, max(0.0, float(slow_at_max)))
 
     def v(x: float) -> float:
         w = min(1.0, max(0.0, (x - (slow_at - ease)) / ease)) if ease > 0 else float(x >= slow_at)
@@ -144,26 +151,57 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
         raise MoveError("no straight line to OVER (%s) -- nothing moved" % why)
     q_over = over[-1]
     tip_z = float((goal + Rg @ arm.tip_tool)[2])
-    bound = floor_bound()
+    floor = floor_bound()
+    bite = float(cfg.get("acquisition.plunge.bite_m", 0.0) or 0.0)
+    piece_z = float(target["piece"].get("height_z", target["piece"].get("top_z", floor)))
+    # Honor acquisition.plunge.bite_m cleanly across layers: pierces bite_m below the piece's median top on upper
+    # layers (preventing double-layer skewering) and reaches all the way to floor_bound on lower/bottom layers.
+    bound = max(floor, piece_z - bite) if (bite > 0.0 and piece_z > floor) else floor
     down = tip_z - bound
     if down <= float(cfg.motion.arrived_m):
-        raise MoveError("the tips over the piece are already at the floor bound (z %.3f) -- nothing moved" % bound)
+        raise MoveError("the tips over the piece are already at the poke depth (z %.3f) -- nothing moved" % bound)
     n = int(math.ceil(down / float(A.plunge.ik_step_m)))
     poke, why = arm.homotopy(q_over, lambda s: (goal - np.array([0.0, 0.0, down * s]), Rg), n)
     if poke is None:
         raise MoveError("no continuous poke path (%s) -- nothing moved" % why)
-    v, slow_at = speeds(down)
+    top_z = float(target["piece"].get("top_z", tip_z - down))
+    v, slow_at = speeds(down, slow_at_max=max(0.0, tip_z - top_z))
     durations = timed([down * k / n for k in range(n + 1)], v)
     up, up_durations, rise = rise_path(arm, poke[-1])
     precheck(arm, [("plunge", poke), ("rise", up)], "the poke")
-    top_z = float(target["piece"].get("top_z", tip_z - down))
-    log.info("    poke: %.0f mm down to the floor bound (z %.3f), %.2f m/s, %.2f m/s from %.0f mm; %.1f s; the rise %.0f mm, "
-             "%.1f s", 1000 * down, bound, float(K("fast_mps", 0.12)), float(K("slow_mps", 0.03)), 1000 * slow_at,
+    log.info("    poke: %.0f mm down to z %.3f (floor %.3f%s), %.2f m/s, %.2f m/s from %.0f mm; %.1f s; the rise %.0f mm, "
+             "%.1f s", 1000 * down, bound, floor,
+             ", bite %.0f mm" % (1000 * bite) if bite > 0.0 else "",
+             float(K("fast_mps", 0.12)), float(K("slow_mps", 0.03)), 1000 * slow_at,
              sum(durations), 1000 * rise, sum(up_durations))
-    record.event("poke_plan", down_m=down, bound_z=bound, slow_at_m=slow_at, seconds=round(sum(durations), 2),
-                 rise_m=rise, rise_s=round(sum(up_durations), 2), top_z=top_z)
+    record.event("poke_plan", down_m=down, bound_z=bound, floor_z=floor, slow_at_m=slow_at,
+                 seconds=round(sum(durations), 2), rise_m=rise, rise_s=round(sum(up_durations), 2), top_z=top_z)
     return dict(target=target, q_look=q_look, goal=goal, Rg=Rg, q_over=list(q_over), poke=poke, durations=durations,
-                down=down, top_z=top_z, bound=bound, rise=up, rise_durations=up_durations, t=time.time())
+                down=down, top_z=top_z, bound=bound, floor=floor, rise=up, rise_durations=up_durations, t=time.time())
+
+
+def plan_best(robot, arm: Arm, target: dict, q_look=None, start_idx: int = 0) -> tuple[dict, dict, int]:
+    """Plan the first reachable candidate from target['_candidates'] starting at start_idx (wrapping around), with
+    zero extra SAM3 calls. Falls back to planning target itself if no _candidates list is attached.
+    Returns (plan_dict, chosen_target, chosen_idx)."""
+    cands = target.get("_candidates") if isinstance(target, dict) else None
+    if not cands:
+        return plan(robot, arm, target, q_look), target, 0
+    n = len(cands)
+    last_err: Exception | None = None
+    for off in range(n):
+        idx = (start_idx + off) % n
+        cand = cands[idx]
+        try:
+            p = plan(robot, arm, cand, q_look)
+            if off > 0:
+                log.info("    poke: skipped %d unreachable piece(s) -> picked piece %d of %d at (%.3f, %.3f)",
+                         off, idx + 1, n, *cand["piece"]["xy"])
+            return p, cand, idx
+        except MoveError as e:
+            last_err = e
+            continue
+    raise last_err if last_err is not None else MoveError("no reachable food piece in the bowl")
 
 
 # ------------------------------------------------------------------ is the plan still good at the press?
@@ -201,7 +239,7 @@ def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
     arm.check_world(path, "plunge", inside=("bowl",))
     T0, R0 = arm.tool(q)
     tip0 = float((T0 + R0 @ arm.tip_tool)[2])
-    in_food = tip0 - (p["top_z"] - float(A.plunge.in_food_from_above_m))
+    in_food = tip0 - (p["top_z"] + float(A.plunge.in_food_from_above_m))
     fg = _guard(robot, "poke", R0)
     tg, zone = TorqueGuard(float(G.default)), [False]
 
@@ -211,7 +249,7 @@ def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
         hit = tg.update(tau)
         if hit:
             return "joint %d torque step %s" % (hit[0] + 1, "in the food" if inside else "above the food")
-        fg.along_n = float(K("in_food_n", 10.0)) if inside else float(K("above_food_n", 3.0))
+        fg.along_n = float(K("in_food_n", 12.0)) if inside else float(K("above_food_n", 3.0))
         why = fg(q, tau, t)
         return why and "%s, %s" % (why, "in the food" if inside else "above the food")
     met = False
@@ -220,13 +258,13 @@ def run(robot, arm: Arm, p: dict, out: Path | None = None) -> dict:
     except MoveError as e:
         if fg.hit is None or fg.hit["kind"] != "along" or not zone[0]:
             raise
-        left = float(arm.tip()[2] - p["bound"])
+        left = float(arm.tip()[2] - p.get("floor", p["bound"]))
         met = True
         z = float(arm.tip(fg.hit.get("q_onset") or arm.q())[2])
-        log.info("    the poke met resistance %.0f mm above its bound (%s): it ends here", 1000 * left, e)
+        log.info("    the poke met resistance %.0f mm above the floor (%s): it ends here", 1000 * left, e)
         record.event("poke_floor", left_m=left, felt=fg.hit, z=z)
         floor_win = float(cfg.force.plunge.get("floor_within_m", 0.010))
-        if bool(K("persist_floor", True)) and left <= floor_win:
+        if bool(K("persist_floor", False)) and left <= floor_win:
             from rammp_feeding.config import persist
             persist("scene_state.json", bowl_floor_touched=dict(z=round(z, 5), xy=[round(float(v), 5) for v in
                                                                                   arm.tip()[:2]], t=time.time()))
@@ -275,6 +313,8 @@ class Prepared:
         self.robot, self.arm, self.view = robot, arm, view
         self.out_of = out_of or (lambda: None)
         self.plan: dict | None = None
+        self.target: dict | None = None
+        self.cand_idx = 0
         self.why: str | None = None
         self.error: Exception | None = None
         self.rc = 0
@@ -286,7 +326,7 @@ class Prepared:
             self._thread.start()
 
     def once(self) -> None:
-        """One look and plan, kept unless the press came first."""
+        """One look and plan (automatically picking the first reachable ranked piece), kept unless the press came first."""
         from rammp_feeding.perception import NoTarget
         try:
             q = list(self.arm.q())
@@ -299,28 +339,56 @@ class Prepared:
             except NoTarget as e:
                 with self._lock:
                     if not self._quit.is_set():
-                        self.plan, self.rc, self.why = None, e.rc, str(e)
+                        self.plan, self.target, self.rc, self.why = None, None, e.rc, str(e)
                 return
-            try:
-                p = plan(self.robot, self.arm, target, q)
-            except MoveError:
-                xy = (target.get("piece") or {}).get("xy") if isinstance(target, dict) else None
-                if xy is not None:
-                    from rammp_feeding import perception
-                    perception.avoid(xy)
-                raise
+            p, chosen, idx = plan_best(self.robot, self.arm, target, q, start_idx=0)
             with self._lock:
                 if self._quit.is_set():
                     return                                # (pressed meanwhile: dropped, the view left alone)
-                self.plan, self.rc, self.why, self.error = p, 0, None, None
+                self.plan, self.target, self.cand_idx = p, target, idx
+                self.rc, self.why, self.error = 0, None, None
                 self.plans += 1
                 if self.view is not None:
-                    self.view.aim(target, ring=False)
+                    self.view.aim(chosen, ring=True)
         except Exception as e:  # noqa: BLE001     (the press plans again, on the critical path, and says why)
             with self._lock:
                 if not self._quit.is_set():
                     self.plan, self.error = None, e
             log.info("  poke: not planned ahead (%s: %s)", type(e).__name__, e)
+
+    def next_piece(self, wait_s: float = 3.0) -> tuple[int, int] | None:
+        """Cycle to the next reachable ranked piece from the current scan (zero extra SAM3 calls) and update the live
+        yellow ring on the wrist view. Returns (1-based index, total candidates), or None if no candidates exist."""
+        t_end = time.monotonic() + wait_s
+        while time.monotonic() < t_end:
+            with self._lock:
+                tgt, idx, p = self.target, self.cand_idx, self.plan
+            if tgt is not None:
+                break
+            time.sleep(0.05)
+        with self._lock:
+            tgt, idx = self.target, self.cand_idx
+        if tgt is None:
+            return None
+        cands = tgt.get("_candidates") or [tgt]
+        n = len(cands)
+        if n <= 1:
+            return (1, n)
+        try:
+            q = list(self.arm.q())
+            p, chosen, new_idx = plan_best(self.robot, self.arm, tgt, q, start_idx=(idx + 1) % n)
+        except MoveError:
+            return None
+        with self._lock:
+            if self._quit.is_set():
+                return None
+            self.plan, self.cand_idx, self.rc, self.why, self.error = p, new_idx, 0, None, None
+            self.plans += 1
+            if self.view is not None:
+                self.view.aim(chosen, ring=True)
+        log.info("  poke: user picked different piece %d of %d at (%.3f, %.3f)",
+                 new_idx + 1, n, *chosen["piece"]["xy"])
+        return (new_idx + 1, n)
 
     def _loop(self) -> None:
         self.once()

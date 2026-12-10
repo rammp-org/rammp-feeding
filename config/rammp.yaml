@@ -385,10 +385,10 @@ acquisition:
     ramp_start_frac: 0.25
     above_food_n: 3.0           # the force back up the fork (moving baseline, force.moving): stopped above the
                                 # piece's top as perceive read it (the rim, a wrong reading) ...
-    in_food_n: 10.0             # ... under it: firm pieces pierce cleanly, real floor stops safely
-                                # a piece pierced moved it 2-5 N, the floor met at 0.008 m/s 10-20 N
-    persist_floor: true         # the floor met kept for the meal (scene_state.json bowl_floor_touched): later pokes
-                                # end over it
+    in_food_n: 12.0             # ... under it: hardware/bowl-bottom safety ceiling on the moving baseline (not a food
+                                # type assumption; soft, medium, and firm pieces all enter gently at slow_mps and pierce
+                                # to bite_m / floor_bound while rigid bowl contact still stops safely within ~3-4 mm)
+    persist_floor: false        # false: never let one firm-piece contact poison bowl_floor_touched for later layers
     rise_mps: 0.10              # the rise to the tips acquisition.scoop.turn_after_tip_clears_m over the bowl's top
     top_clear_m: 0.03           # (where that is null: this) ...
     tilt_deg: null              # ... the fork turned this about its tips on the way (null: acquisition.break.turn_deg)
