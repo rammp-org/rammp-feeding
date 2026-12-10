@@ -52,7 +52,7 @@ engine library, which waits its own 10 s (`STATE_WAIT_S`).
 | `/perception/sam3/detect` | `rammp_perception_interfaces/srv/Detect` | `sam3` | Boxes and masks: the bowl and the food |
 | `/setpoint/gripper` | `rammp_arm_interfaces/msg/GripperSetpoint` | `arm` | the fork's pick and put-back only (`start_meal`, `finish_feeding`, `meal_mode`), through the engine library's `self.arm`, with the action's token |
 | `/drinking/activate` | `rammp_orchestrator_interfaces/srv/Activate` | `drinking` | `meal_mode` only (`meal.drink.engine`; `""`: never): the chosen drink and the world state with the look's items in it, before each drink |
-| `/drinking/execute_action` | `rammp_orchestrator_interfaces/action/ExecuteAction` | `drinking` | `meal_mode` only: the drink (`drink`; `give_sip` and `put_down_drink` where the cup is already held), with this action's token and `params_json` `{"meal": true}`; cancelled with ours |
+| `/drinking/execute_action` | `rammp_orchestrator_interfaces/action/ExecuteAction` | `drinking` | `meal_mode` only: the drink (`drink`; `give_sip` and `put_down_drink` where the cup is already held), with this action's token and `params_json` `{"meal": true}`, and for `drink` the look's measure of the chosen drink, `"drink": {xyz, frame, t, height_m, radius_m, label, how, instance_id}` (centre x, y and the top's z in `arm.base_frame`, z `null` for an item placed by its foot; `t` the look's time, epoch s): the drinking engine goes from the look's pose straight to it (its `drinking.meal_direct`) and searches as before where it refuses the measure; cancelled with ours |
 
 ## Force switches
 

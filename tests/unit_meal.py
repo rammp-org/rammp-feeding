@@ -514,7 +514,10 @@ class Run(unittest.TestCase):
         call = self.drinks.calls[0]
         self.assertEqual((call["action"], call["instance_id"], call["token"]), ("drink", "meal_drink_1", bytes(range(16))))
         self.assertEqual(call["world"]["objects"]["meal_drink_1"]["perception_class"], "drink cup")
-        self.assertEqual(call["params"], {"meal": True})
+        self.assertTrue(call["params"]["meal"])
+        d = call["params"]["drink"]                          # (the look's measure: the drinking engine goes straight to it)
+        self.assertEqual((d["frame"], d["instance_id"], len(d["xyz"])), ("arm_mount", "meal_drink_1", 3))
+        self.assertEqual(d["t"], 1.0)
         self.assertEqual(self.reopens, [True, False])         # our Robot closed for the drink, made again after
         self.assertIn("panel released", self.log)
 

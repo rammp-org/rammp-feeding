@@ -243,6 +243,23 @@ def menu(found: list, drink_why: str, default: str, note: str = "", chosen: str 
     return "\n".join(lines), buttons
 
 
+def drink_params(item, looked_at) -> dict:
+    """The drinking goal's params: meal (no closing Done notice of its own; its put-down ends where the pick began,
+    not at home) and, for a pick, the look's measure of the chosen drink -- the drinking engine goes from the look's
+    pose straight to it, with no home and no far look of its own (its drinking.meal_direct; it checks the measure and
+    does today's search where it refuses it). xyz: the centre x, y and the top's z in the arm's base frame (z null
+    where the look placed it by its foot: no depth on it); t: the look's time, epoch s."""
+    out = {"meal": True}
+    if item is None or looked_at is None:
+        return out
+    x, y, z = (float(v) for v in item.xyz)
+    out["drink"] = dict(xyz=[round(x, 4), round(y, 4), None if item.how == "foot" else round(z, 4)],
+                        frame=str(cfg.arm.base_frame), t=float(looked_at), height_m=round(float(item.height_m), 4),
+                        radius_m=round(float(item.radius_m), 4), label=str(item.label), how=str(item.how),
+                        instance_id=str(item.instance_id))
+    return out
+
+
 def ringed(found: list, buttons: list) -> str:
     """The item the default button is for (its instance_id): that drink, or the food for Eat; "" with neither."""
     d = next((b["button_id"] for b in buttons if b.get("default")), "")
@@ -442,7 +459,8 @@ class Meal:
             got = self.drinks.run(action, instance_id if item is not None else "", w, token, self.ctx,
                                   on_progress=lambda phase, pct, message: self.ctx.progress(
                                       "drink_%s" % phase, pct, message, pausable=False),
-                                  params={"meal": True}, accept_s=float(P["accept_s"]), cancel_s=float(P["cancel_s"]))
+                                  params=drink_params(item if action == str(P["action"]) else None, self.looked_at),
+                                  accept_s=float(P["accept_s"]), cancel_s=float(P["cancel_s"]))
         finally:
             if not self.ctx.cancelled():
                 self._reopen()
