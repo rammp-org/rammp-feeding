@@ -1788,6 +1788,8 @@ class Feeding(CapabilityEngine):
         self._last_target = target                               # (where it aimed: fork_wiggle's retries)
         if view is not None:
             view.aim(target)
+            target = self._piece_choice(view, target)
+            self._last_target = target
         step("acquire", 0.25, "Picking up the food" if view is None else wrist_view.AIMING)
         try:
             acquire(robot, arm, target, record.stage("acquire"))
@@ -1796,6 +1798,14 @@ class Feeding(CapabilityEngine):
         except (MoveError, RuntimeError, ValueError) as e:           # (refused before moving, or a guard's stop)
             self._fell_back("pickup_retry", "acquire", e, robot, arm)
         return False
+
+    def _piece_choice(self, view, target):
+        """The user's window to pick another piece on the wrist view (piece_choice.py, node.wrist_view.choose_s) ->
+        the target the fork goes for. No action's UI, choose_s 0, one piece: target as it was."""
+        if getattr(self, "_run_ui", None) is None:
+            return target
+        from rammp_feeding import piece_choice
+        return piece_choice.run(self, view, target)
 
     def _wrist_view(self, robot, arm):
         """This bite's wrist view (rammp_feeding/wrist_view.py), or None: node.wrist_view.use off, no action's UI, or

@@ -761,9 +761,10 @@ node:                           # the node's feed action (rammp_feeding/engine.p
   reply_retry: true             # the action server's goal and result responses sent again until the client's reply
   reply_retry_s: 10.0           # reader is matched, for up to this long (rammp_feeding/reply_retry.py); false: once, as rclpy
   wrist_view:                   # the wrist camera on the touchscreen while a bite is found and picked up (rammp_feeding/
-    use: true                   # wrist_view.py), in place_container's picker's style: the pieces tinted its green, a
-                                # yellow ring where the fork goes, no words in the picture (the panel says "Looking for
-                                # the food", "Going for this piece", "Over the piece", "Picking it up"); through the UI
+    use: true                   # wrist_view.py), in RAMMS's look: the pieces outlined blue, the one the fork goes for
+                                # gold (a gold ring where it lands once the camera moves), no words in the picture (the
+                                # panel says "Looking for the food", "Going for this piece", "Over the piece", "Picking
+                                # it up"); through the UI
                                 # bridge's engine overlay (RunUI.publish_overlay_image / show_overlay), closed before
                                 # the swing. Its own thread: the bite never waits on it
     rate_hz: 4.0                # frames sent a second (800 x 500 rgb8, place_container's size: ~4.8 MB/s on DDS)
@@ -771,6 +772,10 @@ node:                           # the node's feed action (rammp_feeding/engine.p
     crop: true                  # framed on the bowl (its rim as this meal read it, from the pose now); false: whole frame
     crop_margin: 0.35           # round the rim, this fraction of its radius
     ring_radius_m: 0.012        # the ring on the piece's top (about a 20-25 mm cube's)
+    choose_s: 3.0               # before the fork moves, this long to pick another piece (rammp_feeding/piece_choice.py):
+                                # a tap on a piece, or the stick (< > another, hold ^ go; inside meal_mode only, the
+                                # base held SHARED as meal.stick); a countdown on the picture. 0: the engine's piece at
+                                # once (as before)
 
 meal:                           # meal_mode (rammp_feeding/meal.py): eating and drinking as one action, from the food
                                 # container's menu or a drink's. Every key here is read with the default written here
