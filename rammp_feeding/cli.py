@@ -123,9 +123,10 @@ def home_tilt_cap(*ends) -> float | None:
     return None if cap is None or not any(max_step(q, home) <= float(cfg.motion.near_pose_deg) for q in ends) else float(cap)
 
 
-def detect(robot, arm, plan: bool = False, reuse: bool = False) -> None:
+def detect(robot, arm, plan: bool = False, reuse: bool = False, remeasure: bool = False) -> None:
     """To food_detect_start, the wrist camera centred on the bowl: on the first look's reading (coarse), then on the
-    bowl as the wrist camera measures it from there (fine)."""
+    bowl as the wrist camera measures it from there (fine). remeasure (start_meal's Re-scan bowl): that second look
+    always runs, never skipped for a trusted fork_look / meal look reading (scene_camera.skip_wrist_look)."""
     from rammp_feeding.scene_camera import refine, skip_wrist_look
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look: %s, %s)", *ws["bowl_xy"], ws["table_z"],
@@ -138,13 +139,14 @@ def detect(robot, arm, plan: bool = False, reuse: bool = False) -> None:
     # 2026-12-10 16:29, tip floor 0.300 = top 0.255 + 0.015 + bowl_centre_error_m 0.03 against the path's 0.299,
     # refused five times; the same reading one move later would have had 0.010 (perception.wrist_bowl_error_m).
     trusted = None
-    if not plan and not reuse and bool(cfg.get("perception.fork_look_bowl.trust_before_first_move", True)):
+    if not plan and not reuse and not remeasure and \
+            bool(cfg.get("perception.fork_look_bowl.trust_before_first_move", True)):
         trusted = skip_wrist_look()
     first = lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q()))  # noqa
     over_bowl(arm, first)
     if plan:
         return
-    if not reuse and trusted is None and skip_wrist_look() is None:
+    if not reuse and trusted is None and (remeasure or skip_wrist_look() is None):
         try:
             refine(robot, arm)
         except RuntimeError as e:
@@ -171,6 +173,8 @@ def detect(robot, arm, plan: bool = False, reuse: bool = False) -> None:
                     last_err = e2
             else:
                 raise last_err from None
+    if trusted is not None:                             # (nothing measured since the first move: food_detect_start
+        return                                          # for the same reading is where the arm is -- no second move)
     over_bowl(arm, lambda goal: arm.travel(goal, "to food_detect_start"))
 
 

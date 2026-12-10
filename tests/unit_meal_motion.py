@@ -399,5 +399,33 @@ class HandRelease(unittest.TestCase):
         self.assertEqual(saved[1], {"holding": False})                 # (out of the holder: cleared, as before)
 
 
+class Detect(unittest.TestCase):
+    """cli.detect: a trusted reading (skip_wrist_look) is one planned move, not two (note 15); remeasure (Re-scan
+    bowl) always runs the wrist camera's look (note 14)."""
+
+    def detect(self, trusted, remeasure=False):
+        from rammp_feeding import cli, scene_camera
+        travels, refined = [], []
+        arm = types.SimpleNamespace(travel=lambda q, l, **k: travels.append(l), q=lambda: [0.0] * 7)
+        with mock.patch.object(cli.scene, "workspace", lambda: dict(bowl_xy=[0.5, -0.2], table_z=0.155,
+                                                                    source="meal_look", when="now")), \
+                mock.patch.object(cli.scene, "overlook_joints", lambda arm: [0.0] * 7), \
+                mock.patch.object(cli, "home_tilt_cap", lambda *a: None), \
+                mock.patch.object(scene_camera, "skip_wrist_look", lambda: trusted), \
+                mock.patch.object(scene_camera, "refine", lambda robot, arm: refined.append(1)):
+            cli.detect(None, arm, remeasure=remeasure)
+        return travels, refined
+
+    def test_trusted_one_move(self):
+        self.assertEqual(self.detect("meal_look (wrist look skipped)"), (["to look at the bowl"], []))
+
+    def test_not_trusted_refined_then_centred(self):
+        self.assertEqual(self.detect(None), (["to look at the bowl", "to food_detect_start"], [1]))
+
+    def test_remeasure_refines_a_trusted_reading(self):
+        self.assertEqual(self.detect("meal_look (wrist look skipped)", remeasure=True),
+                         (["to look at the bowl", "to food_detect_start"], [1]))
+
+
 if __name__ == "__main__":
     unittest.main()

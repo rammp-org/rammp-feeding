@@ -932,7 +932,7 @@ class Feeding(CapabilityEngine):
                 try:
                     st = self._find_bowl(robot, arm, step, (0.2, 0.4),
                                          over=picked.get("home") is False,
-                                         seen=picked.get("bowl"))
+                                         seen=picked.get("bowl"), remeasure=bool(picked.get("remeasure")))
                     arm.hold(None)
                     picked = {}
                     state = "feed"
@@ -967,8 +967,8 @@ class Feeding(CapabilityEngine):
                 first_bite = False
                 if meal.pop("rescan_bowl", False):
                     self._meal = False
-                    picked = {}
-                    state = "find_bowl"
+                    picked = {"remeasure": True}         # (Re-scan bowl: the wrist camera's look again, never the
+                    state = "find_bowl"                  # same trusted reading, scene_camera.skip_wrist_look)
                     continue
                 state = "put_back"
 
@@ -1388,12 +1388,12 @@ class Feeding(CapabilityEngine):
         return fork_id
 
     def _find_bowl(self, robot, arm, step, pct: tuple[float, float], over: bool = False,
-                   seen: dict | None = None) -> dict:
+                   seen: dict | None = None, remeasure: bool = False) -> dict:
         """This meal's bowl: the scene camera's reading -- with none, this meal's pick's look from fork_look (seen:
         scene_camera.from_fork_look's), else where it is laid -- then the wrist camera's from over it
         (scene_state.json), the arm left at food_detect_start. Once a meal (start_meal, or the meal's first feed); every
         bite after it uses it. over: the arm still over the fork's holder (utensil.pick.then_home off), the move to the
-        bowl said so."""
+        bowl said so. remeasure: Re-scan bowl -- the wrist camera measures it again from over it (cli.detect)."""
         from rammp_feeding import record
         from rammp_feeding.cli import detect
         from rammp_feeding.scene_camera import locate
@@ -1403,7 +1403,7 @@ class Feeding(CapabilityEngine):
         step("detect", pct[1], "Taking the fork over the bowl" if over else "Looking at the bowl")
         from rammp_feeding import reach
         try:
-            detect(robot, arm)
+            detect(robot, arm, remeasure=remeasure)
         except reach.OutOfReach as e:
             if not self._fork_held():
                 raise

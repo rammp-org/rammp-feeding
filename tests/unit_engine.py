@@ -2033,6 +2033,16 @@ class BiteRecovery(unittest.TestCase):
             e._over_bowl_or_end(None, None)
 
 
+class RescanBowl(unittest.TestCase):
+    """eat.json note 14: Re-scan bowl measures the bowl again (the wrist camera's look), never the same trusted
+    reading."""
+
+    def test_rescan_bowl_measures_it_again(self):
+        got, _, log, _ = EatLegRecovery().run_meal(feeds=[{"bites": 0, "rescan_bowl": True}, {"bites": 1}])
+        finds = [x for x in log if isinstance(x, tuple) and x[0] == "find_bowl"]
+        self.assertEqual([f[2] for f in finds], [False, True])
+
+
 class MealLegToMenu(unittest.TestCase):
     """meal_mode (meal.leg_fail_to_menu, on): an eat leg whose state fails with the gripper empty -- the bowl out of
     reach after the fork was put back first (Snorlax 2026-12-10 16:29: 60 s on "Find bowl: failed" with the fork in its
