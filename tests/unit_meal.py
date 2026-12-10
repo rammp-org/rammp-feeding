@@ -623,16 +623,35 @@ class Run(unittest.TestCase):
         self.meal(["eat", "done_meal"]).run()
         self.assertEqual((self.in_meal_seen, self.drink_offered), (True, False))
 
-    def test_the_bowl_out_of_reach_in_the_eat_leg_is_said_on_the_menu_and_it_is_the_food_that_moves(self):
+    def test_the_bowl_out_of_reach_once_the_fork_was_picked_is_said_on_the_menu_and_it_is_the_food_that_moves(self):
         """The chair does not move once the meal has begun: no line-up, the eat leg ends and the menu says so."""
         e = _Error("bowl_out_of_reach", "the food at (0.900, 0.100) is out of the arm's reach from here", True)
         e.told = "Move closer, about 5 cm"
         self.eats = [e]
-        self.meal(["eat", "done_meal"]).run()
+        m = self.meal(["eat", "done_meal"])
+        eat = m.eat
+
+        def picked_then_fails():                             # (the fork picked, put back first, then the refusal)
+            self.engine._meal_picked = True
+            return eat()
+        m.eat = picked_then_fails
+        m.run()
         said = self.ui.asked[1][0]
         self.assertIn("The food is out of the arm's reach from here. Move the food nearer the arm, then tap Look again.", said)
         self.assertNotIn("chair", said)
         self.assertNotIn("closer", said)
+        self.assertTrue(m.began)
+
+    def test_the_bowl_out_of_reach_before_anything_was_picked_leaves_the_chair_free_to_move(self):
+        """Nothing picked up yet: the meal has not begun, so the user is told how to move closer (as on the first
+        menu) and the menu does not take the joystick."""
+        e = _Error("bowl_out_of_reach", "the food at (0.900, 0.100) is out of the arm's reach from here", True)
+        e.told = "Move closer, about 5 cm"
+        self.eats = [e]
+        m = self.meal(["eat", "done_meal"])
+        m.run()
+        self.assertIn("Move closer, about 5 cm, then tap Look again.", self.ui.asked[1][0])
+        self.assertFalse(m.began)
 
     def test_the_chair_driven_since_the_look_means_a_new_look_before_anything_is_picked(self):
         m = self.meal(["eat", "eat", "done_meal"])

@@ -293,6 +293,9 @@ class Meal:
         self.table_z = None
         self.looked_at = None
         self.out = dict(bites=0, drinks=0, sips=0, rounds=0)
+        self.began = False                                   # the fork or a drink was picked up: the chair stays put
+        if engine is not None:
+            engine._meal_picked = False                      # (set by the eat leg's pick, for this action)
 
     # ------------------------------------------------------------------ the look
     def look(self) -> None:
@@ -423,7 +426,7 @@ class Meal:
         P = M()
         poll_s = float(cfg.node.feed_wait_poll_s)
         live = self.rgb is not None and getattr(self.ui, "connected", None) is not False
-        began = self.out["rounds"] > 0
+        began = self.began
         session = self._menu_session(began) if live else None
         rate = float(dict(cfg.get("meal.view", {}) or {}).get("rate_hz", 4.0) or 4.0)
         view = (_Still(self.ui, 1.0 / max(0.5, rate), draw=session.frame) if session is not None else
@@ -567,7 +570,8 @@ class Meal:
         from rammp_feeding.arm import MoveError
         from rammp_feeding.ros import RobotError
         P = M()
-        note, default, nxt, relook = "", "eat", start, True
+        note, default, nxt, relook, auto_drink = "", "eat", start, True, False
+        self.began = bool(start)                             # (resumed holding the fork or the cup: begun already)
         while True:
             self.ctx.checkpoint()
             if not nxt:
@@ -575,13 +579,30 @@ class Meal:
                     try:
                         self.look()
                         relook = False
-                    except (MoveError, RobotError, FileNotFoundError) as e:
-                        if self.looked_at is None:           # (no look yet: the action's failure, nothing held)
-                            raise
+                    except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
+                        if self.looked_at is None or isinstance(e, EngineError):   # (no look yet, or the cup held:
+                            raise                            # the action's failure, nothing moved)
                         log.warning("  [meal_mode] the look failed (%s): the menu with the last look's items", e)
                         note = (note + " " if note else "") + "I couldn't look at the table again."
                 nxt = self.choose(default, note)
                 note = ""
+            if nxt.startswith("drink:") and auto_drink:       # (Have a drink between bites: the fork is back, the arm
+                auto_drink = False                           # over its holder -- the look again from meal_look first,
+                try:                                         # so the drink is measured now and gone to from there)
+                    self.look()
+                    relook = False
+                    drinks = [i for i in self.items if i.role == "drink"]
+                    nxt = "drink:%s" % drinks[0].instance_id if len(drinks) == 1 else ""
+                    if not nxt:
+                        note = ("I can't see the drink any more." if not drinks else "")
+                except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
+                    if isinstance(e, EngineError):
+                        raise
+                    log.warning("  [meal_mode] the look before the drink failed (%s): the menu", e)
+                    note, nxt = "I couldn't look at the table again.", ""
+                if not nxt:
+                    default = "drink"
+                    continue
             if nxt == "look":
                 nxt, relook = "", True
                 continue
@@ -598,15 +619,17 @@ class Meal:
                 try:
                     r = self.eat()
                 except (EngineError, MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
+                    self.began = self.began or bool(getattr(self.engine, "_meal_picked", False))
                     if self.engine._fork_held():             # (the fork in the hand: start_meal's failure, as it is)
                         raise
-                    note = (out_of_reach_text(getattr(e, "told", "") or "", began=True)
+                    note = (out_of_reach_text(getattr(e, "told", "") or "", began=self.began)
                             if "bowl_out_of_reach" in (getattr(e, "code", ""), getattr(e, "error_code", ""))
                             else "The eating part ended early: %s" % brief(e))
                     log.warning("  [meal_mode] the eat leg failed with the gripper empty (%s): back to the menu", e)
                     record.event("meal_leg_failed", leg="eat", message=str(e)[:500])
                     nxt, default, relook = "", "eat", True
                     continue
+                self.began = True
                 self.out["bites"] += int(r.get("bites", 0) or 0)
                 self.out["bowl_empty"] = bool(r.get("bowl_empty")) or self.out.get("bowl_empty", False)
                 if not r.get("put_down"):                    # (the pick stopped part way: nothing held)
@@ -619,6 +642,7 @@ class Meal:
                 nxt = ("drink:%s" % drinks[0].instance_id
                        if r.get("drink") and len(drinks) == 1 and self.drinks is not None and not self.drinks.why_not()
                        else "")
+                auto_drink = bool(nxt)
                 continue
             held = nxt == "drink"                            # (the cup already in the gripper: its sips, its put-down)
             iid = nxt.partition(":")[2]
@@ -626,6 +650,7 @@ class Meal:
             try:
                 got = self.drink(iid, held=held)
                 pay = got["payload"]
+                self.began = True                            # (its arm moved: the chair stays put from here)
                 if got["status"] == SUCCESS:
                     self.out["drinks"] += 1
                     self.out["sips"] += int(pay.get("sips", 1 if pay.get("sip_given") else 0) or 0)
@@ -641,6 +666,14 @@ class Meal:
                 log.warning("  [meal_mode] %s", note)
                 nxt, default = "", "eat"
                 continue
+            if got["status"] != SUCCESS and engine_mod.cup_held() and not held:
+                first = got                                  # (failed holding the cup, e.g. the sip refused with it back
+                log.warning("  [meal_mode] the drink ended holding the cup (%s): its put-down", got["error_code"])
+                try:                                         # at its hold: put down once, by the drinking engine)
+                    self.drink("", held=True, action=str(P["drink"]["put_down_action"]))
+                except DrinkRefused as e:
+                    log.warning("  [meal_mode] the cup's put-down was refused (%s)", e)
+                got, pay = first, first["payload"]
             if got["status"] != SUCCESS:
                 if engine_mod.cup_held():                    # (failed holding the cup: its own panel said so)
                     e = EngineError(got["error_code"] or "delivery_failed",

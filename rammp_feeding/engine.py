@@ -331,6 +331,7 @@ class Feeding(CapabilityEngine):
         self._in_meal = False                                # meal_mode's eat leg: the chair stays put (no line-up)
         self._meal_drink = False                             # ... and Have a drink is on the bite question
         self._meal_world = None                              # meal_mode: the world state with its look's items in it
+        self._meal_picked = False                            # meal_mode: the fork was picked up in this action
         self._meal_holder = None                             # meal_mode: the look's fork holder (x, y, top z): the pick's
                                                              # close look (meal.pick_direct)
         self._drinks = None                                  # meal.DrinkEngine: the drinking engine's action server
@@ -801,6 +802,7 @@ class Feeding(CapabilityEngine):
                 try:
                     picked = self._fork(robot, arm, "pick_up_fork", ctx, step,
                                         check_bowl=lambda b: self._check_fork_look_bowl(arm, b, step=step))
+                    self._meal_picked = True                # (meal_mode: eating has begun -- the chair stays put)
                 except align.BowlPrePickOutOfReach as e:
                     self._meal_stays_put(e.xy, getattr(e, "told", "") or "")
                     log.warning("  [start_meal] wrist-measured bowl at (%.3f, %.3f) is out of reach (empty gripper) "
