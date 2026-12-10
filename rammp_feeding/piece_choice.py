@@ -118,7 +118,7 @@ class Window:
                 if self.choice.moved(s):
                     deadline = now + self.seconds
             if g is not None:
-                self.event("piece_choice", kind=g.kind, piece=g.key, by=g.by)
+                self.event("piece_choice", gesture=g.kind, piece=g.key, by=g.by)
                 if g.kind == stick.CONFIRM:
                     why = g.by
                     break

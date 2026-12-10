@@ -264,7 +264,7 @@ class Menu:
             g = self.choice.tap(tap) if tap is not None else self.choice.stick(sample, now)
             self._show(countdown=self.choice.countdown(now) if ours else None)
             if g is not None:
-                self.event("meal_select", kind=g.kind, item=g.key, by=g.by)
+                self.event("meal_select", gesture=g.kind, item=g.key, by=g.by)
                 if g.kind == stick.EXIT:
                     log.info("  [meal_mode] the stick held back: Done")
                     return "done_meal"
