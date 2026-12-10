@@ -481,6 +481,7 @@ class Run(unittest.TestCase):
         patches = [mock.patch.object(meal.Meal, "look", look),
                    mock.patch.object(meal, "release_panel", lambda engine: self.log.append("panel released")),
                    mock.patch("rammp_feeding.engine.cup_held", lambda: self.cup[0]),
+                   mock.patch("rammp_feeding.fork._home", lambda robot, arm: self.log.append("home")),
                    mock.patch("rammp_feeding.food_check.crops", types.SimpleNamespace(stop=lambda: None))]
         for p in patches:
             p.start()
@@ -498,7 +499,8 @@ class Run(unittest.TestCase):
         with setting({"meal.look_after_leg": False, "meal.direct_moves": False}):
             out = self.meal(["eat", "drink:meal_drink_1", "eat", "done_meal"]).run()
         self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "eat", "eat"])    # (one look a meal)
-        self.assertEqual(out, dict(bites=4, drinks=1, sips=2, rounds=3, bowl_empty=False, put_down=True))
+        self.assertEqual(out, dict(bites=4, drinks=1, sips=2, rounds=3, bowl_empty=False, home=True, put_down=True))
+        self.assertEqual(self.log[-1], "home")               # (Done: the arm home, off the table)
         self.assertTrue(self.in_meal_seen)                   # (the chair stays put: no line-up in the eat leg)
         self.assertTrue(self.drink_offered)                  # (Have a drink is on the bite question)
         self.assertFalse(self.engine._in_meal or self.engine._meal_drink)
@@ -694,7 +696,7 @@ class Run(unittest.TestCase):
 
     def test_no_screen_the_look_then_done(self):
         out = self.meal([], connected=False).run()
-        self.assertEqual(self.log, ["look"])
+        self.assertEqual(self.log, ["look", "step home", "home"])   # (no screen: the look, then Done -- the arm home)
         self.assertEqual((out["bites"], out["drinks"], out["put_down"]), (0, 0, True))
 
     def test_look_again_looks_again(self):

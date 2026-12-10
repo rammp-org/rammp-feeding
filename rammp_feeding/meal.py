@@ -686,7 +686,26 @@ class Meal:
                 relook = True
             relook = relook or self._look_after_leg(P)
             nxt, default = "", "eat"
+        self.out["home"] = self._end_home()
         return dict(self.out, put_down=True)
+
+    def _end_home(self) -> bool | None:
+        """Done: the arm home (cli.home), out of the user's way and off the table -- with meal.direct_moves no leg ends
+        there, and the menu stands at meal_look. meal.end_home false: left at the look (None). Best effort: a refused
+        way home is said in the log and the result (False), the meal still ends well -- the gripper is empty."""
+        if not bool(cfg.get("meal.end_home", True)):
+            return None
+        from rammp_feeding import fork
+        from rammp_feeding.arm import MoveError
+        from rammp_feeding.ros import RobotError
+        try:
+            robot, arm = self._get()
+            self.step("home", 0.95, "Going home")
+            fork._home(robot, arm)
+            return True
+        except (MoveError, RobotError, RuntimeError, OSError) as e:
+            log.warning("  [meal_mode] the arm did not go home at the meal's end (%s): left where it is", e)
+            return False
 
 
 def brief(e: Exception, n: int = 140) -> str:

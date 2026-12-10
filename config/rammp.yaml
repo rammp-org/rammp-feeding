@@ -799,6 +799,7 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
                                 # with nothing held (Snorlax 2026-12-10). false: the panel, as start_meal has it
   pick_direct: true             # the fork's pick aimed from the look's fork holder (utensil.pick.near_look): a close look
                                 # over it from meal_look, fork_look only where that fails. false: via fork_look always
+  end_home: true                # Done: the arm goes home (off the table, out of the way); false: left at meal_look
   direct_moves: true            # the eat leg starts and ends at meal_look: the pick and the put-back skip the move home
                                 # (feeding_start), the arm going from over the empty holder straight back to meal_look.
                                 # false: home after each, as start_meal has it
