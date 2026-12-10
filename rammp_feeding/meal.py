@@ -44,7 +44,7 @@ DRINK_BUTTON = {"button_id": "drink", "label": "Have a drink"}
 LOOK_BUTTON = {"button_id": "look", "label": "Look again"}
 DONE_BUTTON = {"button_id": "done_meal", "label": "Done"}
 STOP_BUTTON = {"button_id": "stop", "label": "Stop"}            # capability_ui's (RunUI.ask adds it; send() does not)
-DEFAULTS = dict(idle_s=600.0, look_each_round=False, pick_direct=True, look_after_leg=True, direct_moves=True,
+DEFAULTS = dict(idle_s=600.0, look_each_round=False, pick_direct=True, look_after_leg=False, direct_moves=True,
                 drink=dict(engine="drinking", action="drink", held_action="give_sip", put_down_action="put_down_drink",
                            accept_s=10.0, cancel_s=30.0, front_bias_frac=0.5,
                            classes=["drink cup", "cup", "mug"]))
@@ -300,15 +300,35 @@ class Meal:
 
     # ------------------------------------------------------------------ the look
     def look(self) -> None:
+        """The arm to the look's pose and the table looked at: SAM3, the items measured. The first look, Look again,
+        the chair driven, a leg that failed -- not after a leg that went well (back_to_look: the items remembered)."""
         from rammp_feeding import record
-        self._no_cup("look at the table")
-        robot, arm = self._get()
-        q, name = meal_look.joints()
-        self.step("meal_look", 0.05, "Looking at the table")
+        robot, arm = self._to_look("Looking at the table")
         self.engine._meal_world = None                       # (the tracker's own, for where the bowl was tapped)
         food_xy = self.engine._live_tracked_xy(robot, self.ctx, ["food container", "food"], max_age_s=15.0)
         if food_xy is None and cfg.workspace.get("bowl_centre_m", None) is not None:
             food_xy = [float(v) for v in cfg.workspace.bowl_centre_m]
+        got = meal_look.look(robot, arm, record.here(), food_xy=food_xy)
+        self.items, self.rgb, self.table_z, self.looked_at = got["items"], got["rgb"], got["table_z"], got["t"]
+        self.out["items"] = [i.brief() for i in self.items]
+        self.eat_why = self._food_reach(arm)
+        self.chair_at_look = self._chair_total()
+
+    def back_to_look(self) -> None:
+        """After a leg that went well: the arm back at the look's pose, nothing looked at again. The items are the
+        last look's: the chair has not moved (run checks it before every leg), the fork is back in its holder and the
+        drink was set down where it was picked up. The menu's picture is that look's too. What was moved by hand
+        meanwhile: Look again; a drink no longer where it was is found by the drinking engine's own close look."""
+        self._to_look("Going back to the menu")
+        log.info("  [meal_mode] back at the look's pose: its %d item(s) kept, no look (the chair has not moved)",
+                 len(self.items))
+
+    def _to_look(self, say: str):
+        """The empty gripper to the look's pose -> (robot, arm)."""
+        self._no_cup("look at the table")
+        robot, arm = self._get()
+        q, name = meal_look.joints()
+        self.step("meal_look", 0.05, say)
         from rammp_feeding import fork
         if fork.used():                                      # the empty gripper as the fork's own look takes it there
             fork.recover(robot, arm)                         # (a pick that failed with the fingers in the opening,
@@ -321,11 +341,7 @@ class Meal:
             log.info("  meal look: %s is not captured (rammp capture %s): looking from %s", meal_look.L()["pose"],
                      meal_look.L()["pose"], name)
         arm.travel(q, "to %s" % name)
-        got = meal_look.look(robot, arm, record.here(), food_xy=food_xy)
-        self.items, self.rgb, self.table_z, self.looked_at = got["items"], got["rgb"], got["table_z"], got["t"]
-        self.out["items"] = [i.brief() for i in self.items]
-        self.eat_why = self._food_reach(arm)
-        self.chair_at_look = self._chair_total()
+        return robot, arm
 
     def _food_reach(self, arm) -> str:
         """"" where the arm reaches the look's food from here (start_meal's own check: align's reach map), else what
@@ -378,9 +394,9 @@ class Meal:
 
     @staticmethod
     def _look_after_leg(P: dict) -> bool:
-        """The look again after a leg that ended well: meal.look_after_leg, or meal.direct_moves (the eat leg then ends
-        over the fork's holder, not at feeding_start: the arm back to meal_look before the menu)."""
-        return bool(P.get("look_after_leg")) or bool(cfg.get("meal.direct_moves", True))
+        """The look taken again (SAM3) after a leg that ended well: meal.look_after_leg (off: the arm goes back to the
+        look's pose and the last look's items are kept -- nothing in the scene moved but by the arm itself)."""
+        return bool(P.get("look_after_leg"))
 
     # ------------------------------------------------------------------ the menu
     def _menu_session(self, began: bool):
@@ -606,15 +622,23 @@ class Meal:
         from rammp_feeding.arm import MoveError
         from rammp_feeding.ros import RobotError
         P = M()
-        note, default, nxt, relook, auto_drink = "", "eat", start, True, False
+        note, default, nxt, relook, auto_drink, away = "", "eat", start, True, False, False
         self.began = bool(start)                             # (resumed holding the fork or the cup: begun already)
         while True:
             self.ctx.checkpoint()
             if not nxt:
+                if not (relook or P["look_each_round"]) and away:   # (a leg went well: back to the pose, the
+                    try:                                     # items remembered -- no SAM3)
+                        self.back_to_look()
+                        away = False
+                    except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
+                        if isinstance(e, EngineError):
+                            raise
+                        log.warning("  [meal_mode] the arm did not get back to the look's pose (%s): the menu", e)
                 if relook or P["look_each_round"]:
                     try:
                         self.look()
-                        relook = False
+                        relook = away = False
                     except (MoveError, RobotError, RuntimeError, OSError, ValueError) as e:
                         if self.looked_at is None or isinstance(e, EngineError):   # (no look yet, or the cup held:
                             raise                            # the action's failure, nothing moved)
@@ -622,11 +646,13 @@ class Meal:
                         note = (note + " " if note else "") + "I couldn't look at the table again."
                 nxt = self.choose(default, note)
                 note = ""
-            if nxt.startswith("drink:") and auto_drink:       # (Have a drink between bites: the fork is back, the arm
-                auto_drink = False                           # over its holder -- the look again from meal_look first,
-                try:                                         # so the drink is measured now and gone to from there)
+            if nxt.startswith("drink:") and auto_drink and not relook:   # (Have a drink between bites, the scene
+                auto_drink = False                           # remembered: from over the fork's holder straight to it)
+            if nxt.startswith("drink:") and auto_drink:       # (meal.look_after_leg, or the leg left a look owed: the
+                auto_drink = False                           # look again from meal_look first, the drink measured now
+                try:                                         # and gone to from there)
                     self.look()
-                    relook = False
+                    relook = away = False
                     drinks = [i for i in self.items if i.role == "drink"]
                     nxt = "drink:%s" % drinks[0].instance_id if len(drinks) == 1 else ""
                     if not nxt:
@@ -673,7 +699,8 @@ class Meal:
                 elif r.get("bowl_empty"):
                     note = "The bowl is empty."
                 default = "drink"
-                relook = relook or self._look_after_leg(P)           # (meal.direct_moves: the arm over the holder)
+                relook = relook or self._look_after_leg(P)
+                away = True                                  # (meal.direct_moves: the arm is over the fork's holder)
                 drinks = [i for i in self.items if i.role == "drink"]
                 nxt = ("drink:%s" % drinks[0].instance_id
                        if r.get("drink") and len(drinks) == 1 and self.drinks is not None and not self.drinks.why_not()
@@ -721,6 +748,7 @@ class Meal:
                 record.event("meal_leg_failed", leg="drink", error_code=got["error_code"], payload=pay)
                 relook = True
             relook = relook or self._look_after_leg(P)
+            away = True                                      # (the drinking engine left the arm where its way back ended)
             nxt, default = "", "eat"
         self.out["home"] = self._end_home()
         return dict(self.out, put_down=True)

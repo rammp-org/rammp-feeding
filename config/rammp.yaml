@@ -803,9 +803,10 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
   direct_moves: true            # the eat leg starts and ends at meal_look: the pick and the put-back skip the move home
                                 # (feeding_start), the arm going from over the empty holder straight back to meal_look.
                                 # false: home after each, as start_meal has it
-  look_after_leg: true          # the look taken again after every leg (the arm back at meal_look, the items where they
-                                # are now); false: only after a failed one. On whatever this says with direct_moves on
-                                # (the arm is not left over the holder through the menu)
+  look_after_leg: false         # false: after a leg that went well the arm goes back to meal_look and the last look's
+                                # items are kept (no SAM3: the chair has not moved, the fork is back, the drink was set
+                                # down where it stood); the look is taken again at Look again, after a failed leg, or
+                                # once the chair was driven. true: the look taken again after every leg
   look:                         # its look (rammp_feeding/meal_look.py): the wrist camera from a high pose over the table
                                 # finds the food's container, the fork's holder and the drinks -- the scene camera sees
                                 # them in a line and loses the ones behind

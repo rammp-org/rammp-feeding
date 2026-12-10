@@ -482,6 +482,7 @@ class Run(unittest.TestCase):
             self.log.append("look")
             m.items, m.rgb, m.table_z, m.looked_at = list(self.items), None, TZ, 1.0
         patches = [mock.patch.object(meal.Meal, "look", look),
+                   mock.patch.object(meal.Meal, "back_to_look", lambda m: self.log.append("back")),
                    mock.patch.object(meal, "release_panel", lambda engine: self.log.append("panel released")),
                    mock.patch("rammp_feeding.engine.cup_held", lambda: self.cup[0]),
                    mock.patch("rammp_feeding.fork._home", lambda robot, arm: self.log.append("home")),
@@ -682,15 +683,27 @@ class Run(unittest.TestCase):
         self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "look", "eat"])
         self.assertIn("The chair moved, so I looked at the table again.", self.ui.asked[1][0])
 
-    def test_the_look_is_taken_again_after_every_leg(self):
-        # meal.direct_moves (on): the eat leg ends over the fork's holder (no feeding_start): the arm back to meal_look
-        # and the look retaken there before the menu, after a drink too (meal.look_after_leg)
+    def test_after_a_leg_that_went_well_the_arm_goes_back_to_the_pose_and_the_scene_is_remembered(self):
+        # the chair has not moved, the fork is back, the drink was set down where it stood: no SAM3 again -- the arm
+        # back at meal_look before the menu, the last look's items kept; meal.look_after_leg: the look again
         self.meal(["eat", "drink:meal_drink_1", "done_meal"]).run()
-        self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "eat", "look", "look"])
+        self.assertEqual([x for x in self.log if x in ("look", "eat", "back")], ["look", "eat", "back", "back"])
         self.log.clear()
-        with setting({"meal.look_after_leg": False}):         # (direct_moves alone: still back to the look)
+        with setting({"meal.look_after_leg": True}):
+            self.meal(["eat", "drink:meal_drink_1", "done_meal"]).run()
+        self.assertEqual([x for x in self.log if x in ("look", "eat", "back")], ["look", "eat", "look", "look"])
+
+    def test_have_a_drink_between_bites_goes_from_the_holder_straight_to_the_remembered_drink(self):
+        self.eats = [{"bites": 1, "put_down": True, "drink": True}]
+        self.meal(["eat", "done_meal"]).run()
+        self.assertEqual([x for x in self.log if x in ("look", "eat", "back")], ["look", "eat", "back"])   # (back: after
+        self.assertEqual(self.drinks.calls[0]["params"]["drink"]["instance_id"], "meal_drink_1")       # the drink)
+        self.log.clear()
+        self.setUp()
+        self.eats = [{"bites": 1, "put_down": True, "drink": True}]
+        with setting({"meal.look_after_leg": True}):          # (the look first, then the drink measured there)
             self.meal(["eat", "done_meal"]).run()
-        self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "eat", "look"])
+        self.assertEqual([x for x in self.log if x in ("look", "eat", "back")], ["look", "eat", "look", "look"])
 
     def test_the_activates_selection_is_back_after_the_eat_leg(self):
         selection.keep("bowl_7", {"objects": {"bowl_7": {"perception_class": "food container"}}})

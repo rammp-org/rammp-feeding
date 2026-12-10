@@ -219,8 +219,10 @@ a robot.
    `utensil.pick.near_look`), not up to `fork_look`. The opening is read there with the fork-holder model, and the
    pick goes to `fork_look` as before when that pose is out of reach, refused, or no opening is found. The pick and
    the put-back go nowhere near `feeding_start` (`meal.direct_moves`): after the put-back the arm goes from over the
-   empty holder straight back to `meal_look`, and the look is taken again there after every leg
-   (`meal.look_after_leg`). An eat leg that fails with the gripper empty goes straight back to the menu with one line
+   empty holder straight back to `meal_look`, and the last look's items are kept: no SAM 3 again after a leg that
+  went well (the chair has not moved, the fork is back, the drink was set down where it stood). The look is taken
+  again at **Look again**, after a leg that failed, or once the chair was driven (`meal.look_after_leg: true`: after
+  every leg). An eat leg that fails with the gripper empty goes straight back to the menu with one line
    saying what happened (`meal.leg_fail_to_menu`), not `start_meal`'s recovery panel. And, with a drink to give, the
    between-bites question has **Have a drink** beside Done eating, which puts the fork back and goes straight to the
    drink (several drinks: to the menu).
