@@ -854,13 +854,14 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
                                 # process, still
   stick:                        # selecting with the joystick (rammp_feeding/stick.py): only while the base is SHARED and
                                 # ours, as fridge peering holds it (/base/acquire_control, DriveCommand SHARED; the MIB
-                                # then drives on nobody's stick: the chair stays still). After the meal's first leg the
-                                # base is let go to IDLE (DISABLE: the chair does not drive while eating; re-enabled at
-                                # the HMI); Done hands driving back (the stick centred, then ENABLE)
+                                # then drives on nobody's stick: the chair stays still). One hold per meal, kept across
+                                # its legs and menus; let go at the action's end: Done hands driving back (the stick
+                                # centred, then ENABLE), a failure or a cancel leaves it IDLE (re-enabled at the HMI)
     use: true                   # false: taps and the panel only
     topic: /rammp/joystick/xy_twist
     confirm_hold_s: 0.8         # the stick held forward this long: the chosen item's button (Eat, its drink's)
     exit_hold_s: 1.5            # held back this long: Done
+    hand_back_wait_s: 10.0      # Done: the stick centred within this, else driving is left off (IDLE, said on the panel)
     base:
       owner_id: feeding
       enter_timeout_s: 3.0      # no SHARED within this: the stick does not select (taps and the panel do)

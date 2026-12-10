@@ -9,9 +9,10 @@
             button follows it (the panel sent again); a tap on the selected item, or the stick held forward, is its
             button (Eat for the food, that drink's for a drink); the stick held back is Done. The stick only while
             the base is SHARED and ours (stick.Hold: never before the meal's first leg with the food out of reach --
-            the user may have to drive closer then); the camera tilts toward a new selection (meal_tilt.Tilter) and is
-            back at the look's joints before the menu returns. close() lets the base go: driving handed back for Done
-            (and Look again before the first leg), else left still (IDLE)
+            the user may have to drive closer then); the camera tilts toward the selection (meal_tilt.Tilter, the
+            default one as the menu opens) and is back at the look's joints before Eat, a drink or Look again (not
+            before Done, a failure or a cancel: the tilt just stops there). The base's hold is the meal's (stick.Hold,
+            on the engine): the menu reads it, never lets it go (stick.end_meal at the action's end)
 
 Falls back to today's menu (RunUI.ask, a tap rings an item) wherever the UI has no RunUI wait to poll (the tests' fake
 UI): Menu.usable().
@@ -35,7 +36,9 @@ POLL_S = 0.05                                               # the UI's events an
 RIPPLE_S = 0.5
 STICK_TEXT = "Joystick: left or right to choose, hold forward to go, hold back for Done."
 TAP_TEXT = "Tap a food or drink in the picture to choose it, tap it again to go."
-LET_GO_TEXT = "Let go of the joystick to drive."
+LET_GO_TEXT = stick.LET_GO_TEXT
+STARTING_TEXT = "Starting..."
+GO_ON = ("eat", "look")                                     # (and drink:<id>: the menu's results that move the arm on)
 
 
 def button_for(item, ids) -> str | None:
@@ -85,7 +88,7 @@ class Picture:
         self.layout = meal_view.layout_of(rgb.shape, meal_view.Overlay(crop=self.crop), self.height)
 
     def overlay(self, selected=None, t: float = 0.0, stick: bool = False, buttons=(), countdown=None, ripple=None,
-                sparkle: bool = True):
+                sparkle: bool = True, starting: bool = False):
         """selected: an item's instance_id; buttons: the panel's (a food or drink without one is drawn plain, "too
         far" where it is the food); countdown: (stick.CONFIRM or EXIT, fraction); ripple: ((u, v) source px, phase,
         hit)."""
@@ -106,7 +109,9 @@ class Picture:
             title = ("%s  %d of %d" % (words[k], order.index(selected) + 1, len(order)) if selected in order
                      else words[k])
         hints, message, cd = (), "", None
-        if countdown is not None:
+        if starting:                                         # (the choice taken: no hints, nothing more to do here)
+            message = STARTING_TEXT
+        elif countdown is not None:
             what = self.found[k].role if k is not None else ""
             cd = (("Hold ^ to eat" if what == "food" else "Hold ^ to drink") if countdown[0] == stick_confirm()
                   else "Hold v for Done", countdown[1])
@@ -151,27 +156,26 @@ class Menu:
     None; allow_stick: the stick may be taken (meal.stick.use, and not before the first leg with the food out of
     reach); tilter: meal_tilt.Tilter (started) or None; record_event(name, **kw): the run record's."""
 
-    def __init__(self, ui, ctx, found: list, rgb: np.ndarray, node_stick=None, allow_stick: bool = False,
-                 tilter=None, began: bool = False, P: dict | None = None, record_event=None, clock=time.monotonic,
-                 sleep=time.sleep, worker: bool = True):
+    def __init__(self, ui, ctx, found: list, rgb: np.ndarray, hold=None, tilter=None, began: bool = False,
+                 P: dict | None = None, record_event=None, clock=time.monotonic, sleep=time.sleep, worker: bool = True):
         self.ui, self.ctx, self.found = ui, ctx, list(found)
         self.pic = Picture(rgb, self.found)
         self.P = dict(stick.DEFAULTS, **(P or {}))
         self.began, self.tilter = bool(began), tilter
         self.clock, self.sleep = clock, sleep
         self.event = record_event or (lambda *a, **k: None)
-        self.hold = stick.Hold(node_stick if allow_stick else None, ctx.cancelled, now=clock)
-        if allow_stick:
-            self.hold.start()
         self.choice = stick.Choice([], P=self.P, exits=True)
         self.chosen = ""                                     # the item a tap or the stick chose (menu()'s chosen)
         self._lock = threading.Lock()
-        self._state = dict(selected=None, buttons=(), countdown=None, ripple=None, stick=False)
+        self._state = dict(selected=None, buttons=(), countdown=None, ripple=None, stick=False, starting=False)
         self._tap = None
         self._t0 = clock()
+        self.last_input = self._t0                           # (a tap, a step, a selection: the idle timer's start)
         self._last_draw = None
         self.worker = bool(worker)
         self.renderer = meal_view.Renderer.get() if worker else None
+        self.hold = hold if hold is not None else stick.Hold(None, ctx.cancelled, now=clock)   # (last: nothing
+        self.closed = False                                                                   # started above)
 
     @staticmethod
     def usable(ui) -> bool:
@@ -192,12 +196,13 @@ class Menu:
             ripple = (xy, ph, hit) if 0.0 <= ph < 1.0 else None
         cd = s["countdown"] and round(s["countdown"][1], 1)
         key = (s["selected"], tuple(b["button_id"] for b in s["buttons"]), cd,
-               ripple and round(ripple[1], 1), s["stick"])
+               ripple and round(ripple[1], 1), s["stick"], s["starting"])
         if not animated and key == self._last_draw:
             return None
         self._last_draw = key
         return self.pic.draw(worker=self.worker, selected=s["selected"], t=t, stick=s["stick"], buttons=s["buttons"],
-                             countdown=s["countdown"], ripple=ripple, sparkle=animated)
+                             countdown=None if s["starting"] else s["countdown"], ripple=ripple, sparkle=animated,
+                             starting=s["starting"])
 
     def _show(self, **kw) -> None:
         with self._lock:
@@ -233,12 +238,15 @@ class Menu:
         said_stick = self.hold.ours()
         self._send(text, buttons, said_stick)
         self._show(selected=self.choice.selected, buttons=tuple(buttons), stick=said_stick)
+        if self.tilter is not None and self.choice.selected:   # (the default, gold as it opens: looked at too)
+            self.tilter.aim(self.choice.selected)
         wanted = {b["button_id"] for b in buttons}
         deadline = self.clock() + float(timeout_s)
         refresh = self.clock() + 1.0
         while True:
             got = self.ui._wait(wanted, 0.0, on_image_tap=self._on_tap)   # (one poll: Stop and a cancel as ever)
             if got in wanted:
+                self.last_input = self.clock()
                 return got
             now = self.clock()
             ours = self.hold.ours()
@@ -250,6 +258,8 @@ class Menu:
                     self.choice.disarm()
             tap, self._tap = self._tap, None
             sample = self.hold.sample(now) if ours else None       # (never the stick unless the base is ours)
+            if tap is not None or self.choice.moved(sample):
+                self.last_input = now                          # (anything the user does: the idle timer again)
             g = self.choice.tap(tap) if tap is not None else self.choice.stick(sample, now)
             self._show(countdown=self.choice.countdown(now) if ours else None)
             if g is not None:
@@ -286,30 +296,27 @@ class Menu:
 
     # ---- the end
     def close(self, result: str) -> str:
-        """The camera back at the look's joints (not after a cancel), then the base let go: -> how ("enabled",
-        "idle", ...). Never raises."""
-        cancelled = bool(self.ctx.cancelled())
-        if self.tilter is not None:
+        """The menu's end. Eat, a drink or Look again: the picture says the choice was taken (the chosen one gold,
+        "Starting..."), then the camera back at the look's joints. Done, a failure or a cancel: the tilt stopped where
+        it is, no move (the action ends, or is failing). The base's hold is not touched (the meal's: stick.end_meal).
+        -> what the camera did. Never raises; once."""
+        if self.closed:
+            return ""
+        self.closed = True
+        go_on = (result in GO_ON or str(result).startswith("drink:")) and not self.ctx.cancelled()
+        if go_on:
+            self._show(starting=True, countdown=None)
             try:
-                self.tilter.centre()
-            except Exception as e:  # noqa: BLE001
-                log.warning("  [meal_mode] the camera was not brought back to the look (%s: %s)", type(e).__name__, e)
-        how = "idle" if cancelled else stick.release_how(result, self.began)
-        said = []
-
-        def on_wait():
-            if not said:
-                said.append(1)
-                try:
-                    self.ui.send(LET_GO_TEXT, [STOP_BUTTON])
-                except Exception:  # noqa: BLE001
-                    pass
+                self.ui.send(STARTING_TEXT, [STOP_BUTTON], title="Meal")
+            except Exception:  # noqa: BLE001
+                pass
+        if self.tilter is None:
+            return "no tilt"
         try:
-            got = self.hold.release(how, on_wait)
+            if go_on:
+                return "centred" if self.tilter.centre() else "not centred"
+            self.tilter.stop()
+            return "stopped"
         except Exception as e:  # noqa: BLE001
-            got = "release failed: %s" % e
-            log.warning("  [meal_mode] the base: %s", got)
-        if self.hold.ns is not None:
-            self.event("meal_base", after=result, how=how, got=got)
-            log.info("  [meal_mode] the base after %s: %s", result, got)
-        return got
+            log.warning("  [meal_mode] the camera was not brought back to the look (%s: %s)", type(e).__name__, e)
+            return "failed"

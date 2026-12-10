@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 import unittest
+from unittest import mock
 
 import fixture  # noqa: F401  (the test site: before rammp_feeding is imported)
 import numpy as np
@@ -104,16 +106,58 @@ class TheChoice(unittest.TestCase):
         self.assertEqual(got, [])
 
 
-class TheBase(unittest.TestCase):
-    def test_release_how(self):
-        self.assertEqual(stick.release_how("done", True), "hand_back")
-        self.assertEqual(stick.release_how("done", False), "hand_back")
-        self.assertEqual(stick.release_how("look", False), "hand_back")
-        for choice in ("look", "eat", "drink:cup_1", "failed", "cancelled"):
-            self.assertEqual(stick.release_how(choice, True), "idle", choice)
-        for choice in ("eat", "drink:cup_1", "failed"):
-            self.assertEqual(stick.release_how(choice, False), "idle", choice)
+class FakeBase:
+    """BaseHold's surface: enter / check / exit / hand_back, recorded."""
 
+    def __init__(self, enter_ok=True):
+        self.calls, self.token, self.acquired, self.enter_ok, self.lost = [], None, False, enter_ok, ""
+
+    def enter(self, cancelled, timeout_s):
+        self.calls.append("enter")
+        self.acquired = True
+        if not self.enter_ok:
+            self.token = None
+            return False, "no SHARED"
+        self.token, self.lost = [1], ""
+        return True, ""
+
+    def check(self):
+        return "not ours" if self.token is None else self.lost
+
+    def exit(self):
+        self.calls.append("exit")
+        self.token = None
+
+    def hand_back(self, ready, cancelled, timeout_s):
+        self.calls.append("hand_back")
+        self.token = None
+        return ""
+
+
+class FakeNodeStick:
+    def __init__(self, samples=None, enter_ok=True):
+        self.base = FakeBase(enter_ok)
+        self.P = dict(P, base=dict(P["base"]), no_stick_s=1.0, hand_back_wait_s=2.0)
+        self.samples = samples
+
+    @property
+    def fresh(self):
+        ns = self
+
+        class F:
+            @staticmethod
+            def get(t):
+                return ns.samples(t) if callable(ns.samples) else ns.samples
+        return F
+
+
+def started(h):
+    h.start()
+    if h._thread is not None:
+        h._thread.join(2.0)
+
+
+class TheBase(unittest.TestCase):
     def test_wait_centred(self):
         clk = Clock()
         P2 = dict(P, no_stick_s=1.0)
@@ -129,12 +173,95 @@ class TheBase(unittest.TestCase):
         self.assertFalse(stick.wait_centred(lambda t: None, clk, clk.sleep, P2, lambda: False))   # (no stick)
         self.assertFalse(stick.wait_centred(lambda t: (0.0, 0.0), clk, clk.sleep, P2, lambda: True))  # (cancelled)
 
+    def test_wait_centred_is_bounded_while_the_stick_stays_off_centre(self):
+        clk = Clock()
+        t0 = clk.t
+        self.assertFalse(stick.wait_centred(lambda t: (0.6, 0.0), clk, clk.sleep, dict(P, hand_back_wait_s=10.0),
+                                            lambda: False))
+        self.assertAlmostEqual(clk.t - t0, 10.0, delta=0.2)
+
     def test_hold_without_a_node_stick(self):
         h = stick.Hold(None, lambda: False)
         h.start()
         self.assertFalse(h.ours())
         self.assertIsNone(h.sample(0.0))
         self.assertEqual(h.release("hand_back"), "not held")
+
+    def test_one_hold_kept_and_taken_again_after_a_loss(self):
+        ns = FakeNodeStick((0.0, 0.0))
+        h = stick.Hold(ns, lambda: False)
+        started(h)
+        self.assertTrue(h.ours())
+        started(h)
+        started(h)                                                # (ours: never taken again, no cycling)
+        self.assertEqual(ns.base.calls, ["enter"])
+        ns.base.lost = "the base left SHARED"
+        self.assertFalse(h.ours())
+        self.assertIsNone(h.sample(0.0))                          # (lost: the stick is not read)
+        started(h)                                                # (the next menu: let go, taken again)
+        self.assertEqual(ns.base.calls, ["enter", "exit", "enter"])
+        self.assertTrue(h.ours())
+
+    def test_hand_back_waits_for_a_centred_stick_then_enables(self):
+        ns = FakeNodeStick((0.0, 0.0))
+        h = stick.Hold(ns, lambda: False)
+        started(h)
+        self.assertEqual(h.release("hand_back"), "enabled")
+        self.assertEqual(ns.base.calls, ["enter", "hand_back"])
+        started(h)                                                # (released: never taken again this action)
+        self.assertEqual(ns.base.calls, ["enter", "hand_back"])
+
+    def test_hand_back_off_centre_ends_idle_in_time_and_stop_ends_it_at_once(self):
+        ns = FakeNodeStick((0.7, 0.0))
+        h = stick.Hold(ns, lambda: False)
+        started(h)
+        t0 = time.monotonic()
+        self.assertEqual(h.release("hand_back"), "idle: the stick not centred")
+        self.assertLess(time.monotonic() - t0, 3.0)               # (hand_back_wait_s 2 s here)
+        self.assertEqual(ns.base.calls, ["enter", "exit"])
+        ns = FakeNodeStick((0.7, 0.0))
+        h = stick.Hold(ns, lambda: False)
+        started(h)
+
+        class UI:
+            user_stopped = False
+            sent = []
+
+            def send(self, message, buttons, **kw):
+                self.sent.append(message)
+
+            def _wait(self, wanted, timeout_s, raise_on_cancel=True, **kw):
+                self.user_stopped = True                          # (Stop tapped on "Let go of the joystick")
+                return None
+        ui = UI()
+        t0 = time.monotonic()
+        self.assertEqual(stick.hand_back(h, ui, Ctx()), stick.HMI_TEXT)
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(ui.sent, [stick.LET_GO_TEXT])
+        self.assertEqual(ns.base.calls, ["enter", "exit"])
+
+    def test_end_meal_once(self):
+        class E:
+            pass
+        for ok, cancelled, want in ((True, False, ["enter", "hand_back"]), (False, False, ["enter", "exit"]),
+                                    (True, True, ["enter", "exit"])):
+            e = E()
+            ns = FakeNodeStick((0.0, 0.0))
+            e._meal_hold = stick.Hold(ns, lambda: False)
+            started(e._meal_hold)
+            ctx = Ctx()
+            ctx.c = cancelled
+            stick.end_meal(e, FakeUI(), ctx, ok)
+            self.assertEqual(ns.base.calls, want, (ok, cancelled))
+            self.assertIsNone(e._meal_hold)
+            self.assertEqual(stick.end_meal(e, FakeUI(), ctx, ok), "")     # (once: nothing the second time)
+            self.assertEqual(ns.base.calls, want)
+        e = E()                                                   # (SHARED never reached: the base left IDLE by the
+        ns = FakeNodeStick((0.0, 0.0), enter_ok=False)            # failed enter -- Done still hands it back)
+        e._meal_hold = stick.Hold(ns, lambda: False)
+        started(e._meal_hold)
+        stick.end_meal(e, FakeUI(), Ctx(), True)
+        self.assertEqual(ns.base.calls, ["enter", "hand_back"])
 
 
 # ------------------------------------------------------------------ the picture
@@ -275,7 +402,7 @@ class FakeHold:
 
 class FakeTilter:
     def __init__(self):
-        self.aims, self.centred = [], 0
+        self.aims, self.centred, self.stopped = [], 0, 0
 
     def aim(self, key):
         self.aims.append(key)
@@ -284,6 +411,9 @@ class FakeTilter:
         self.centred += 1
         return True
 
+    def stop(self):
+        self.stopped += 1
+
 
 class TheMenu(unittest.TestCase):
     def menu(self, hold=None, began=True):
@@ -291,10 +421,8 @@ class TheMenu(unittest.TestCase):
         clk = Clock()
         ui = FakeUI()
         tilt = FakeTilter()
-        m = meal_menu.Menu(ui, Ctx(), found, rgb, tilter=tilt, began=began, P=P, clock=clk, sleep=clk.sleep,
-                           worker=False)
-        if hold is not None:
-            m.hold = hold
+        m = meal_menu.Menu(ui, Ctx(), found, rgb, hold=hold, tilter=tilt, began=began, P=P, clock=clk,
+                           sleep=clk.sleep, worker=False)
         return m, ui, tilt, found
 
     def remake(self, m):
@@ -315,7 +443,7 @@ class TheMenu(unittest.TestCase):
         got = m.ask("menu", BUTTONS, 60.0, self.remake(m), selected="bowl_1")
         self.assertEqual(got, "drink:cup_2")
         self.assertEqual(m.chosen, "cup_2")
-        self.assertEqual(tilt.aims, ["cup_2"])
+        self.assertEqual(tilt.aims, ["bowl_1", "cup_2"])          # (the default looked at as it opens)
         self.assertIn("Tap a food or drink", ui.sent[0][0])
         self.assertIn("stop", ui.sent[0][1])
 
@@ -331,7 +459,7 @@ class TheMenu(unittest.TestCase):
         m, ui, tilt, _ = self.menu(FakeHold(centred + flick + hold_up))
         got = m.ask("menu", BUTTONS, 60.0, self.remake(m), selected="bowl_1")
         self.assertEqual(got, "drink:cup_1")
-        self.assertEqual(tilt.aims, ["cup_1"])
+        self.assertEqual(tilt.aims, ["bowl_1", "cup_1"])
         self.assertIn("Joystick", ui.sent[0][0])
         m, ui, tilt, _ = self.menu(FakeHold(centred + [(0.0, -0.95)] * 60))
         self.assertEqual(m.ask("menu", BUTTONS, 60.0, self.remake(m), selected="bowl_1"), "done_meal")
@@ -340,18 +468,40 @@ class TheMenu(unittest.TestCase):
         m, ui, _, _ = self.menu(FakeHold([(0.0, 0.0)] * 20 + [(0.0, 0.95)] * 60, ours=False))
         self.assertIsNone(m.ask("menu", BUTTONS, 3.0, self.remake(m), selected="bowl_1"))   # (timed out)
 
-    def test_close_centres_then_lets_the_base_go(self):
-        for result, began, want in (("eat", False, "idle"), ("done", True, "hand_back"), ("look", False, "hand_back"),
-                                    ("look", True, "idle")):
+    def test_close_centres_only_before_a_leg_and_never_touches_the_base(self):
+        for result, centred, stopped in (("eat", 1, 0), ("drink:cup_1", 1, 0), ("look", 1, 0), ("done", 0, 1),
+                                         ("failed", 0, 1), ("cancelled", 0, 1)):
             h = FakeHold([])
-            m, ui, tilt, _ = self.menu(h, began=began)
+            m, ui, tilt, _ = self.menu(h)
             m.close(result)
-            self.assertEqual((tilt.centred, h.released), (1, [want]), (result, began))
-        h = FakeHold([])
-        m, ui, tilt, _ = self.menu(h)
+            m.close(result)                                           # (once)
+            self.assertEqual((tilt.centred, tilt.stopped, h.released), (centred, stopped, []), result)
+            self.assertEqual(m._state["starting"], bool(centred), result)   # (the choice shown taken at once)
+            self.assertEqual([t for t, _ in ui.sent], [meal_menu.STARTING_TEXT] if centred else [], result)
+        m, ui, tilt, _ = self.menu(FakeHold([]))
         m.ctx.c = True
-        m.close("done")
-        self.assertEqual(h.released, ["idle"])                        # (a cancel: never handed back)
+        m.close("eat")
+        self.assertEqual((tilt.centred, tilt.stopped), (0, 1))       # (a cancel: no move)
+
+    def test_starting_picture(self):
+        m, ui, _, _ = self.menu()
+        m._show(selected="bowl_1", buttons=tuple(BUTTONS))
+        a = m.frame()
+        m.close("eat")
+        b = m.frame()
+        self.assertIsNotNone(b)                                       # (redrawn: hints gone, "Starting...")
+        self.assertGreater(np.abs(a[-80:].astype(int) - b[-80:].astype(int)).max(), 60)
+
+    def test_any_input_restarts_the_idle_timer(self):
+        m, ui, _, _ = self.menu(FakeHold([(0.0, 0.0)] * 20 + [(-0.9, 0.0)] * 3 + [(0.0, 0.0)] * 400))
+        t_open = m.last_input
+        m.ask("menu", BUTTONS, 3.0, self.remake(m), selected="bowl_1")
+        self.assertGreater(m.last_input, t_open + 0.5)                # (the flick at ~1 s)
+        m, ui, _, _ = self.menu()
+        t_open = m.last_input
+        ui.events = [None] * 30 + [self.tap_on(m, "cup_2")]
+        m.ask("menu", BUTTONS, 3.0, self.remake(m), selected="bowl_1")
+        self.assertGreater(m.last_input, t_open + 1.0)
 
     def test_frames_drawn(self):
         m, ui, _, _ = self.menu()
@@ -564,6 +714,163 @@ class ThePieceWindow(unittest.TestCase):
         one = target_with(1)
         self.assertIs(piece_choice.run(E(), FakeView(1), one), one)
         self.assertIs(piece_choice.run(E(), None, tgt), tgt)
+
+
+# ------------------------------------------------------------------ the menu's open and close in Meal (meal.py)
+class MCtx(Ctx):
+    def checkpoint(self):
+        pass
+
+    def progress(self, *a, **k):
+        pass
+
+
+class FakeSession:
+    def __init__(self, ask=None):
+        self.closed, self._ask, self.last_input = [], ask, time.monotonic()
+
+    def frame(self):
+        return None
+
+    def ask(self, text, buttons, timeout_s, remake, selected=""):
+        return self._ask(self) if self._ask else None
+
+    def close(self, result):
+        self.closed.append(result)
+
+
+def a_meal(engine=None, began=False, eat_why=""):
+    from rammp_feeding import meal
+    rgb, found = scene()
+    m = meal.Meal.__new__(meal.Meal)
+    m.engine, m.ctx, m.ui, m.items, m.rgb = engine or type("E", (), {})(), MCtx(), FakeUI(), found, rgb
+    m.ui.connected = True
+    m.eat_why, m.began, m.drinks, m.table_z = eat_why, began, None, 0.0
+    m._get = lambda: (None, FakeArm())
+    return m
+
+
+class TheMealMenu(unittest.TestCase):
+    def test_a_raise_while_opening_still_closes_the_session(self):
+        from rammp_feeding import meal
+        m = a_meal()
+        sess = FakeSession()
+        with mock.patch.object(meal.Meal, "_menu_session", lambda self, began: sess), \
+                mock.patch.object(meal, "_Still", side_effect=RuntimeError("no thread")):
+            with self.assertRaises(RuntimeError):
+                m.choose("eat", "")
+        self.assertEqual(sess.closed, ["failed"])
+
+    def test_a_raise_in_the_menu_closes_the_session_then_the_picture(self):
+        from rammp_feeding import meal
+        m = a_meal()
+        order = []
+        sess = FakeSession(ask=lambda s: (_ for _ in ()).throw(ValueError("bug")))
+        sess.close = lambda r: order.append(("session", r))
+
+        class Still:
+            def __init__(self, *a, **k):
+                pass
+
+            def close(self):
+                order.append(("view", None))
+        with mock.patch.object(meal.Meal, "_menu_session", lambda self, began: sess), \
+                mock.patch.object(meal, "_Still", Still):
+            with self.assertRaises(ValueError):
+                m.choose("eat", "")
+        self.assertEqual(order, [("session", "failed"), ("view", None)])
+
+    def test_the_idle_end_counts_from_the_last_input(self):
+        from rammp_feeding import meal
+        m = a_meal()
+        t0 = time.monotonic()
+
+        def ask(s):
+            time.sleep(0.05)
+            if time.monotonic() - t0 < 0.4:
+                s.last_input = time.monotonic()                   # (the user tapping for 0.4 s)
+            return None
+        sess = FakeSession(ask=ask)
+
+        class Still:
+            def __init__(self, *a, **k):
+                pass
+
+            def close(self):
+                pass
+        with mock.patch.object(meal.Meal, "_menu_session", lambda self, began: sess), \
+                mock.patch.object(meal, "_Still", Still), \
+                mock.patch.object(meal, "M", lambda: dict(meal.DEFAULTS, idle_s=0.3)):
+            self.assertEqual(m.choose("eat", ""), "done")
+        self.assertGreater(time.monotonic() - t0, 0.65)           # (0.4 s of taps, then 0.3 s idle)
+        self.assertEqual(sess.closed, ["done"])
+
+    def test_a_menu_that_fails_to_open_stops_its_tilter(self):
+        from rammp_feeding import meal_look
+        m = a_meal()
+        tilt = mock.MagicMock()
+        tilt.start.return_value = True
+        with mock.patch.object(meal_tilt, "Tilter", return_value=tilt), \
+                mock.patch.object(meal_look, "joints", return_value=([0.0] * 7, "meal_look")), \
+                mock.patch.object(meal_menu, "Menu", side_effect=RuntimeError("renderer")), \
+                mock.patch.object(meal_menu.Menu, "usable", return_value=True, create=True):
+            self.assertIsNone(m._menu_session(False))
+        tilt.stop.assert_called_once()
+
+    def test_the_hold_is_the_meals_and_handed_back_when_the_food_is_out_of_reach_before_the_first_leg(self):
+        from rammp_feeding import meal_look
+        e = type("E", (), {})()
+        e._meal_stick = FakeNodeStick((0.0, 0.0))
+        e._meal_hold = None
+        m = a_meal(engine=e)
+        with mock.patch.object(meal_tilt, "T", return_value=dict(meal_tilt.DEFAULTS, use=False)), \
+                mock.patch.object(meal_look, "joints", return_value=([0.0] * 7, "meal_look")):
+            s1 = m._menu_session(False)
+            h = e._meal_hold
+            self.assertIsNotNone(h)
+            h._thread.join(2.0)
+            m.began = True
+            s2 = m._menu_session(True)                            # (after a leg: the same hold, never re-taken)
+            self.assertIs(e._meal_hold, h)
+            self.assertIs(s2.hold, h)
+            self.assertEqual(e._meal_stick.base.calls, ["enter"])
+            e2 = type("E", (), {})()
+            e2._meal_stick = FakeNodeStick((0.0, 0.0))
+            e2._meal_hold = None
+            m2 = a_meal(engine=e2)
+            m2._menu_session(False)
+            e2._meal_hold._thread.join(2.0)
+            m2.eat_why = "Move closer, about 5 cm"                # (Look again: now out of reach, nothing begun)
+            s3 = m2._menu_session(False)
+            self.assertIsNone(e2._meal_hold)
+            self.assertEqual(e2._meal_stick.base.calls, ["enter", "hand_back"])
+            self.assertFalse(s3.hold.ours())                      # (that menu: taps and the panel only)
+        self.assertIs(s1.hold, h)
+
+
+class ThePieceWindowsBase(unittest.TestCase):
+    def test_the_window_reads_the_meals_hold_never_takes_or_lets_go(self):
+        ns = FakeNodeStick((0.0, 0.0))
+        h = stick.Hold(ns, lambda: False)
+        started(h)
+
+        class E:
+            _in_meal = True
+            _meal_hold = h
+            _run_ui = (FakeUI(), Ctx())
+        tgt = target_with()
+        seen = []
+
+        class W(piece_choice.Window):
+            def run(self):
+                seen.append(self.hold)
+                return self.target
+        with mock.patch.object(piece_choice, "Window", W):
+            piece_choice.run(E(), FakeView(3), tgt)
+            E._in_meal = False
+            piece_choice.run(E(), FakeView(3), tgt)
+        self.assertEqual(seen, [h, None])                         # (outside meal_mode: taps only)
+        self.assertEqual(ns.base.calls, ["enter"])                # (nothing taken or let go by the window)
 
 
 if __name__ == "__main__":

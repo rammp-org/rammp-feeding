@@ -9,9 +9,10 @@ are drawn as blue outlines, the one the fork will go for in gold, a countdown ba
 - hold the stick forward (meal.stick.confirm_hold_s), a tap on the gold piece, or the panel's "This one": go now.
 - nothing: the countdown runs out and the fork goes for the gold one (the engine's own, unless the user moved it).
 
-The stick only while the base is SHARED and ours (stick.Hold, fridge peering's base hold): only inside meal_mode (the
-engine's _in_meal), where the chair already stays put; the base let go to IDLE at the window's end (eating has begun:
-the chair does not drive). Elsewhere (plain start_meal, its line-up's driving) taps and the panel only.
+The stick only while the meal's base hold (stick.Hold, the engine's _meal_hold, taken at its menu) is SHARED and ours:
+only inside meal_mode (the engine's _in_meal). The window never takes or lets go of the base itself (no wait for the
+MIB in a 3 s window; the chair stays still because the meal holds it). Not ours (never taken, lost): taps and the
+panel only. Elsewhere (plain start_meal, its line-up's driving) taps and the panel only.
 
 A chosen piece is perceive's own candidate for it (target["_candidates"][k], planned from the same look: no new SAM3
 call); acquire refuses one it cannot reach as it would the first (pickup_retry). Never raises but Cancelled (Stop, a
@@ -153,10 +154,7 @@ def run(engine, view, target: dict) -> dict:
     if not callable(getattr(view, "piece_at", None)):
         return target
     from rammp_feeding import record
-    hold = None
-    if getattr(engine, "_in_meal", False) and getattr(engine, "_meal_stick", None) is not None:
-        hold = stick.Hold(engine._meal_stick, lambda: bool(ctx.cancelled()))
-        hold.start()
+    hold = getattr(engine, "_meal_hold", None) if getattr(engine, "_in_meal", False) else None
     try:                                                     # (capability_engine's Cancelled: a BaseException)
         return Window(ui, view, target, seconds, hold=hold, P=stick.S(), record_event=record.event).run()
     except Exception as e:  # noqa: BLE001        (the engine's own choice: the bite goes on)
@@ -167,6 +165,3 @@ def run(engine, view, target: dict) -> dict:
             view.choosing(None)
         except Exception:  # noqa: BLE001
             pass
-        if hold is not None:
-            got = hold.release("idle")
-            log.info("  piece choice: the base after the window: %s", got)

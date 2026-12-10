@@ -113,8 +113,9 @@ The buttons:
   chair to be moved once eating has begun.
 - **Done**: ends the meal. The gripper is empty at the menu, so nothing is left to put back. "Let go of the joystick
   to drive." means driving comes back once the stick is centred.
-- After **Eat** or a drink the chair stays still (the base is left IDLE): re-enable driving at the HMI after the meal
-  if Done did not hand it back.
+- From the first menu where the joystick selects until the meal ends, the chair does not drive (through Eat, the
+  drinks and the menus between). **Done** hands driving back once the stick is let go (within 10 s; Stop ends the
+  wait). If it was not, or the meal failed or was stopped, turn driving back on at the joystick's screen.
 - With the food out of reach before the first leg, the joystick still drives (the menu is taps only) so the user can
   move closer.
 

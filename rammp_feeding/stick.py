@@ -11,10 +11,17 @@ on /rammp/joystick/xy_twist instead. Fridge peering's way exactly (base_shared.S
   check   still ours: MibStatus SHARED and fresh (base.status_timeout_s), and ControlStatus has not moved on (another
           node's grant, a revoke, the e-stop). Not ours: the stick is not read (a tap and the panel still work)
   exit    /base/release_control (from SHARED the MIB stops the chair and drops to IDLE), then DISABLE until IDLE: the
-          chair stays still until the user re-enables driving at the HMI. After a leg's choice, a cancel, a failure
-  hand    Done (and Look again before the meal's first leg, when the user may need to drive closer): once the stick has
-  back    been centred centred_s, exit, then ENABLE from IDLE: the joystick drives again. The MIB does not check the
-          stick on ENABLE (a held stick drives at once), so ENABLE waits for it centred and is never sent after a cancel
+          chair stays still until the user re-enables driving at the HMI. At the action's end after a failure or a
+          cancel (end_meal), as fridge peering exits
+  hand    Done (end_meal), or the food found out of reach before the meal's first leg (the user may need to drive
+  back    closer): once the stick has been centred centred_s (at most hand_back_wait_s; Stop ends the wait), exit, then
+          ENABLE from IDLE: the joystick drives again. The MIB does not check the stick on ENABLE (a held stick drives
+          at once), so ENABLE waits for it centred and is never sent after a cancel
+
+One hold per meal (Hold, kept on the engine as _meal_hold): taken at the first menu where the stick may select, KEPT
+across the legs and the menus after (the chair stays still while eating; no SHARED / IDLE / ENABLE cycling), used by
+the bite's piece choice while it is ours, taken again at the next menu if it was lost, and let go exactly once, at the
+action's end (end_meal, from Feeding._execute's finally).
 
 Its endpoints are the node's, made once at its start (the MIB's docs: subscriptions made and destroyed repeatedly
 sometimes never match): NodeStick. Nothing here calls /acquire_control, /release_control or /revoke_control (the arm's),
@@ -41,6 +48,7 @@ log = logging.getLogger("rammp")
 
 DEFAULTS = dict(use=True, topic="/rammp/joystick/xy_twist", timeout_s=0.25, fire=0.5, rearm=0.2,
                 confirm_hold_s=0.8, exit_hold_s=1.5, centred_max=0.05, centred_s=0.5, no_stick_s=5.0,
+                hand_back_wait_s=10.0,
                 base=dict(owner_id="feeding", profile=0, enter_timeout_s=3.0, status_timeout_s=1.5,
                           hand_back_timeout_s=5.0))
 
@@ -145,23 +153,18 @@ class Choice:
         self._out_reset()
 
 
-def release_how(choice: str, began: bool) -> str:
-    """How the base is let go after a menu (the choice: eat, drink:<id>, look, done): "hand_back" (the joystick drives
-    again, once centred) for Done, and for Look again before the meal's first leg (the user may drive closer); else
-    "idle" (released, DISABLE: the chair stays still once eating has begun, until re-enabled at the HMI)."""
-    if choice == "done" or (choice == "look" and not began):
-        return "hand_back"
-    return "idle"
-
-
 def wait_centred(get, now, sleep, P: dict, cancelled, on_wait=None) -> bool:
-    """True once the stick has been centred centred_s (continuously), False when no sample came for no_stick_s or the
-    action was cancelled: driving is then NOT handed back (the base is left IDLE). Shelf view's _exit's wait."""
+    """True once the stick has been centred centred_s (continuously), False when no sample came for no_stick_s, the
+    stick was not centred within hand_back_wait_s, or the action was cancelled (Stop: on_wait polls the panel):
+    driving is then NOT handed back (the base is left IDLE). Shelf view's _exit's wait, bounded."""
     centred = Centred(GestureParams(fire=float(P["fire"]), rearm=float(P["rearm"]),
                                     centred_max=float(P["centred_max"]), centred_s=float(P["centred_s"])))
-    last = now()
+    last = t0 = now()
+    limit = float(P.get("hand_back_wait_s", DEFAULTS["hand_back_wait_s"]))
     while not cancelled():
         t = now()
+        if t - t0 > limit:
+            return False
         s = get(t)
         if centred.update(s, t):
             return True
@@ -210,6 +213,7 @@ class BaseHold:
         self._wanted = None                                  # (request, the state that answers it, tries left or None)
         self._asked_shared = False
         self._want_held = False                              # (enter() on a thread: exit() meanwhile abandons it)
+        self.acquired = False                                # (ever acquired this meal: a failed SHARED left it IDLE)
         best_effort = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1)
         group = ReentrantCallbackGroup()
         node.create_subscription(MibStatus, "/rammp/mib/status", self._safe(self._on_status), best_effort,
@@ -297,6 +301,7 @@ class BaseHold:
             return False, "/base/acquire_control refused: %s" % res.message
         with self._lock:
             self.token = [int(b) for b in res.token]
+            self.acquired = True
             self.generation = int(res.generation)
             self.lost = ""
             abandoned = not self._want_held
@@ -415,24 +420,32 @@ class NodeStick:
 
 
 class Hold:
-    """One stretch of the stick's use (a menu, a bite's choice): the base entered on a thread at start(), the stick
-    read only while the base is SHARED and ours (sample() None otherwise), and let go at release(how): "idle" (exit) or
-    "hand_back" (centred first, then ENABLE). None of it raises into the meal."""
+    """The meal's hold on the base (see the module note): start() takes it on a thread (and again after a loss), the
+    stick read only while the base is SHARED and ours (sample() None otherwise), release(how) lets it go: "idle" (exit)
+    or "hand_back" (centred first, then ENABLE). None of it raises into the meal."""
 
     def __init__(self, node_stick: NodeStick | None, cancelled, now=time.monotonic):
         self.ns, self.cancelled, self.now = node_stick, cancelled, now
         self._thread = None
         self.why = "" if node_stick is not None else "no joystick on this node (meal.stick.use, or no MIB interfaces)"
-        self._said = False
+        self.released = False
 
     def start(self) -> None:
-        if self.ns is None or self._thread is not None:
+        """Take the base, unless it is ours already or being taken. Taken and lost since (another grant, the base left
+        SHARED): let go first, then taken again."""
+        if self.ns is None or self.released or self.ours():
             return
-        B = self.ns.P["base"]
+        if self._thread is not None and self._thread.is_alive():
+            return
+        base, B = self.ns.base, self.ns.P["base"]
+        lost = base.token is not None
 
         def run():
             try:
-                ok, why = self.ns.base.enter(self.cancelled, float(B["enter_timeout_s"]))
+                if lost:
+                    log.info("  [meal_mode] the base was lost (%s): taking it again", base.check())
+                    base.exit()
+                ok, why = base.enter(self.cancelled, float(B["enter_timeout_s"]))
                 if not ok:
                     self.why = why
                     log.warning("  [meal_mode] the joystick does not select (taps and the panel do): %s", why)
@@ -451,32 +464,82 @@ class Hold:
             return None
         return self.ns.fresh.get(self.now() if t is None else t)
 
-    def release(self, how: str = "idle", on_wait=None) -> str:
-        """Let the base go: "idle" (DISABLE: the chair stays still) or "hand_back" (the stick centred, then ENABLE).
-        -> what happened, for the log and the record."""
+    def release(self, how: str = "idle", on_wait=None, cancelled=None) -> str:
+        """Let the base go, once: "idle" (DISABLE: the chair stays still) or "hand_back" (the stick centred, at most
+        hand_back_wait_s, then ENABLE). cancelled: what ends the wait (default: the action's). -> what happened."""
         if self.ns is None:
             return "not held"
+        self.released = True
+        stop = cancelled or self.cancelled
         base = self.ns.base
-        if how != "hand_back" or self.cancelled():
+        if how != "hand_back" or stop():
             base.exit()
             return "idle"
-        if base.token is None:                              # (never SHARED: nothing of ours to hand back)
+        if not base.acquired:                                # (never taken: nothing of ours to hand back)
             base.exit()
             return "not held"
         P = self.ns.P
-        if not wait_centred(self.ns.fresh.get, self.now, time.sleep, P, self.cancelled, on_wait):
+        if not wait_centred(self.ns.fresh.get, self.now, time.sleep, P, stop, on_wait):
             base.exit()
-            log.warning("  [meal_mode] the joystick was not centred (or sent nothing): driving NOT handed back "
-                        "(re-enable it at the HMI)")
+            log.warning("  [meal_mode] the joystick was not centred within %.0f s (or sent nothing, or Stop): driving "
+                        "NOT handed back (re-enable it at the HMI)", float(P.get("hand_back_wait_s", 10.0)))
             return "idle: the stick not centred"
         P_c = float(P["centred_max"])
 
         def ready():
             s = self.ns.fresh.get(self.now())
             return s is None or (s[0] ** 2 + s[1] ** 2) ** 0.5 <= P_c
-        why = base.hand_back(ready, self.cancelled, float(P["base"]["hand_back_timeout_s"]))
+        why = base.hand_back(ready, stop, float(P["base"]["hand_back_timeout_s"]))
         return "enabled" if not why else "idle: %s" % why
 
 
-__all__ = ["Choice", "Got", "Hold", "NodeStick", "BaseHold", "release_how", "wait_centred", "S", "SELECT", "CONFIRM",
-           "EXIT", "Event", "LEFT", "RIGHT", "UP", "DOWN"]
+LET_GO_TEXT = "Let go of the joystick to drive."
+HMI_TEXT = "Driving is off: turn it back on at the joystick's screen."
+
+
+def hand_back(hold: Hold, ui, ctx) -> str:
+    """Driving handed back with the panel saying so ("Let go of the joystick to drive.", Stop) and Stop read while
+    it waits -> "" (handed back, or nothing of ours) or HMI_TEXT (left IDLE). Never raises."""
+    said = []
+
+    def stopped():
+        return bool(ctx.cancelled()) or bool(getattr(ui, "user_stopped", False))
+
+    def on_wait():
+        try:
+            if not said:
+                said.append(1)
+                ui.send(LET_GO_TEXT, [{"button_id": "stop", "label": "Stop"}])
+            poll = getattr(ui, "_wait", None)
+            if callable(poll):
+                poll(set(), 0.0, raise_on_cancel=False)       # (Stop: the run cancelled, the wait ends)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        got = hold.release("hand_back", on_wait, cancelled=stopped)
+    except Exception as e:  # noqa: BLE001
+        got = "idle: %s" % e
+    log.info("  [meal_mode] the base handed back: %s", got)
+    return "" if got in ("enabled", "not held") else HMI_TEXT
+
+
+def end_meal(engine, ui, ctx, ok: bool) -> str:
+    """The action's end (Feeding._execute's finally, meal_mode): the meal's hold let go exactly once -- ok (it ended
+    with Done, or the menu's idle end): driving handed back; a failure or a cancel: IDLE, as fridge peering's exit.
+    -> a sentence for the Done notice ("" when none). Never raises."""
+    hold = getattr(engine, "_meal_hold", None)
+    engine._meal_hold = None
+    if hold is None:
+        return ""
+    try:
+        if not ok or ctx.cancelled():
+            log.info("  [meal_mode] the base at the action's end: %s", hold.release("idle"))
+            return ""
+        return hand_back(hold, ui, ctx)
+    except Exception as e:  # noqa: BLE001
+        log.warning("  [meal_mode] the base not let go cleanly (%s: %s)", type(e).__name__, e)
+        return ""
+
+
+__all__ = ["Choice", "Got", "Hold", "NodeStick", "BaseHold", "end_meal", "hand_back", "wait_centred", "S", "SELECT",
+           "CONFIRM", "EXIT", "Event", "LEFT", "RIGHT", "UP", "DOWN"]

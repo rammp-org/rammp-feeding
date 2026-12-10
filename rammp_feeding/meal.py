@@ -382,18 +382,30 @@ class Meal:
     # ------------------------------------------------------------------ the menu
     def _menu_session(self, began: bool):
         """The menu's picture and inputs (meal_menu.Menu: outlines, taps, the joystick, the camera's tilt), or None
-        where the UI cannot be polled that way (then today's menu: RunUI.ask, a tap rings an item). Never raises."""
+        where the UI cannot be polled that way (then today's menu: RunUI.ask, a tap rings an item). The base's hold is
+        the meal's (stick.Hold on the engine: taken here once the stick may select, kept across the legs, taken again
+        after a loss, let go at the action's end); with the food found out of reach before the first leg, driving is
+        handed back now (the user may drive closer). Never raises; nothing left running when it fails."""
         from rammp_feeding import meal_menu, meal_tilt, record, stick
         if self.rgb is None or not meal_menu.Menu.usable(self.ui):
             return None
+        tilter = None
         try:
             S = stick.S()
             ns = getattr(self.engine, "_meal_stick", None)
+            hold = getattr(self.engine, "_meal_hold", None)
             allow = bool(S["use"]) and ns is not None and (began or not self.eat_why)
-            if bool(S["use"]) and ns is not None and not allow:
+            if not allow and hold is not None and not began:   # (out of reach before the first leg: drive closer)
+                log.info("  [meal_mode] the food is out of reach before the meal's first leg: driving handed back")
+                self.engine._meal_hold = None
+                stick.hand_back(hold, self.ui, self.ctx)
+                hold = None
+            elif bool(S["use"]) and ns is not None and not allow:
                 log.info("  [meal_mode] the joystick is not taken on this menu: the food is out of reach before the "
                          "meal's first leg, so the chair may be driven closer")
-            tilter = None
+            if allow and hold is None:
+                hold = stick.Hold(ns, self.ctx.cancelled)
+                self.engine._meal_hold = hold
             TP = meal_tilt.T()
             if bool(TP["use"]):
                 try:
@@ -409,15 +421,21 @@ class Meal:
                         tilter = None
                 except Exception as e:  # noqa: BLE001
                     log.info("  [meal_mode] no tilt toward the items (%s: %s)", type(e).__name__, e)
+                    if tilter is not None:
+                        tilter.stop()
                     tilter = None
             V = dict(cfg.get("meal.view", {}) or {})
-            return meal_menu.Menu(self.ui, self.ctx, self.items, self.rgb, node_stick=ns, allow_stick=allow,
-                                  tilter=tilter, began=began, P=S, record_event=record.event,
-                                  worker=bool(V.get("worker", True)))
+            session = meal_menu.Menu(self.ui, self.ctx, self.items, self.rgb, hold=hold if allow else None,
+                                     tilter=tilter, began=began, P=S, record_event=record.event,
+                                     worker=bool(V.get("worker", True)))
+            if allow:
+                hold.start()                                 # (ours already: nothing; lost: taken again)
+            return session
         except Exception as e:  # noqa: BLE001
+            if tilter is not None:
+                tilter.stop()
             log.warning("  [meal_mode] the menu's picture and joystick are off (%s: %s): today's menu",
-                        type(e).__name__,
-                        e)
+                        type(e).__name__, e)
             return None
 
     def choose(self, default: str, note: str) -> str:
@@ -427,14 +445,19 @@ class Meal:
         poll_s = float(cfg.node.feed_wait_poll_s)
         live = self.rgb is not None and getattr(self.ui, "connected", None) is not False
         began = self.began
-        session = self._menu_session(began) if live else None
-        rate = float(dict(cfg.get("meal.view", {}) or {}).get("rate_hz", 4.0) or 4.0)
-        view = (_Still(self.ui, 1.0 / max(0.5, rate), draw=session.frame) if session is not None else
-                _Still(self.ui) if live else None)
+        session = view = None
         state = dict(chosen="", mapping=None)
         t_start = time.monotonic()
-        result = "failed"                                    # (what session.close lets the base go after: an
-        try:                                                 # exception leaves it still, never handed back)
+        result = "failed"                                    # (what session.close stops the tilt after)
+        try:                                                 # (everything opened below is closed in finally)
+            session = self._menu_session(began) if live else None
+            rate = float(dict(cfg.get("meal.view", {}) or {}).get("rate_hz", 4.0) or 4.0)
+            view = (_Still(self.ui, 1.0 / max(0.5, rate), draw=session.frame) if session is not None else
+                    _Still(self.ui) if live else None)
+
+            def idle() -> bool:                              # (nothing done for idle_s: a tap, a step or a selection
+                last = max(t_start, session.last_input if session is not None else t_start)   # restarts it)
+                return time.monotonic() - last > float(P["idle_s"])
             while True:
                 self.ctx.checkpoint()
                 self.ctx.progress("meal_menu", 0.1, "Waiting for a choice: eat or drink", pausable=False)
@@ -453,7 +476,7 @@ class Meal:
                         log.info("  [meal_mode] pressed %s", got)
                         result = {"look": "look", "done_meal": "done"}.get(got, got)
                         return result
-                    if self.ui.connected is False or time.monotonic() - t_start > float(P["idle_s"]):
+                    if self.ui.connected is False or idle():
                         if self.ui.connected is not False:
                             log.info("  [meal_mode] nothing tapped for %.0f s: the meal ends", float(P["idle_s"]))
                         result = "done"
@@ -464,10 +487,12 @@ class Meal:
                     view.show(img)
 
                 def tapped_image(ev):
+                    nonlocal t_start
                     it = (meal_look.item_at(ev.get("tap_point") or [0, 0], ev.get("image_size") or [0, 0],
                                             state["mapping"], self.items) if state["mapping"] else None)
                     if it is None:
                         return
+                    t_start = time.monotonic()               # (a tap: the idle timer again)
                     state["chosen"] = it.instance_id
                     t2, b2 = menu(self.items, why, default, note, it.instance_id, self.eat_why, began)
                     img2, state["mapping"] = meal_look.frame(self.rgb, self.items, ringed(self.items, b2))
@@ -483,16 +508,18 @@ class Meal:
                     return {"look": "look", "done_meal": "done"}.get(got, got)
                 if self.ui.connected is False:               # no screen to ask on (standalone): nothing to wait for
                     return "done"
-                if time.monotonic() - t_start > float(P["idle_s"]):
+                if idle():
                     log.info("  [meal_mode] nothing tapped for %.0f s: the meal ends", float(P["idle_s"]))
                     return "done"
                 if time.monotonic() - t0 < 1.0:              # the question not sent (the bridge not ready)
                     time.sleep(1.0)
         finally:
-            if session is not None:                          # (the camera back at the look's joints, the base let go:
-                session.close(result if not self.ctx.cancelled() else "cancelled")   # driving handed back for Done)
-            if view is not None:
-                view.close()
+            try:
+                if session is not None:                      # (the choice shown taken, then the camera back at the
+                    session.close(result if not self.ctx.cancelled() else "cancelled")   # look: before a leg only)
+            finally:
+                if view is not None:
+                    view.close()
 
     # ------------------------------------------------------------------ the legs
     def eat(self) -> dict:

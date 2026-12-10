@@ -336,6 +336,7 @@ class Feeding(CapabilityEngine):
                                                              # close look (meal.pick_direct)
         self._drinks = None                                  # meal.DrinkEngine: the drinking engine's action server
         self._meal_stick = None                              # stick.NodeStick: the joystick and the base (meal.stick)
+        self._meal_hold = None                               # stick.Hold: meal_mode's hold on the base, this action's
         try:
             from rclpy.callback_groups import ReentrantCallbackGroup
             from rammp_orchestrator_interfaces.srv import GetWorldState
@@ -566,11 +567,13 @@ class Feeding(CapabilityEngine):
                     self._offer_release(ui, ctx, text, label)
                 else:
                     ui.error(text)
+        finished, drive_note = False, ""
         try:
             result = ui.motion(f"{label}: the arm is moving.", do_work,
                                stopped_note=lambda: ui_text.stopped_note(
                                    self._fork_held(), self._holding, stage=stage[0],
                                    near_user=self._near_user(arm) if self._fork_held() else None))
+            finished = True
         except Cancelled:
             raise
         except EngineError as error:
@@ -590,6 +593,9 @@ class Feeding(CapabilityEngine):
             from rammp_feeding import food_check
             food_check.crops.stop()                           # (the meal's tines' crops end with its action)
             self._in_meal, self._meal_drink, self._meal_world = False, False, None
+            if getattr(self, "_meal_hold", None) is not None:   # meal_mode's base hold, let go once: Done hands
+                from rammp_feeding import stick                  # driving back, a failure or a cancel leaves it IDLE
+                drive_note = stick.end_meal(self, ui, ctx, finished)
             if robot is not None:
                 if getattr(robot, "world_pushed", False):     # the shared planner's own world back, for its other users
                     try:
@@ -597,7 +603,7 @@ class Feeding(CapabilityEngine):
                     except Exception as e:  # noqa: BLE001
                         log.error("  the planner's own world was not restored (%s): it still holds ours", e)
                 robot.close()
-        ui.done(ui_text.done(action_id, result))
+        ui.done(ui_text.done(action_id, result) + (" " + drive_note if drive_note else ""))
         return result
 
     def _cup_really_held(self, action_id: str) -> bool:

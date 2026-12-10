@@ -247,11 +247,14 @@ the look; the fork's pick and the drinking engine refuse an unreachable holder o
 ported): the menu takes the base's token (`/base/acquire_control`, owner `feeding`) and repeats DriveCommand
 REQUEST_SHARED until `/rammp/mib/status` says SHARED. In SHARED the MIB drives only on the token holder's setpoint (we
 send none) and broadcasts the stick on `/rammp/joystick/xy_twist`; the stick is read only while the base is SHARED,
-its status fresh and the token still ours, else the menu is taps and the panel only. Not before the meal's first leg
-with the food out of reach (the user must drive). At the menu's end: Done (and Look again before the first leg) waits
-for a centred stick, releases the token and ENABLEs (driving handed back); Eat, a drink, a failure or a cancel
-releases it and DISABLEs (IDLE: the chair stays still while eating; re-enabled at the HMI). The bite's piece choice
-holds it the same way, inside `meal_mode` only, and lets it go to IDLE. No MIB answering within
+its status fresh and the token still ours, else the menu is taps and the panel only. One hold per meal: taken at the
+first menu where the stick may select (not before the meal's first leg with the food out of reach: the user must
+drive; found out of reach later before the first leg, driving is handed back), kept across the Eat and drink legs and
+the menus after, used by the bite's piece choice while it is ours, taken again at the next menu if it was lost. Let go
+once, at the action's end (`stick.end_meal` from `Feeding._execute`'s `finally`): Done waits for a centred stick (at
+most `meal.stick.hand_back_wait_s`, 10 s; Stop ends the wait), releases the token and ENABLEs (driving handed back;
+not centred in time: left IDLE and the Done notice says to turn driving on at the joystick's screen); a failure or a
+cancel releases it and DISABLEs (IDLE), as fridge peering exits. No MIB answering within
 `meal.stick.base.enter_timeout_s`: taps and the panel only, logged.
 
 **The bite's piece choice** (`piece_choice.py`, `node.wrist_view.choose_s`, 3 s; 0: none): after perceive, before the
