@@ -2043,6 +2043,72 @@ class RescanBowl(unittest.TestCase):
         self.assertEqual([f[2] for f in finds], [False, True])
 
 
+class BiteQuestionWords(unittest.TestCase):
+    """eat.json notes 17, 18, 21: a piece kept on the fork is neither forgotten by Different piece nor left unsaid
+    (Same bite again the default); the resume question's words match its buttons."""
+
+    def engine(self):
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen, e._meal, e._in_meal = None, None, True, True
+        return e
+
+    def run_loop(self, taps, holding=None, first=True, prep=None):
+        e = self.engine()
+        e._holding = holding
+        asked = []
+        taps = list(taps)
+
+        def ask(message, buttons, timeout_s):
+            asked.append((message, [b["button_id"] for b in buttons if b.get("default")]))
+            return taps.pop(0) if taps else "finish"
+        ui = types.SimpleNamespace(ask=ask, connected=True)
+        ctx = types.SimpleNamespace(checkpoint=lambda: None, progress=lambda *a, **k: None)
+        e._prep = None
+
+        def prepare(self_, robot, arm):
+            if prep is not None and not self_._holding:
+                self_._prep = prep
+        with mock.patch.object(engine.Feeding, "_prepare", prepare), \
+                mock.patch.object(engine.Feeding, "_unprepare", lambda *a: None), \
+                mock.patch.object(engine.time, "sleep"):
+            e._feed_loop(None, None, ctx, lambda *a: None, ui, first=first)
+        return asked, e
+
+    def test_different_piece_keeps_a_piece_kept_on_the_fork(self):
+        prep = types.SimpleNamespace(next_piece=lambda: (2, 3))
+        asked, e = self.run_loop(["other_piece", "finish"], holding=True, first=False, prep=prep)
+        self.assertIs(e._holding, True)                                # (note 18: not forgotten)
+        from rammp_feeding import ui_text
+        self.assertTrue(asked[1][0].startswith(ui_text.FOOD_ON_FORK), asked[1][0])
+        self.assertEqual(asked[1][1], ["same"])                        # (note 17: said, Same the default)
+
+    def test_the_resume_question_matches_its_buttons(self):
+        asked, _ = self.run_loop(["finish"], holding=None, first=False)
+        self.assertTrue(asked[0][0].startswith("The meal goes on with the fork in the gripper."), asked[0][0])
+        self.assertNotIn("Feed a bite", asked[0][0])
+
+
+class MealReachOnce(unittest.TestCase):
+    """eat.json note 29: the leg's align check is not repeated after the meal's menu found the food in reach."""
+
+    def engine(self):
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen, e._meal, e._in_meal = None, None, True, True
+        return e
+
+    def test_align_check_not_repeated_after_the_menus_green(self):
+        from rammp_feeding import align
+        e = self.engine()
+        e._meal_reach_ok = True
+        with mock.patch.object(align, "get_reach_map", side_effect=AssertionError("checked again")):
+            e._align_before_pick(None, None, None, None, None)
+        e._meal_reach_ok = False
+        called = []
+        with mock.patch.object(align, "get_reach_map", lambda arm: called.append(1)):
+            e._align_before_pick(None, None, None, None, None)
+        self.assertEqual(called, [1])
+
+
 class MealLegToMenu(unittest.TestCase):
     """meal_mode (meal.leg_fail_to_menu, on): an eat leg whose state fails with the gripper empty -- the bowl out of
     reach after the fork was put back first (Snorlax 2026-12-10 16:29: 60 s on "Find bowl: failed" with the fork in its

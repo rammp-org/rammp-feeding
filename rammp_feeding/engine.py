@@ -1099,6 +1099,9 @@ class Feeding(CapabilityEngine):
         from rammp_feeding.config import cfg
         if not (reach.on() and bool(cfg.get("reach.align_before_pick", True))):
             return
+        if getattr(self, "_in_meal", False) and getattr(self, "_meal_reach_ok", False):
+            log.info("  align: the meal's menu found the food in reach at this look -- not checked again")
+            return
         try:
             rmap = align.get_reach_map(arm)
             if rmap is None:
@@ -1167,11 +1170,15 @@ class Feeding(CapabilityEngine):
             ctx.progress("wait_tap", 0.65, "Waiting for a choice between bites", pausable=False)
             t0 = time.monotonic()
             ended, food = (None, None) if first else (self._belief.get("ended"), self._belief.get("food"))
-            text, default = ui_text.bite_choice(ended, food, self._belief.get("message"),
+            text, default = ui_text.bite_choice(ended if first or ended is not None else "resumed", food,
+                                                self._belief.get("message"),
                                                 self._belief.get("repeat", 0), source=self._belief.get("source"),
                                                 stage=self._belief.get("stage"), detail=self._belief.get("detail"))
             if piece_note:
                 text = piece_note
+            if getattr(self, "_holding", None) is True and ended != "bite" and ui_text.FOOD_ON_FORK not in text:
+                text = "%s %s" % (ui_text.FOOD_ON_FORK, text)    # (Done eating / Have a drink put it back loaded:
+                default = "same"                                 # said, the default stays Same bite again)
             buttons = ([FEED_BUTTON, OTHER_PIECE_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON] if first else
                        [NEW_BUTTON, OTHER_PIECE_BUTTON, SAME_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON])
             if getattr(self, "_meal_drink", False):          # (meal_mode: the fork put back, then the drink)
@@ -1184,8 +1191,12 @@ class Feeding(CapabilityEngine):
                              holding=getattr(self, "_holding", None), bites=bites)
                 prep = getattr(self, "_prep", None)
                 if prep is None:
-                    self._holding = False
-                    self._prepare(robot, arm)
+                    was = getattr(self, "_holding", None)
+                    self._holding = False                        # (_prepare plans only for an empty fork; the
+                    try:                                         # belief about the fork kept: New bite says so)
+                        self._prepare(robot, arm)
+                    finally:
+                        self._holding = was
                     prep = getattr(self, "_prep", None)
                 picked_info = prep.next_piece() if prep is not None else None
                 if picked_info is not None:

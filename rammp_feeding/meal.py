@@ -288,6 +288,7 @@ class Meal:
         self._get, self._reopen, self.drinks = get, reopen, drinks
         self.items: list = []
         self.eat_why = ""                                    # why the food cannot be eaten from here ("": it can)
+        self.food_reach_ok = False                           # the menu found the food in reach at this look
         self.chair_at_look = None                            # the chair's driven total as the look was taken
         self.rgb = None
         self.table_z = None
@@ -330,6 +331,7 @@ class Meal:
         """"" where the arm reaches the look's food from here (start_meal's own check: align's reach map), else what
         the user is told -- on the menu, before anything is picked: the chair is moved then or not at all."""
         from rammp_feeding import reach, record
+        self.food_reach_ok = False                           # (green or amber at this look: the leg's own check skipped)
         food = next((i for i in self.items if i.role == "food"), None)
         if food is None or not (reach.on() and bool(cfg.get("reach.align_before_pick", True))):
             return ""
@@ -345,6 +347,7 @@ class Meal:
             return ""
         log.info("  [meal_mode] the food at (%.3f, %.3f) -> %s (margin %.1f deg)", *food.xyz[:2], st, margin)
         record.event("meal_reach", xy=[round(float(v), 3) for v in food.xyz[:2]], status=st, margin_deg=round(margin, 1))
+        self.food_reach_ok = st in ("green", "amber")
         return told
 
     def _chair_total(self):
@@ -547,6 +550,7 @@ class Meal:
         if self.engine._meal_holder is not None:             # (fork.near_look_step: the pick's close look over it,
             log.info("  [meal_mode] the fork's pick aimed from the meal's look: its holder at (%.3f, %.3f, %.3f)",
                      *holder.xyz)                            # not up to fork_look)
+        self.engine._meal_reach_ok = bool(getattr(self, "food_reach_ok", False))   # (align_check: not again)
         self.engine._in_meal = True                          # (the chair stays put: no line-up opens in this leg)
         self.engine._meal_drink = bool(self.drinks is not None and not self.drinks.why_not()   # (Have a drink between
                                        and any(i.role == "drink" for i in self.items))     # bites: only one to give)
@@ -555,6 +559,7 @@ class Meal:
         finally:
             self.engine._in_meal = self.engine._meal_drink = False
             self.engine._meal_world = self.engine._meal_holder = None
+            self.engine._meal_reach_ok = False
             selection.restore(before)                        # (the activate's selection, for whatever comes next)
             food_check.crops.stop()                          # (the tines' crops end with the fork's leg)
 

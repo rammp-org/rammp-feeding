@@ -376,10 +376,12 @@ class Reach(unittest.TestCase):
                     mock.patch.object(rammp_feeding, "align", fake, create=True), \
                     mock.patch("rammp_feeding.record.event") as ev:
                 self.assertEqual(m._food_reach("arm"), want, status)
+            self.assertEqual(m.food_reach_ok, status != "red")       # (eat.json note 29: the leg's own check skipped)
             self.assertEqual(ev.call_args.kwargs["status"], status)
             np.testing.assert_allclose(ev.call_args.kwargs["xy"], [0.60, -0.15], atol=1e-3)
         m.items = [i for i in self.items if i.role != "food"]                # (no food in the look: nothing to check)
         self.assertEqual(m._food_reach("arm"), "")
+        self.assertFalse(m.food_reach_ok)                    # (not checked here: the leg checks, as before)
 
     def test_in_reach_the_menu_is_as_ever(self):
         text, buttons = meal.menu(self.items, "", "eat")
@@ -447,6 +449,7 @@ class Run(unittest.TestCase):
 
             def _start_meal(self, robot, arm, ctx, step, ui):
                 outer.log.append("eat")
+                outer.reach_ok_seen = getattr(self, "_meal_reach_ok", None)
                 outer.in_meal_seen = self._in_meal
                 outer.drink_offered = self._meal_drink
                 outer.world_seen = self._meal_world
@@ -502,6 +505,8 @@ class Run(unittest.TestCase):
         self.assertEqual(out, dict(bites=4, drinks=1, sips=2, rounds=3, bowl_empty=False, home=True, put_down=True))
         self.assertEqual(self.log[-1], "home")               # (Done: the arm home, off the table)
         self.assertTrue(self.in_meal_seen)                   # (the chair stays put: no line-up in the eat leg)
+        self.assertIs(self.reach_ok_seen, False)             # (the stand-in look checks no reach: the leg's own runs)
+        self.assertFalse(self.engine._meal_reach_ok)
         self.assertTrue(self.drink_offered)                  # (Have a drink is on the bite question)
         self.assertFalse(self.engine._in_meal or self.engine._meal_drink)
         self.assertIsNone(self.engine._meal_world)

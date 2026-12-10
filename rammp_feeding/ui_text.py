@@ -424,7 +424,7 @@ def bite_choice(ended=None, food=None, code_message=None, repeat=0, source=None,
     "same"). ended: how the last bite ended -- None (the meal's first question), "bite" (felt, Got it, taken early,
     or no bite felt and the fork seen empty), "no_bite", "presentation_refused", "declined" (no open mouth),
     "not_now", "early_food" (stopped near the mouth, the food seen still on), "no_pickable_piece", "pickup_retry",
-    "delivery_retry", "pickup_empty"; food: the food check's verdict (True / False / None: not known or off); repeat:
+    "delivery_retry", "pickup_empty", "resumed" (a meal resumed with the fork held); food: the food check's verdict (True / False / None: not known or off); repeat:
     how many times in a row the same failure came (REPEAT_AT or more: said).
 
     A bite that failed (presentation_refused, no_pickable_piece, pickup_retry, delivery_retry, pickup_empty, or an
@@ -433,6 +433,8 @@ def bite_choice(ended=None, food=None, code_message=None, repeat=0, source=None,
     raw message, else `code_message`), the choices. code_message: pickup_empty's own sentence (the wiggle's count)."""
     if ended is None:
         return f"{QUESTION} Tap {FEED} or {FINISH}.", "feed"
+    if ended == "resumed":                              # (the meal resumed with the fork held: New / Same / Done)
+        return f"The meal goes on with the fork in the gripper. {OVER_BOWL} {CHOICES}", "new"
     if ended == "bite":
         return f"Bite taken. Ready for the next one? {OVER_BOWL} {CHOICES}", "new"
     if ended == "no_bite":
