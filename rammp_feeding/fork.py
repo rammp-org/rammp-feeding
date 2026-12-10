@@ -1049,20 +1049,43 @@ def look_step(r: Run) -> None:
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
 
 
-def _center_camera_over(arm: Arm, xy: np.ndarray, T_ref: np.ndarray, R_ref: np.ndarray, label: str) -> bool:
-    """Translate the wrist camera directly above base-frame `xy` keeping fork_look's height & downward orientation
-    (so look_offset_m stays exact). Falls back to a half-step if full reach hits a limit; returns True if moved."""
+def _center_camera_over(arm: Arm, xy: np.ndarray, T_ref: np.ndarray, R_ref: np.ndarray, label: str,
+                        nadir: bool = False, z_target: float | None = None) -> bool:
+    """Aim the wrist camera directly at base-frame `xy` on the holder rim plane (`z_target`).
+    When `nadir=False` (pick): keeps `fork_look`'s orientation `R_ref` (preserving `look_offset_m`) and accounts for
+    `R_ref`'s ~30-deg tilt so the tilted optical ray hits `xy` squarely instead of overshooting by ~20 cm.
+    When `nadir=True` (empty-holder put-back): points tool straight down (`0 deg` tilt) directly over `xy` to
+    eliminate tall black side-wall parallax."""
     cam_in_t = scene.cam_in_tool()
-    cam_off = (R_ref @ cam_in_t)[:2] if cam_in_t is not None else np.zeros(2)
-    T_goal = np.array([float(xy[0]) - float(cam_off[0]), float(xy[1]) - float(cam_off[1]), float(T_ref[2])])
+    if z_target is None:
+        z_target = float(cfg.workspace.get("table_height_m", 0.163) or 0.163) + 0.105
+    if nadir:
+        x_h = np.array([float(R_ref[0, 0]), float(R_ref[1, 0]), 0.0])
+        if float(np.linalg.norm(x_h)) < 1e-6:
+            x_h = np.array([1.0, 0.0, 0.0])
+        x_h /= float(np.linalg.norm(x_h))
+        R_goal = np.column_stack([x_h, np.cross(DOWN, x_h), DOWN])
+        z_goal = max(float(T_ref[2]), float(cfg.workspace.get("table_height_m", 0.163) or 0.163) + 0.36)
+    else:
+        R_goal = R_ref
+        z_goal = float(T_ref[2])
+    cam_off = (R_goal @ cam_in_t) if cam_in_t is not None else np.zeros(3)
+    ray = (R_goal @ scene.cam_rot())[:, 2] if cam_in_t is not None else DOWN
+    z_cam = z_goal + float(cam_off[2])
+    # Place camera lens so `o + t * ray = [xy[0], xy[1], z_target]`
+    if float(ray[2]) < -0.2:
+        o_xy = np.asarray(xy, float)[:2] - ray[:2] * ((float(z_target) - z_cam) / float(ray[2]))
+    else:
+        o_xy = np.asarray(xy, float)[:2]
+    T_goal = np.array([float(o_xy[0]) - float(cam_off[0]), float(o_xy[1]) - float(cam_off[1]), z_goal])
     T_now = arm.tool()[0]
-    for frac in (1.0, 0.5):
+    for frac in (1.0, 0.65, 0.4):
         T_try = T_now + frac * (T_goal - T_now)
-        T_try[2] = float(T_ref[2])
-        if float(np.linalg.norm(T_try - T_now)) < 0.015:
+        T_try[2] = z_goal
+        if float(np.linalg.norm(T_try - T_now)) < 0.015 and not nadir:
             return False
         try:
-            arm.straight(T_try, R_ref, float(cfg.acquisition.over_speed_mps), label)
+            arm.straight(T_try, R_goal, float(cfg.acquisition.over_speed_mps), label)
             return True
         except MoveError:
             continue
@@ -1487,13 +1510,14 @@ def find_empty_holder(robot, arm: Arm, out: Path | None = None, ref_hole: Hole |
         if "holder" not in found:
             raise MoveError("could not see the empty fork holder (%s)" % said)
 
-    # Center nadir directly above the holder so tall side walls don't shift centroid or yaw
+    # Center TRUE NADIR (0 deg tilt) directly above the empty holder so tall side walls don't shift centroid or yaw
     hint_xy = _holder_hint_xy({"holder": found["holder"]}, W, uv, arm, q)
     if hint_xy is not None:
-        cam_o = scene.camera_pose(arm, q)[0]
-        if float(math.hypot(cam_o[0] - hint_xy[0], cam_o[1] - hint_xy[1])) > 0.06:
-            log.info("  empty holder at (%.3f %.3f): centering camera directly above it", hint_xy[0], hint_xy[1])
-            if _center_camera_over(arm, hint_xy, T_look, R_look, "center over empty holder"):
+        cam_o, cam_R = scene.camera_pose(arm, q)
+        tilt_now = math.degrees(math.acos(max(-1.0, min(1.0, float(-cam_R[2, 2])))))
+        if tilt_now > 8.0 or float(math.hypot(cam_o[0] - hint_xy[0], cam_o[1] - hint_xy[1])) > 0.06:
+            log.info("  empty holder at (%.3f %.3f): moving true-nadir directly above it", hint_xy[0], hint_xy[1])
+            if _center_camera_over(arm, hint_xy, T_look, R_look, "nadir look over empty holder", nadir=True):
                 rgb2, D2, found2, said2, W2, uv2, q2 = _capture()
                 if "holder" in found2:
                     rgb, D, found, said, W, uv, q = rgb2, D2, found2, said2, W2, uv2, q2
@@ -1596,8 +1620,15 @@ def back_step(r: Run) -> None:
             r.h = find_empty_holder(r.robot, r.arm, record_dir("put_fork"), ref_hole=ref_h)
             R_ref = ref_R if ref_R is not None else r.arm.tool()[1]
             r.R, _ = insertion(r.arm, R_ref, r.h)
-            if ref_R is not None and float(r.R[:, 0] @ ref_R[:, 0]) < 0.0:
-                # Keep original 180-deg wrist orientation when reachable so wrist doesn't spin unnecessarily
+            # Keep the fork tines on the holder's notch side (never seat the Fjork 180-deg backwards into the wall!)
+            flip_needed = False
+            if ref_R is not None and ref_h is not None and ref_h.notch is not None and r.h.notch is not None:
+                ref_sign = float(ref_R[:, 1] @ ref_h.notch)
+                cur_sign = float(r.R[:, 1] @ r.h.notch)
+                flip_needed = (ref_sign * cur_sign) < 0.0
+            elif ref_R is not None and float(r.R[:, 0] @ ref_R[:, 0]) < 0.0:
+                flip_needed = True
+            if flip_needed:
                 R_alt = np.column_stack([-r.R[:, 0], -r.R[:, 1], r.R[:, 2]])
                 q_try = r.arm.ik(tool_at(r.h, R_alt, float(p.lift_m) - float(p.insert_m)), R_alt, r.arm.q())
                 if q_try is not None:
