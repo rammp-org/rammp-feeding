@@ -926,6 +926,27 @@ class World(unittest.TestCase):
         self.assertAlmostEqual(scene.tip_floor(0.5, 0.5), sc.table_z + float(cfg.motion.free_space.min_tip_above_table_m) + e)
         self.assertEqual(scene.tip_floor(-0.5, 0.0), -np.inf)
 
+    def test_overlook_goal_raises_above_tall_bowl_tip_floor(self):
+        """Regression (Snorlax 20261210_162920_meal): when wrist-measured bowl_top_z pushes tip_floor above the
+        nominal overlook tip height, vertical_goal raises along the optical axis so the goal clears tip_floor by
+        >= 10 mm instead of failing check_path 5 times by 1 mm."""
+        import json
+        from rammp_feeding import config
+        sc = Scene()
+        site(sc)
+        robot = FakeRobot(sc, scene.captured("home"))
+        arm = Arm(robot, kin=robot.kin)
+        p = config.state_dir() / "scene_state.json"
+        st = config.read_json(p)
+        st["bowl_top_z"] = sc.table_z + 0.16          # tall bowl / wrist depth bias: floor above nominal overlook tip
+        p.write_text(json.dumps(st))
+        T, R = scene.vertical_goal(arm)
+        tip = T + R @ arm.tip_tool
+        fl = max(scene.tip_floor(float(tip[0]), float(tip[1])), scene.tip_floor(*sc.bowl_xy))
+        self.assertGreaterEqual(float(tip[2]), fl + 0.009)
+        q = scene.overlook_joints(arm)
+        arm.check_path([q], scene.tip_floor, None, scene.utensil_spheres(arm), scene.utensil_boxes())
+
 
 class Mug(Held):
     """A mug held by its handle, as a drinking module built on this one holds it: upright when the tool's +y is up."""

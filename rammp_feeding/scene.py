@@ -171,16 +171,26 @@ def deliver_joints() -> list[float]:
     return captured("deliver")
 
 
-def _vertical_pose(R: np.ndarray, ws: dict, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
+def _vertical_pose(R: np.ndarray, ws: dict, bowl_xy=None, tip_tool=None) -> tuple[np.ndarray, np.ndarray]:
     from rammp_feeding.arm import MoveError
     h = float(cfg.workspace.overlook_camera_height_m)
     cam, a = R @ cam_in_tool(), R @ cam_rot()[:, 2]             # the camera, and its optical axis, base frame
     if -a[2] < 0.5:
         raise MoveError("the wrist camera does not look down from the overlook (its axis %.0f deg off vertical)"
                         % np.degrees(np.arccos(min(1.0, -a[2]))))
-    off = cam[:2] + a[:2] * h / -a[2]                           # where the axis meets the table, from the tool point
     bx, by = ws["bowl_xy"] if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
-    return np.array([bx - off[0], by - off[1], ws["table_z"] + h - cam[2]]), R
+    off = cam[:2] + a[:2] * h / -a[2]                           # where the axis meets the table, from the tool point
+    T = np.array([bx - off[0], by - off[1], ws["table_z"] + h - cam[2]])
+    if tip_tool is not None:
+        # Ensure the overlook goal's utensil tip clears the free-space tip floor (e.g. tall bowl or +10 mm wrist
+        # depth offset) by >= 10 mm, raising along the camera optical axis so the bowl stays centred in the image.
+        tip = T + R @ np.asarray(tip_tool, float)
+        fl = max(tip_floor(float(tip[0]), float(tip[1])), tip_floor(bx, by))
+        if math.isfinite(fl) and tip[2] < fl + 0.010:
+            h += (fl + 0.010) - float(tip[2])
+            off = cam[:2] + a[:2] * h / -a[2]
+            T = np.array([bx - off[0], by - off[1], ws["table_z"] + h - cam[2]])
+    return T, R
 
 
 def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
@@ -189,7 +199,7 @@ def vertical_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
     of its image, which a bowl reading a few cm off still leaves in view. bowl_xy: the bowl's centre there instead of
     the reading's (rammp_feeding/reach.py: a place the bowl might be)."""
     _, R = arm.tool(captured("overlook"))
-    return _vertical_pose(R, workspace(), bowl_xy)
+    return _vertical_pose(R, workspace(), bowl_xy, tip_tool=arm.tip_tool)
 
 
 def overlook_goal(arm, bowl_xy=None) -> tuple[np.ndarray, np.ndarray]:
@@ -245,7 +255,7 @@ def _adaptive_overlook(arm, ws: dict, xy, R: np.ndarray, seed: list[float], need
     t0 = time.monotonic()
     for yaw_deg in _OVERLOOK_YAWS_DEG:
         R_yaw = R if yaw_deg == 0.0 else rot("z", yaw_deg) @ R
-        T_yaw, _ = _vertical_pose(R_yaw, ws, xy)
+        T_yaw, _ = _vertical_pose(R_yaw, ws, xy, tip_tool=arm.tip_tool)
         clear: list[list[float]] = []
         if yaw_deg == 0.0 and q_hom is not None and arm.margin(q_hom) >= need_deg:
             clear.append(list(q_hom))
