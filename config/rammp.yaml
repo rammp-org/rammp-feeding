@@ -390,9 +390,10 @@ acquisition:
                                 # to bite_m / floor_bound while rigid bowl contact still stops safely within ~3-4 mm)
     persist_floor: false        # false: never let one firm-piece contact poison bowl_floor_touched for later layers
     rise_mps: 0.10              # the rise to the tips acquisition.scoop.turn_after_tip_clears_m over the bowl's top
+    rise_max_joint_dps: 25.0    # per-segment joint-speed time-scaling cap on the rise (stretches dt smoothly; never aborts)
     top_clear_m: 0.03           # (where that is null: this) ...
     tilt_deg: null              # ... the fork turned this about its tips on the way (null: acquisition.break.turn_deg)
-    tilt_up_m: 0.020            # over the first this of the rise (the pry) ...
+    tilt_up_m: 0.035            # over the first this of the rise (gentle pry without snapping J1/J3) ...
     tilt_back_frac: 0.85        # ... and back to straight down by this fraction of it
     redetect_s: 2.0             # before the press: refresh interval if the arm moved or the plan expired
     max_age_s: 120.0            # a plan older than this planned again at the press

@@ -116,7 +116,7 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
         return [list(q0)], [], 0.0
     tilt = K("tilt_deg", None)
     tilt = float(cfg.get("acquisition.break.turn_deg", -10.0) if tilt is None else tilt)
-    up = min(1.0, float(K("tilt_up_m", 0.020)) / rise)
+    up = min(1.0, float(K("tilt_up_m", 0.035)) / rise)
     back = max(up + 1e-3, min(1.0, float(K("tilt_back_frac", 0.85))))
 
     def ang(s: float) -> float:
@@ -126,7 +126,8 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
     def at(s: float):
         R = rot("x", ang(s)) @ R0
         return tip0 + np.array([0.0, 0.0, rise * s]) - R @ arm.tip_tool, R
-    n = max(4, int(math.ceil(rise / float(A.plunge.ik_step_m))))
+    step_m = min(float(A.plunge.ik_step_m), 0.004) if abs(tilt) > 1.0 else float(A.plunge.ik_step_m)
+    n = max(4, int(math.ceil(rise / step_m)))
     path, why = arm.homotopy(q0, at, n)
     if path is None:
         raise MoveError("no continuous rise out of the bowl (%s) -- nothing moved" % why)
@@ -135,7 +136,12 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
 
     def v(x: float) -> float:
         return max(1e-3, mps * min(1.0, 0.25 + min(x, rise - x) / ramp) if ramp > 0 else mps)
-    return path, timed(dist, v), rise
+    durations = timed(dist, v)
+    cap_dps = float(K("rise_max_joint_dps", 25.0) or 0.0)
+    if cap_dps > 0.0:
+        for k in range(len(durations)):
+            durations[k] = max(durations[k], max_step(path[k], path[k + 1]) / cap_dps)
+    return path, durations, rise
 
 
 def plan(robot, arm: Arm, target: dict, q_look=None, extra_depth_m: float = 0.0) -> dict:
