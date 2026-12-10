@@ -7,7 +7,7 @@
 One node, a capability engine (`rammp-kitchen-capability-engines`' `CapabilityEngine`, engine id `feeding`). It
 registers with the orchestrator and moves the arm only in an action the orchestrator starts, at the user's request:
 a meal (the fork picked up, one bite each time the user taps Feed a bite, the fork put back), the fork put back, or
-`meal_mode` (from 0.8.71): eating and drinking as one action, the drink's part run by the drinking engine at this
+`meal_mode` (from 0.8.72): eating and drinking as one action, the drink's part run by the drinking engine at this
 action's request. Nothing moves when it starts, and nothing moves between actions.
 
 ## Publishes
@@ -160,7 +160,7 @@ default, and with both off every planned move is planned and timed as before. Ne
 Served under `/feeding/`, types from `rammp_orchestrator_interfaces`: `activate`, `execute_action`, `control`,
 `hibernate`; and `acquire_control`, `release_control` (`rammp_common_interfaces/srv/AcquireControl`,
 `ReleaseControl`). It registers through `/rammp_orchestrator/register_engine`. Activated by the perception classes
-`food container`, `food` and `fork` (the fork object it creates itself, below), and from 0.8.71 by `drink cup`, `cup`
+`food container`, `food` and `fork` (the fork object it creates itself, below), and from 0.8.72 by `drink cup`, `cup`
 and `mug` (for `meal_mode` only: on a drink it offers nothing else). Locks the `arm` and the `gripper`.
 
 | Action | Label | Params | Result payload |
@@ -183,7 +183,7 @@ While the question waits, the node sends the orchestrator a progress item every 
 under its 120 s silence limit. With no UI to ask (standalone), the meal ends at the first question: the fork picked
 up, the bowl found, the fork put back.
 
-**`meal_mode`** (`rammp_feeding/meal.py`, `meal_look.py`, `meal.*` in `config/rammp.yaml`, from 0.8.71) is eating and
+**`meal_mode`** (`rammp_feeding/meal.py`, `meal_look.py`, `meal.*` in `config/rammp.yaml`, from 0.8.72) is eating and
 drinking as one action, offered on a food container and on a drink (`drink cup`, `cup`, `mug`) alike. Not yet run on
 a robot.
 
