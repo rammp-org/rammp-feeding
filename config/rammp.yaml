@@ -535,7 +535,12 @@ perception:
                                 # about 3 s) skipped where this meal's bowl was read from fork_look (fresh, through the
                                 # limits above; never the laid place's fallback): its rim radius and table taken as
                                 # fork_look read them, the bowl's error perception.wrist_bowl_error_m as after that look
-                                # (Snorlax 2026-12-05: the two 1-4 mm apart). The reach check still runs
+                                # (Snorlax 2026-12-05: the two 1-4 mm apart). The reach check still runs. meal_mode's
+                                # look's bowl (source meal_look, the wrist camera's depth too) the same
+    trust_before_first_move: true   # with skip_wrist_look: the reading taken as the wrist camera's before the move over
+                                # the bowl, not only after it (nothing is measured on the way; Snorlax 2026-12-10: that
+                                # move refused under the floor its top got from bowl_centre_error_m). false: after, as
+                                # before
   bowl_from_selection:          # with no scene camera (scene.use false): the first look's bowl from the food container
                                 # the user tapped, as the stack's tracker (rammp-perception odom3d) placed it in the
                                 # orchestrator's world state at the activate before start_meal (rammp_feeding/selection.py),
@@ -782,6 +787,9 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
   idle_s: 600.0                 # nothing tapped on its menu for this long: the meal ends (the gripper is empty there)
   look_each_round: false        # true: the arm looks at the table again before every menu (a few seconds a round); false:
                                 # once, and again at Look again or after a part that moved the arm and failed
+  bowl_from_look: true          # the eat leg's bowl: the look's food container (its place and its measured top), with or
+                                # without a scene camera and whatever perception.bowl_from_selection.use says (that key
+                                # is the stack's tracker's). false: as start_meal finds it
   leg_fail_to_menu: true        # the eat leg failing with the gripper empty (the fork put back first, or never picked:
                                 # bowl_out_of_reach, the bowl not found, the pick failed): straight back to the menu,
                                 # what happened in one line there -- not start_meal's recovery panel, which waited 60 s

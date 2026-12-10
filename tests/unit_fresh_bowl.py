@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -259,6 +260,73 @@ class Limits(Day):
         self.assertIsNone(scene_camera.not_the_bowl(fit((0.501, -0.187))))   # (2026-12-05's: the near edge, 0.50 -0.10)
         with setting({"perception.fork_look_bowl.max_from_laid_m": 0.05}):
             self.assertRegex(scene_camera.not_the_bowl(fit()) or "", r"100 mm from where it is laid")
+
+
+class MealLookBowl(Day):
+    """meal_mode's eat leg takes the look's bowl (meal.bowl_from_look), whatever perception.bowl_from_selection.use says
+    (Snorlax has it false for the stack's tracker: 2026-12-10 16:29 the eat leg took fork_look's bowl instead), with the
+    top the look measured; and a reading skip_wrist_look takes as the wrist camera's is that before the move over the
+    bowl too (perception.fork_look_bowl.trust_before_first_move), not only after it."""
+
+    def look_world(self, top=TABLE + 0.092):
+        from rammp_feeding import meal_look, selection
+        bowl = meal_look.Item(role="food", label="bowl", score=0.96, xyz=[0.561, -0.232, top], radius_m=0.074,
+                              height_m=top - TABLE, box=[0, 0, 10, 10], points=5000, instance_id="meal_food_1")
+        w = meal_look.world([bowl], str(cfg.arm.base_frame), tz=TABLE, front_bias_frac=0.5)
+        selection.keep("meal_food_1", w)
+        self.addCleanup(selection.forget)
+        return types.SimpleNamespace(transform=lambda target, source, wait_s=3.0: np.eye(4), cameras={})
+
+    def test_the_looks_bowl_with_the_trackers_key_off(self):
+        robot = self.look_world()
+        with setting({"perception.bowl_from_selection.use": False}):
+            self.assertTrue(scene_camera.selection_on())
+            st = scene_camera.locate(robot, None)
+            with setting({"meal.bowl_from_look": False}):
+                self.assertFalse(scene_camera.selection_on())
+        self.assertEqual(st["source"], "meal_look")
+        np.testing.assert_allclose(st["bowl_xy"], [0.561, -0.232], atol=1e-6)
+        self.assertAlmostEqual(st["bowl_top_z"], TABLE + 0.092)           # (measured; the profile's is 0.056 high)
+        self.assertAlmostEqual(st["measured"]["rim_radius_m"], 0.053 + 0.02)   # (held to the profile's tolerance)
+        ws = scene.workspace()
+        self.assertAlmostEqual(ws["scene_error_m"], float(cfg.workspace.bowl_centre_error_m))
+        with setting({"perception.fork_look_bowl.skip_wrist_look": True}):
+            self.assertIsNotNone(scene_camera.skip_wrist_look())
+        self.assertEqual(state()["refined_by"], "meal_look (wrist look skipped)")
+        self.assertAlmostEqual(scene.workspace()["scene_error_m"], float(cfg.perception.wrist_bowl_error_m))
+
+    def test_a_top_lower_than_the_profiles_is_never_taken(self):
+        robot = self.look_world(top=TABLE + 0.03)
+        st = scene_camera.locate(robot, None)
+        self.assertAlmostEqual(st["bowl_top_z"], TABLE + 0.056)
+
+    SNORLAX_1210 = {"workspace.table_height_m": 0.155, "bowl.rim_radius_m": 0.055, "bowl.height_m": 0.056,
+                    "workspace.bowl_centre_m": [0.501, -0.187], "workspace.bowl_centre_error_m": 0.03,
+                    "perception.wrist_bowl_error_m": 0.010, "motion.free_space.min_tip_above_bowl_m": 0.015,
+                    "motion.free_space.bowl_margin_m": 0.04}
+
+    def floor_at_first_move(self, skip: bool, trust: bool = True) -> float:
+        """The tip floor where the path went (0.490, -0.241) as cli.detect's first move is asked, from the scene state
+        of Snorlax's 2026-12-10 16:29 run (the bowl from fork_look, its top 0.2548)."""
+        from rammp_feeding import cli
+        st = {"bowl_xy": [0.5638, -0.2264], "table_z": 0.1663, "bowl_top_z": 0.2548, "rim_radius_m": 0.055,
+              "t": time.time(), "source": "fork_look", "measured_at": time.time() - 22, "edge_clipped": False,
+              "measured": {"rim_radius_m": 0.065, "table_z": 0.1663, "bowl_top_z": 0.2548, "range_m": 0.469}}
+        (state_dir() / "scene_state.json").write_text(json.dumps(st))
+        seen = []
+        with setting(dict(self.SNORLAX_1210, **{"perception.fork_look_bowl.skip_wrist_look": skip,
+                                                "perception.fork_look_bowl.trust_before_first_move": trust})), \
+                mock.patch.object(cli, "over_bowl", lambda arm, go: seen.append(scene.tip_floor(0.490, -0.241))), \
+                mock.patch.object(scene_camera, "refine", lambda *a, **k: None):
+            cli.detect(None, types.SimpleNamespace(q=lambda: [0.0] * 7))
+        return seen[0]
+
+    def test_the_snorlax_refusal_and_its_rule(self):
+        self.assertAlmostEqual(self.floor_at_first_move(skip=False), 0.2998, places=4)     # (the run's: 0.300 against
+        self.assertAlmostEqual(self.floor_at_first_move(skip=True, trust=False), 0.2998, places=4)   # 0.299, refused)
+        got = self.floor_at_first_move(skip=True)
+        self.assertAlmostEqual(got, 0.2548 + 0.015 + 0.010, places=4)                      # (the wrist camera's, as
+        self.assertLess(got, 0.299)                                                          # one move later)
 
 
 if __name__ == "__main__":

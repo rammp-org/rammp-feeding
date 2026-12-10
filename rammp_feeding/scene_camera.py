@@ -293,8 +293,27 @@ def meal_selected() -> bool:
 def selection_on() -> bool:
     """Whether the first look's bowl may come from the food container the user tapped, as the stack's tracker placed it
     (perception.bowl_from_selection.use); only with no scene camera of our own (perception.scene.use false) -- or
-    where the selection is meal_mode's own look's (meal_selected): the wrist camera's, in place of the scene camera's."""
-    return bool(_sel("use", True)) and (not in_use() or meal_selected())
+    where the selection is meal_mode's own look's (meal_selected, meal.bowl_from_look): the wrist camera's own
+    measurement from the meal's look, in place of the scene camera's and whatever bowl_from_selection.use says (that
+    key is about the stack's tracker, which Snorlax turns off; 2026-12-10 16:29 it turned the meal's look off too and
+    the eat leg took fork_look's bowl instead)."""
+    if meal_selected() and bool(cfg.get("meal.bowl_from_look", True)):
+        return True
+    return bool(_sel("use", True)) and not in_use()
+
+
+def _meal_look_top(got: dict, tz: float) -> float | None:
+    """The top the meal's look measured for the selected bowl (its record's box: centre z + half its height, as
+    meal_look.world writes it), or None when it is not one of the look's or reads off the table (tz + 0.02 .. 0.14,
+    site_bowl's limits for fork_look's)."""
+    if not str(got.get("instance_id", "")).startswith("meal_"):
+        return None
+    raw, size = got.get("raw_xyz"), got.get("size_m")
+    try:
+        top = float(raw[2]) + 0.5 * float(size[2])
+    except (TypeError, IndexError, ValueError):
+        return None
+    return top if np.isfinite(top) and tz + 0.02 <= top <= tz + 0.14 else None
 
 
 def _holder_xy():
@@ -353,6 +372,15 @@ def from_selection(robot) -> dict:
              got["how"], *got["raw_xyz"], got["range_m"], 1000 * got["shift_m"], float(_sel("front_bias_frac", 0.5)),
              got["radius_m"], *got["xy"], 1000 * (got["raw_xyz"][2] - (tz + 0.5 * h)))
     res = dict(fit, t=time.time(), selected=sel)
+    top = _meal_look_top(got, tz)
+    if top is not None:                                 # (the meal's look: the wrist camera measured its top -- never
+        r0, tol = cfg.bowl.get("rim_radius_m", None), float(_fb("rim_radius_tol_m", 0.02))   # lower than the profile's)
+        r = float(got["radius_m"]) if r0 is None else float(np.clip(got["radius_m"], float(r0) - tol, float(r0) + tol))
+        res.update(bowl_top_z=max(fit["bowl_top_z"], top),
+                   meal_look=dict(rim_radius_m=round(r, 3), table_z=tz, bowl_top_z=max(fit["bowl_top_z"], top),
+                                  range_m=round(float(got["range_m"]), 3)))
+        log.info("  the bowl's top as the meal's look measured it: z %.3f (the profile's %.3f): taken", top,
+                 fit["bowl_top_z"])
     record.event("selection_bowl", **res)
     return res
 
@@ -457,16 +485,27 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
     if tracked and "bowl_xy" in tracked:
         st.update(bowl_xy=[float(v) for v in tracked["bowl_xy"]], source="selection", selected=tracked["selected"],
                   measured_at=tracked["t"], laid_xy=laid)
+        if tracked.get("meal_look"):                    # (meal_mode's look: the wrist camera's own reading -- its top
+            st.update(source="meal_look", bowl_top_z=float(tracked["meal_look"]["bowl_top_z"]),   # measured, kept as
+                      measured=dict(tracked["meal_look"], laid_xy=laid))    # fork_look's is, for skip_wrist_look)
         also = ""
         if fresh_ok:
             st["fork_look_xy"] = [float(v) for v in fresh["bowl_xy"]]
             also = "; the fork_look reading (%.3f, %.3f) %.0f mm from it" % (
                 *fresh["bowl_xy"], 1000 * float(np.hypot(*np.subtract(fresh["bowl_xy"], st["bowl_xy"]))))
-        log.info("  the bowl from the tapped food container (%s, the tracker's): (%.3f, %.3f) (+-%.2f m), %.0f mm from "
-                 "where it is laid (%.3f, %.3f)%s; rim radius %.3f m, table z %.3f, top z %.3f (the profile's, the "
-                 "site's table)", tracked["selected"]["instance_id"], *st["bowl_xy"], float(_sel("error_m", 0.04)),
+            f_top = fresh.get("bowl_top_z")
+            if st["source"] == "meal_look" and f_top is not None and np.isfinite(f_top) and \
+                    tz + 0.02 <= float(f_top) <= tz + 0.14 and float(f_top) > st["bowl_top_z"]:
+                st["bowl_top_z"] = st["measured"]["bowl_top_z"] = float(f_top)   # (two wrist readings: the higher top)
+        meal = st["source"] == "meal_look"
+        log.info("  the bowl from %s (%s, %s): (%.3f, %.3f) (+-%.2f m), %.0f mm from where it is laid (%.3f, %.3f)%s; "
+                 "rim radius %.3f m, table z %.3f, top z %.3f (%s)",
+                 "the meal's look" if meal else "the tapped food container", tracked["selected"]["instance_id"],
+                 "the wrist camera's" if meal else "the tracker's", *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m if meal else
+                                                         _sel("error_m", 0.04)),
                  1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid, also,
-                 st["rim_radius_m"], tz, st["bowl_top_z"])
+                 st["rim_radius_m"], tz, st["bowl_top_z"],
+                 "the look's measured top, the site's table" if meal else "the profile's, the site's table")
     elif fresh_ok:
         top_z = st["bowl_top_z"]
         m_top = fresh.get("bowl_top_z")
@@ -640,14 +679,18 @@ def skip_wrist_look() -> str | None:
     source fork_look: fresh, within max_age_s, through choose's limits -- never the laid place's fallback, never a scene
     camera's) taken as the wrist camera's reading from over it, so rammp detect's second look (refine: about 3 s on
     Snorlax, 1-4 mm off fork_look's in the 2026-12-05 runs) is skipped: its rim radius and table as fork_look measured
-    them, refined_by said so (scene.workspace's error_m: perception.wrist_bowl_error_m, as after refine). Returns why
+    them, refined_by said so (scene.workspace's error_m: perception.wrist_bowl_error_m, as after refine). The same for
+    meal_mode's look (source meal_look: the wrist camera's own depth from over the table, as fork_look's). Returns why
     it was skipped, or None (refine runs, as before)."""
     if not bool(_fb("skip_wrist_look", False)):
         return None
     f = state_dir() / "scene_state.json"
     st = read_json(f)
-    if st.get("source") != "fork_look" or "measured" not in st or st.get("fallback") or st.get("edge_clipped"):
+    if st.get("source") not in ("fork_look", "meal_look") or "measured" not in st or st.get("fallback") or \
+            st.get("edge_clipped"):
         return None
+    if st.get("refined_by"):                            # (already taken as the wrist camera's: cli.detect asks before
+        return str(st["refined_by"])                    # its first move and again after it)
     m = st["measured"]
     tz = float(m["table_z"])
     tz_site = cfg.workspace.get("table_height_m", None)
@@ -661,10 +704,12 @@ def skip_wrist_look() -> str | None:
     if m_top is not None and np.isfinite(m_top) and tz + 0.02 <= float(m_top) <= tz + 0.14:
         top_z = max(top_z, float(m_top))
     st.update(rim_radius_m=float(m["rim_radius_m"]), table_z=tz, bowl_top_z=top_z,
-              scene_bowl_xy=list(st.get("scene_bowl_xy", st["bowl_xy"])), refined_by="fork_look (wrist look skipped)")
+              scene_bowl_xy=list(st.get("scene_bowl_xy", st["bowl_xy"])),
+              refined_by="%s (wrist look skipped)" % st["source"])
     f.write_text(json.dumps(st, indent=1))
     record.event("refined", **st)
-    why = "the bowl as read from fork_look %.0f s ago (perception.fork_look_bowl.skip_wrist_look)" % (
+    why = "the bowl as read from %s %.0f s ago (perception.fork_look_bowl.skip_wrist_look)" % (
+        "the meal's look" if st["source"] == "meal_look" else "fork_look",
         time.time() - float(st.get("measured_at", st["t"])))
     log.info("  the wrist camera's look over the bowl skipped: %s; rim radius %.3f m", why, st["rim_radius_m"])
     return why

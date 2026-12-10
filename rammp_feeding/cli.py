@@ -129,14 +129,22 @@ def detect(robot, arm, plan: bool = False, reuse: bool = False) -> None:
     from rammp_feeding.scene_camera import refine, skip_wrist_look
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look: %s, %s)", *ws["bowl_xy"], ws["table_z"],
-             {"site": "where it is laid", "fork_look": "seen from fork_look",
+             {"site": "where it is laid", "fork_look": "seen from fork_look", "meal_look": "seen from the meal's look",
               "selection": "the tapped food container, as the tracker placed it"}.get(ws["source"], ws["source"]),
              ws["when"])
+    # A reading skip_wrist_look takes as the wrist camera's (fork_look's or the meal's look: its own depth on the bowl)
+    # is that before the first move as much as after it -- nothing is measured on the way. Taken after the move (as
+    # before), the move over the bowl was judged with the laid bowl's ruler error on that same measured top: Snorlax
+    # 2026-12-10 16:29, tip floor 0.300 = top 0.255 + 0.015 + bowl_centre_error_m 0.03 against the path's 0.299,
+    # refused five times; the same reading one move later would have had 0.010 (perception.wrist_bowl_error_m).
+    trusted = None
+    if not plan and not reuse and bool(cfg.get("perception.fork_look_bowl.trust_before_first_move", True)):
+        trusted = skip_wrist_look()
     first = lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q()))  # noqa
     over_bowl(arm, first)
     if plan:
         return
-    if not reuse and skip_wrist_look() is None:
+    if not reuse and trusted is None and skip_wrist_look() is None:
         try:
             refine(robot, arm)
         except RuntimeError as e:
