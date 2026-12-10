@@ -209,12 +209,21 @@ a robot.
    peering's twitch: 0.3 of the way, at most 4 deg, about the camera's centre, by feeding's IK; refused over 15 deg on
    any joint; latest wins) and is back at the look's exact joints before any leg starts or the look is retaken. The default
    alternates: Eat first, the drink after eating. Nothing tapped for `meal.idle_s` (10 min) ends the meal, the gripper empty.
-1. **Eat** is `start_meal`'s own sequence, unchanged (the fork picked up from `fork_look`, the bowl found, the bites
-   one per tap, the fork put back), with two differences. The bowl's first look is aimed from the meal's look, with a
-   scene camera of our own or without (`perception.scene.use`): its items stand in the world state the eat leg
-   reads, as tracked objects would (`meal_food_1`, `meal_fork_1`, `meal_drink_<n>`, in `arm_mount`). And, with a
-   drink to give, the between-bites question has **Have a drink** beside Done
-   eating, which puts the fork back and goes straight to the drink (several drinks: to the menu).
+1. **Eat** is `start_meal`'s own sequence (the fork picked up, the bowl found, the bites one per tap, the fork put
+   back), with these differences. The bowl's first look is aimed from the meal's look, with a scene camera of our own
+   or without (`perception.scene.use`): its items stand in the world state the eat leg reads, as tracked objects
+   would (`meal_food_1`, `meal_fork_1`, `meal_drink_<n>`, in `arm_mount`). The bowl is the look's own measurement
+   (`meal.bowl_from_look`): its place and its measured top, which the bowl look trusts before its first move
+   (`perception.fork_look_bowl.trust_before_first_move`), so the tip floor over it uses the wrist camera's error.
+   The fork's pick goes from `meal_look` straight to a close look over the holder the look saw (`meal.pick_direct`,
+   `utensil.pick.near_look`), not up to `fork_look`. The opening is read there with the fork-holder model, and the
+   pick goes to `fork_look` as before when that pose is out of reach, refused, or no opening is found. The pick and
+   the put-back go nowhere near `feeding_start` (`meal.direct_moves`): after the put-back the arm goes from over the
+   empty holder straight back to `meal_look`, and the look is taken again there after every leg
+   (`meal.look_after_leg`). An eat leg that fails with the gripper empty goes straight back to the menu with one line
+   saying what happened (`meal.leg_fail_to_menu`), not `start_meal`'s recovery panel. And, with a drink to give, the
+   between-bites question has **Have a drink** beside Done eating, which puts the fork back and goes straight to the
+   drink (several drinks: to the menu).
 1. **Drink** is the drinking engine's own action on its own node. Feeding ends its panel's goal (the UI holds one),
    closes its arm client (the planner's own world back), calls `/drinking/activate` with the chosen drink and the
    look's world state, and sends `/drinking/execute_action` (`drink`: the pick, the sips, the put-down) with this
