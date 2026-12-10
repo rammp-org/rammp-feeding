@@ -1719,7 +1719,8 @@ class ForkPick(unittest.TestCase):
             R_full, _ = fork.insertion(self.arm, R_look, h)
         full = len(n)
         n.clear()
-        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True}):
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True, "way_in_reuse": False,
+                                                      "quick_accept_deg": None}):
             with self.assertLogs("rammp", "INFO") as logs:
                 R, over = fork.insertion(self.arm, R_look, h)
         np.testing.assert_allclose(R, R_full, atol=1e-9)
@@ -1737,7 +1738,8 @@ class ForkPick(unittest.TestCase):
         R_look, h = self.arm.tool()[1], fork.find(self.robot, self.arm)
         with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": False}):
             R_full, over_full = fork.insertion(self.arm, R_look, h)
-        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True, "quick_margin_deg": 1000.0}):
+        with mock.patch.dict(cfg["utensil"]["pick"], {"quick_way_in": True, "quick_margin_deg": 1000.0,
+                                                      "way_in_reuse": False, "quick_accept_deg": None}):
             with self.assertLogs("rammp", "INFO") as logs:
                 R, over = fork.insertion(self.arm, R_look, h)
             np.testing.assert_allclose(R, R_full, atol=1e-9)

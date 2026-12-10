@@ -677,15 +677,20 @@ def _down(long: np.ndarray, k: int) -> np.ndarray:
     return np.stack([x, y, DOWN], 1)
 
 
+_LINE_STEP = {"m": 0.005}          # _way_in's IK step along the lines (the search sets way_in_step_m for its own calls)
+
+
 def _way_in(arm: Arm, h: Hole, R: np.ndarray, over, ends: list | None = None) -> float | None:
     """From an arm shape over the opening (over), the straight lines in and up as they run: the least margin any joint
     keeps from its limit on the way (deg), or None where the lines cannot be run (IK fails, a joint jumps). ends: a
     list, given the margins at the two ends a planned move meets (over: its goal; the lift's end: the next one's
-    start)."""
+    start). Its IK step: 5 mm, or the search's utensil.pick.way_in_step_m while _quick_way_in runs (room_in, the check
+    that gates going in, always 5 mm)."""
+    step_m = float(_LINE_STEP["m"])
     q, m = over, arm.margin(over)
     for a_, b_ in ((P().above_m, -P().insert_m), (-P().insert_m, P().lift_m - P().insert_m)):
         A_, B_ = tool_at(h, R, float(a_)), tool_at(h, R, float(b_))
-        n = max(4, int(math.ceil(float(np.linalg.norm(B_ - A_)) / 0.005)))
+        n = max(4, int(math.ceil(float(np.linalg.norm(B_ - A_)) / float(step_m))))
         path, _ = arm.homotopy(q, lambda s, A_=A_, B_=B_: (A_ + (B_ - A_) * s, R), n)
         if path is None:
             return None
@@ -695,57 +700,129 @@ def _way_in(arm: Arm, h: Hole, R: np.ndarray, over, ends: list | None = None) ->
     return m
 
 
+WAY_IN_FILE = "fork_way_in.json"   # state_dir: the last pick's way in that ran (remember_way_in)
+
+
+def remember_way_in(h: Hole, R: np.ndarray, q_over, margin_deg: float) -> None:
+    """The way in a pick just ran -- over the opening in this arm shape (q_over: the arm's joints there, the planner's
+    shape that room_in passed), in, held, lifted -- kept with where the opening was, for the next pick's search to try
+    first (way_in_seed). Its own file: the utensil's state is rewritten whole at each step. Never in the way."""
+    try:
+        (state_dir() / WAY_IN_FILE).write_text(json.dumps(dict(
+            centre=[float(v) for v in h.centre], long_axis=[float(v) for v in h.long_axis],
+            R=np.asarray(R, float).round(6).tolist(), over=[float(v) for v in q_over],
+            margin_deg=round(float(margin_deg), 2), t=time.time()), indent=1))
+    except OSError as e:
+        log.info("    the way in not kept (%s)", e)
+
+
+def way_in_seed(h: Hole, memory: dict | None = None) -> dict | None:
+    """The last pick's way in (remember_way_in) where the opening now is within way_in_reuse_m of where it was then and
+    its long side within way_in_reuse_deg (either way along it: the fingers' two ways round), else None
+    (utensil.pick.way_in_reuse false, none kept, unreadable, or the holder moved)."""
+    p = P()
+    if not bool(p.get("way_in_reuse", True)):
+        return None
+    if memory is None:
+        try:
+            memory = read_json(state_dir() / WAY_IN_FILE)
+        except (FileNotFoundError, ValueError):
+            return None
+    try:
+        c, la = np.asarray(memory["centre"], float), np.asarray(memory["long_axis"], float)
+        moved = float(np.linalg.norm(c[:2] - np.asarray(h.centre[:2], float)))
+        turned = abs((_yaw(la) - _yaw(h.long_axis) + 90.0) % 180.0 - 90.0)
+        if moved > float(p.get("way_in_reuse_m", 0.02)) or turned > float(p.get("way_in_reuse_deg", 10.0)):
+            return None
+        return dict(memory, over=[float(v) for v in memory["over"]], R=np.asarray(memory["R"], float))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _quick_way_in(arm: Arm, a: np.ndarray, h: Hole, k: int, longs: list | None = None) -> tuple[np.ndarray, list]:
     """utensil.pick.quick_way_in: the full search's own seeds in its own order (the arm's joints first, then home's,
-    then the spread), each tried the fingers' own way round (a: fork_look's opening axis) and then turned half round,
-    and the first arm shape taken that passes the full search's checks -- IK reaches it, the straight lines in and up
-    run from it (_way_in), within near_shape_deg of the arm's joints -- keeping every joint quick_margin_deg from its
-    limit all the way in and up. None does: every seed tried, and the full search's own pick of them (the same arm
-    shape, the same MoveError). Logged either way, with how many it tried. (The arm is then planned to the pose over
-    the opening, in the planner's own shape: what is chosen here is the way round.)"""
+    then the spread) -- after the last pick's way in where the holder has not moved (way_in_seed) -- each tried the
+    fingers' own way round (a: fork_look's opening axis) and then turned half round, and the first arm shape taken that
+    passes the full search's checks -- IK reaches it, the straight lines in and up run from it (_way_in), within
+    near_shape_deg of the arm's joints -- keeping every joint quick_margin_deg from its limit all the way in and up, or
+    quick_accept_deg (the last pick's way in: its own margin then, less 1 deg). None does: every seed tried (or
+    way_in_search_s), and the full search's own pick of them (the same arm shape, the same MoveError). Logged either
+    way, with how many it tried. (The arm is then planned to the pose over the opening, in the planner's own shape,
+    and room_in checks the lines from there at 5 mm steps before anything goes in: what is chosen here is the way
+    round.)
+
+    Why quick_accept_deg: the margin on the way is the lift's end's (lift_m straight up, the fingers straight down: J6
+    bends as the hand rises), set by where the holder is and lift_m much more than by the arm shape -- on Snorlax's
+    model at its 2026-12-10 holder every one of the 30 distinct shapes kept 5.0-5.4 deg, so quick_margin_deg 6 was never
+    met and every pick ran to the 8 s cap (26 tried on the robot, the best 3.08 deg). A shape past min_room_deg by a
+    degree is as good as the search finds."""
     p, q_now = P(), arm.q()
     need_m = float(p.get("quick_margin_deg", 6.0))
+    accept_m = min(need_m, float(p.get("quick_accept_deg", need_m) or need_m))
     near_deg = float(p.near_shape_deg)
+    step_m = float(p.get("way_in_step_m", 0.005) or 0.005)
     own = 0 if float(h.long_axis @ a) >= 0 else 1      # (0: h.long_axis, the full search's first way round)
     ways = [(o, _down(h.long_axis if o == 0 else -h.long_axis, k)) for o in (own, 1 - own)]
     if longs is not None and len(longs) == 1:          # (grip_notch_side: the one way round asked for)
         ways = [(o, R) for o, R in ways if float(R[:, k] @ longs[0]) > 0]
     best, tried, t0 = None, 0, time.monotonic()
     seed_list = _seeds(arm, hole=h)
+    mem = way_in_seed(h)
+    firsts = []                                        # (seed index, its ways, the margin that takes it)
+    if mem is not None:
+        mways = [(o, R) for o, R in ways if float(R[:, k] @ mem["R"][:, k]) > 0]
+        if mways:
+            seed_list = [mem["over"]] + seed_list
+            firsts = [(0, mways, max(float(p.min_room_deg) + 0.5, min(accept_m, float(mem["margin_deg"]) - 1.0)))]
+    of = len(ways) * len(seed_list)
     for i, sd in enumerate(seed_list):
         if _out_of_time(t0, tried):
             break
-        for o, R in ways:
+        mine = next((f for f in firsts if f[0] == i), None)
+        for o, R in (mine[1] if mine else ways):
             tried += 1
             over = arm.ik(tool_at(h, R, float(p.above_m)), R, sd)
-            m = None if over is None else _way_in(arm, h, R, over)
+            if over is None:
+                continue
+            if best is not None:                       # (the lift's end bounds the way's margin: one IK, not the lines)
+                up = arm.ik(tool_at(h, R, float(p.lift_m) - float(p.insert_m)), R, over)
+                near0 = max_step(over, q_now) <= near_deg
+                if up is None or (near0, min(arm.margin(over), arm.margin(up))) <= best[0][:2]:
+                    continue
+            _LINE_STEP["m"] = step_m
+            try:
+                m = _way_in(arm, h, R, over)
+            finally:
+                _LINE_STEP["m"] = 0.005
             if m is None:
                 continue
             near = max_step(over, q_now) <= near_deg
-            if near and m >= need_m:
-                log.info("    the way in: the first fit, seed %d %s, every joint %.1f deg or more from its limit "
-                         "(quick_margin_deg %.1f; %d of %d tried)", i + 1,
-                         "the fingers' own way round" if o == own else "turned half round", m, need_m, tried,
-                         len(ways) * len(seed_list))
-                record.event("way_in", search="first_fit", seed=i + 1, own_way=o == own, margin_deg=round(m, 2),
-                             tried=tried, of=len(ways) * len(seed_list))
+            take = mine[2] if mine else accept_m
+            if near and m >= take:
+                what = ("the last pick's way in" if mine else "seed %d %s" % (
+                    i + 1 - (1 if firsts else 0), "the fingers' own way round" if o == own else "turned half round"))
+                log.info("    the way in: the first fit, %s, every joint %.1f deg or more from its limit (takes %.1f; "
+                         "quick_margin_deg %.1f; %d of %d tried, %.2f s)", what, m, take, need_m, tried, of,
+                         time.monotonic() - t0)
+                record.event("way_in", search="remembered" if mine else "first_fit", seed=i + 1, own_way=o == own,
+                             margin_deg=round(m, 2), tried=tried, of=of, seconds=round(time.monotonic() - t0, 3))
                 return R, over
             key = (near, m, -o, -i)                    # (the full search: the best (near, m); a tie, its first found)
             if best is None or key > best[0]:
                 best = (key, R, over)
-    log.info("    the way in: no arm shape keeps %.1f deg (quick_margin_deg) -- the full search's pick (%d of %d tried)",
-             need_m, tried, len(ways) * len(seed_list))
+    log.info("    the way in: no arm shape keeps %.1f deg (quick_accept_deg) -- the full search's pick (%d of %d tried, "
+             "%.2f s)", accept_m, tried, of, time.monotonic() - t0)
     record.event("way_in", search="full_after_first_fit", tried=tried,
-                 margin_deg=None if best is None else round(best[0][1], 2))
+                 margin_deg=None if best is None else round(best[0][1], 2), seconds=round(time.monotonic() - t0, 3))
     if best is None:
         raise MoveError(NO_WAY_IN)
     return best[1], best[2]
 
 
-def room_in(arm: Arm, h: Hole, R: np.ndarray) -> None:
+def room_in(arm: Arm, h: Hole, R: np.ndarray) -> float:
     """From the arm's own joints over the opening (the planner may end in its own shape there): the straight lines in
     and up as they will run keep every joint min_room_deg from its limit, else MoveError (nothing moved): a line run to
-    a joint's limit leaves the arm where the driver refuses any move."""
+    a joint's limit leaves the arm where the driver refuses any move. Returns that least margin (deg)."""
     q, worst = arm.q(), math.inf
     for a_, b_ in ((P().above_m, -P().insert_m), (-P().insert_m, P().lift_m - P().insert_m)):
         A_, B_ = tool_at(h, R, float(a_)), tool_at(h, R, float(b_))
@@ -757,6 +834,7 @@ def room_in(arm: Arm, h: Hole, R: np.ndarray) -> None:
     if worst < float(P().min_room_deg):
         raise MoveError("the way into the opening from this arm shape takes a joint %.1f deg from its limit (at least "
                         "%.1f) -- not going in" % (worst, float(P().min_room_deg)))
+    return worst
 
 
 def _level(v) -> np.ndarray:
@@ -998,6 +1076,8 @@ class Run:
     bowl: Optional[dict] = None                         # the bowl seen from fork_look (bowl_from_here), this pick's
     check_bowl: Optional[Callable[[dict | None], None]] = None   # optional empty-gripper bowl reachability check
     visual: bool = False                                # put_down: visually re-localize the empty holder first
+    q_over: Optional[list] = None                       # the arm's joints over the opening, room_in passed (the pick)
+    way_in_m: Optional[float] = None                    # ... and the least margin room_in found on the way in and up
 
     def load(self) -> None:
         s = state()
@@ -1196,7 +1276,8 @@ def hover_step(r: Run) -> None:
     except PlanError as e:
         log.info("    over the fork (pose): %s -- retrying to verified hover joints", e)
         r.arm.travel(over, "over the fork", pose=False)
-    room_in(r.arm, r.h, r.R)
+    r.way_in_m = room_in(r.arm, r.h, r.R)
+    r.q_over = [float(v) for v in r.arm.q()]
     tips = r.arm.tool()[0] + r.R @ fingertips_in_tool()
     log.info("    the opening's centre (%.4f %.4f %.4f); the finger ends at (%.4f %.4f %.4f), %.1f mm off it across, "
              "going in %.0f mm under the rim", *r.h.centre, *tips, 1000 * math.hypot(*(tips[:2] - r.h.centre[:2])),
@@ -1335,6 +1416,8 @@ def lift_step(r: Run) -> None:
         if g is not None:
             g.save()
     save_state(dict(state(), holding=True, in_holder=False, lifted_joints=[float(v) for v in r.arm.q()]))
+    if r.q_over is not None:                           # (the whole way in and up ran: the next pick tries it first)
+        remember_way_in(r.h, r.R, r.q_over, r.way_in_m if r.way_in_m is not None else r.arm.margin(r.q_over))
 
 
 def _lift_back(r: Run, T_hold, why: MoveError) -> None:

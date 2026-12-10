@@ -43,6 +43,16 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   quick_way_in: true            # true: the IK search for the way in stops at the first arm shape keeping every joint
                                 # quick_margin_deg from its limit; false: full search over seeds
   quick_margin_deg: 6.0         # ... the first fit's least margin all the way in and up
+  quick_accept_deg: 3.0         # ... or this (min_room_deg + 1): the lift's end sets the margin far more than the arm's
+                                # shape does (Snorlax's model, 2026-12-10's holder: all 30 shapes 5.0-5.4 deg), so 6 was
+                                # never met and every pick ran to way_in_search_s (8 s on the robot, best 3.08 deg).
+                                # null: quick_margin_deg alone, as before
+  way_in_step_m: 0.01           # the search's IK step along the lines in and up (room_in, which gates going in, keeps 5 mm)
+  way_in_reuse: true            # the last pick's way in (state_dir/fork_way_in.json: the arm's joints over the opening
+                                # that room_in passed, and how far it kept) tried first while the opening is within ...
+  way_in_reuse_m: 0.02          # ... this of where it was then ...
+  way_in_reuse_deg: 10.0        # ... and its long side within this; taken at its own margin then less 1 deg (at least
+                                # min_room_deg + 0.5). false: the search as before
   way_in_search_s: 8.0          # the way in's search stops after this with the best it has (0: no limit)
   glass_to_fingertips_m: null   # SITE (with use): a ruler from the wrist camera's front glass straight out to the closed
                                 # fingers' ends (glass_to_tip_m's ruler); they are on the tool's axis
