@@ -155,8 +155,10 @@ def approach(arm: Arm, mouth: np.ndarray) -> None:
     n = max(40, int(math.ceil(L / float(DL.approach_step_m))))
     path, err = arm.homotopy(q0, lambda s: (T0 + (Tg - T0) * s, rot("z", yaw * s) @ R), n)
     if path is None:
+        scene.measured_mouth(None)
         raise MoveError("the approach: %s -- the user out of reach from here" % err)
     arm.check_world(path, "approach", inside=("user",), carrying=True)
+    _save_mouth(mouth, None, persist_global=True)
     with force.contact_profile(arm.robot, "approach"):
         guard = approach_guard(arm) if force.on("delivery.guard_approach") else None
         try:
@@ -315,13 +317,14 @@ def _last_mouth_file() -> Path:
     return state_dir() / "last_mouth.json"
 
 
-def _save_mouth(mouth: np.ndarray, out: Path | None) -> None:
+def _save_mouth(mouth: np.ndarray, out: Path | None, persist_global: bool = True) -> None:
     payload = dict(mouth=[float(v) for v in mouth], t=time.time())
     record.save_json(out, "mouth.json", payload)
-    try:
-        _last_mouth_file().write_text(json.dumps(payload, indent=1))
-    except OSError:
-        pass
+    if persist_global:
+        try:
+            _last_mouth_file().write_text(json.dumps(payload, indent=1))
+        except OSError:
+            pass
 
 
 def _load_mouth(out: Path | None) -> np.ndarray | None:
@@ -347,7 +350,7 @@ def wait_before_approach(robot, seconds: float) -> None:
 
 
 def observe_mouth(robot, arm: Arm, face, out: Path | None, wait_open: bool = True,
-                  open_timeout_s: float | None = None) -> tuple[int, np.ndarray | None]:
+                  open_timeout_s: float | None = None, save_global: bool = True) -> tuple[int, np.ndarray | None]:
     """Find the face from look 1 (or look 2), optionally wait for an open mouth, and return (rc, mouth_xyz).
     rc == 0 with mouth_xyz on success; rc == 7 if the user did not open their mouth; raises MoveError if no usable mouth."""
     cam = robot.cameras["camera"]
@@ -359,11 +362,15 @@ def observe_mouth(robot, arm: Arm, face, out: Path | None, wait_open: bool = Tru
             arm.straight(T + shift, R, float(DL.look_mps), "to the second look",
                          carrying=True)
         face.orient(scene.camera_pose(arm)[1])
-        if not face.find(cam, float(DL.face_find_s)):
+        # On look 1, check face_find_s (2 s) so we shift promptly to look 2 if user is off-center.
+        # On look 2, be more patient (up to 6 s, capped by open_timeout_s) in case the user glanced down at the screen.
+        to_s = float(DL.open_mouth_timeout_s if open_timeout_s is None else open_timeout_s)
+        find_s = float(DL.face_find_s) if look == 1 else min(max(float(DL.face_find_s), 6.0), to_s)
+        if not face.find(cam, find_s):
             log.info("    no face in view from look %d", look)
             continue
         if wait_open:
-            got = face.wait_open(cam, float(DL.open_mouth_timeout_s if open_timeout_s is None else open_timeout_s), out)
+            got = face.wait_open(cam, to_s, out)
             if got is None:
                 return 7, None
         else:
@@ -371,14 +378,14 @@ def observe_mouth(robot, arm: Arm, face, out: Path | None, wait_open: bool = Tru
         mouth = measure_mouth(robot, arm, face, got[0], got[1], out, look)
         if mouth is not None:
             scene.measured_mouth(mouth, axis(arm.tool()[1]))   # the user in the planner's world from here on
-            _save_mouth(mouth, out)
+            _save_mouth(mouth, out, persist_global=save_global)
             return 0, mouth
     raise MoveError("no usable mouth from either look")
 
 
 def present(robot, arm: Arm, face, out: Path | None, wait_open: bool = True, open_timeout_s: float | None = None,
             pre_approach_wait_s: float | None = None) -> int:
-    rc, mouth = observe_mouth(robot, arm, face, out, wait_open, open_timeout_s)
+    rc, mouth = observe_mouth(robot, arm, face, out, wait_open, open_timeout_s, save_global=False)
     if rc != 0 or mouth is None:
         return rc
     wait_s = float(DL.get("pre_approach_wait_s", 0.0) if pre_approach_wait_s is None else pre_approach_wait_s)

@@ -1463,10 +1463,12 @@ class Feeding(CapabilityEngine):
                       tries=None) -> bool:
         """Pick up a piece with the wrist view open; True when the bowl is empty."""
         tries = tries or _NoFoodTries()
+        prev_dropped = (getattr(self, "_belief", None) or {}).get("ended") in ("pickup_empty", "missed_bite")
+        extra_depth_m = 0.015 * (tries.n + (1 if prev_dropped else 0))
         view = self._wrist_view(robot, arm)
         try:
             empty = self._pick_up(robot, arm, step, view, scene, acquire, back_over, perceive_target, record,
-                                  fork, MoveError)
+                                  fork, MoveError, extra_depth_m=extra_depth_m)
         finally:
             if view is not None:
                 view.close()
@@ -1502,15 +1504,20 @@ class Feeding(CapabilityEngine):
         if view is not None:
             view.close()
 
-    def _poke_up(self, robot, arm, step, view, perceive_target, record, fork, MoveError) -> bool:
+    def _poke_up(self, robot, arm, step, view, perceive_target, record, fork, MoveError,
+                 extra_depth_m: float = 0.0) -> bool:
         """acquisition.sequence poke's pick-up: the plan made before the press where it still holds (poke.Prepared;
-        the first pick-up after a press only), else the piece found and planned now; if an edge piece fails poke.plan()
-        before moving (e.g. J6 limit on OVER), automatically avoids it and tries the next ranked piece (up to 3 tries).
-        True: the bowl is empty."""
+        the first pick-up after a press only, unless piercing deeper after a dropped bite), else the piece found and
+        planned now; automatically skips unreachable pieces in one scan. True: the bowl is empty."""
         from rammp_feeding import perception, poke, scene, wrist_view
         prep = getattr(self, "_prep", None)
         self._prep = None
-        p, why = prep.take() if prep is not None else (None, "not planned ahead")
+        if extra_depth_m > 0.0:
+            if prep is not None:
+                prep.stop()
+            p, why = None, "deeper pierce (+%.0f mm) after dropped food" % (1000 * extra_depth_m)
+        else:
+            p, why = prep.take() if prep is not None else (None, "not planned ahead")
         record.event("poke_ready", ahead=p is not None, why=why)
         if p is not None:
             log.info("  [start_meal] poke: planned before the press, %.1f s ago", time.time() - p["t"])
@@ -1535,7 +1542,7 @@ class Feeding(CapabilityEngine):
                 self._belief = {"ended": "no_pickable_piece", "food": None}
                 raise EngineError("no_pickable_piece", "food is left in the bowl but no piece can be picked up")
             try:
-                p, target, _ = poke.plan_best(robot, arm, target)
+                p, target, _ = poke.plan_best(robot, arm, target, extra_depth_m=extra_depth_m)
             except (MoveError, RuntimeError, ValueError) as e:
                 xy = (target.get("piece") or {}).get("xy") if isinstance(target, dict) else None
                 if xy is not None:
@@ -1553,12 +1560,14 @@ class Feeding(CapabilityEngine):
             self._fell_back("pickup_retry", "acquire", e, robot, arm)
         return False
 
-    def _pick_up(self, robot, arm, step, view, scene, acquire, back_over, perceive_target, record, fork, MoveError):
+    def _pick_up(self, robot, arm, step, view, scene, acquire, back_over, perceive_target, record, fork, MoveError,
+                 extra_depth_m: float = 0.0):
         """A new piece found and picked up (the bite's first half), the wrist view told what it shows as it goes.
         True: the bowl is empty (nothing picked up). acquisition.sequence poke: _poke_up."""
         from rammp_feeding import poke
         if poke.on():
-            return self._poke_up(robot, arm, step, view, perceive_target, record, fork, MoveError)
+            return self._poke_up(robot, arm, step, view, perceive_target, record, fork, MoveError,
+                                 extra_depth_m=extra_depth_m)
         if not scene.is_at_food_detect_start(arm):
             step("over", 0.05, "Moving over the bowl")
             self._recover(robot, arm)

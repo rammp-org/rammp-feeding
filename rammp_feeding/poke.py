@@ -138,7 +138,7 @@ def rise_path(arm: Arm, q0) -> tuple[list, list[float], float]:
     return path, timed(dist, v), rise
 
 
-def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
+def plan(robot, arm: Arm, target: dict, q_look=None, extra_depth_m: float = 0.0) -> dict:
     """The whole poke from food_detect_start (q_look, else here), nothing moved: OVER's line, the poke to the floor
     bound and the rise, pre-checked as one motion (acquire.precheck). MoveError: refused, with why."""
     from rammp_feeding.acquire import precheck
@@ -153,10 +153,11 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
     tip_z = float((goal + Rg @ arm.tip_tool)[2])
     floor = floor_bound()
     bite = float(cfg.get("acquisition.plunge.bite_m", 0.0) or 0.0)
+    depth = bite + max(0.0, float(extra_depth_m))
     piece_z = float(target["piece"].get("height_z", target["piece"].get("top_z", floor)))
-    # Honor acquisition.plunge.bite_m cleanly across layers: pierces bite_m below the piece's median top on upper
-    # layers (preventing double-layer skewering) and reaches all the way to floor_bound on lower/bottom layers.
-    bound = max(floor, piece_z - bite) if (bite > 0.0 and piece_z > floor) else floor
+    # Honor acquisition.plunge.bite_m (+ extra_depth_m on No-food retry) cleanly across layers: pierces depth below
+    # the piece's median top on upper layers and reaches down to floor_bound on lower layers or deeper retries.
+    bound = max(floor, piece_z - depth) if (bite > 0.0 and piece_z > floor) else floor
     down = tip_z - bound
     if down <= float(cfg.motion.arrived_m):
         raise MoveError("the tips over the piece are already at the poke depth (z %.3f) -- nothing moved" % bound)
@@ -171,7 +172,8 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
     precheck(arm, [("plunge", poke), ("rise", up)], "the poke")
     log.info("    poke: %.0f mm down to z %.3f (floor %.3f%s), %.2f m/s, %.2f m/s from %.0f mm; %.1f s; the rise %.0f mm, "
              "%.1f s", 1000 * down, bound, floor,
-             ", bite %.0f mm" % (1000 * bite) if bite > 0.0 else "",
+             ", bite %.0f mm%s" % (1000 * bite, "+%.0f" % (1000 * extra_depth_m) if extra_depth_m > 0 else "")
+             if bite > 0.0 else "",
              float(K("fast_mps", 0.12)), float(K("slow_mps", 0.03)), 1000 * slow_at,
              sum(durations), 1000 * rise, sum(up_durations))
     record.event("poke_plan", down_m=down, bound_z=bound, floor_z=floor, slow_at_m=slow_at,
@@ -180,20 +182,21 @@ def plan(robot, arm: Arm, target: dict, q_look=None) -> dict:
                 down=down, top_z=top_z, bound=bound, floor=floor, rise=up, rise_durations=up_durations, t=time.time())
 
 
-def plan_best(robot, arm: Arm, target: dict, q_look=None, start_idx: int = 0) -> tuple[dict, dict, int]:
+def plan_best(robot, arm: Arm, target: dict, q_look=None, start_idx: int = 0,
+              extra_depth_m: float = 0.0) -> tuple[dict, dict, int]:
     """Plan the first reachable candidate from target['_candidates'] starting at start_idx (wrapping around), with
     zero extra SAM3 calls. Falls back to planning target itself if no _candidates list is attached.
     Returns (plan_dict, chosen_target, chosen_idx)."""
     cands = target.get("_candidates") if isinstance(target, dict) else None
     if not cands:
-        return plan(robot, arm, target, q_look), target, 0
+        return plan(robot, arm, target, q_look, extra_depth_m=extra_depth_m), target, 0
     n = len(cands)
     last_err: Exception | None = None
     for off in range(n):
         idx = (start_idx + off) % n
         cand = cands[idx]
         try:
-            p = plan(robot, arm, cand, q_look)
+            p = plan(robot, arm, cand, q_look, extra_depth_m=extra_depth_m)
             if off > 0:
                 log.info("    poke: skipped %d unreachable piece(s) -> picked piece %d of %d at (%.3f, %.3f)",
                          off, idx + 1, n, *cand["piece"]["xy"])

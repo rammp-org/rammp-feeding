@@ -904,6 +904,9 @@ class Arm:
                                                                     level=level, lead=lead)
             else:
                 timed, durations = self.time_path(pos, times, path, label, dps, carrying)
+            d_start = max_step(self.q(), timed[0])
+            if float(M.near_pose_deg) < d_start <= 3.0:
+                self.goto(timed[0], "onto " + label, tilt_cap=kw.get("tilt_cap"))
             self.run(timed, label, durations=durations, velocities=vel, accelerations=acc, carrying=carrying,
                      torque_limit=kw.pop("torque_limit", float(cfg.guards.torque_step_nm.free_space)), **kw)
             self.last_run = self.last_travel = ([[float(v) for v in p] for p in timed], [float(d) for d in durations],

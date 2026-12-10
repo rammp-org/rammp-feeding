@@ -629,11 +629,10 @@ delivery:
                                 # on a fast tour, 1.9 N median),
   approach_retreat_m: 0.03      # backs off approach_retreat_m straight back along its line and is reported (the
                                 # presentation refused: retracted)
-  approach_along_n: 2.0         # guard_approach: the force back along the fork's own axis (as it turns toward the
-                                # mouth) that stops the approach -- a contact at the mouth pushes the fork back along it.
-                                # Snorlax 12-05 contacts: 2.3, 6.5, 4.8 N back along the fork; the turn's false trips,
-                                # nobody touching: 0.4 and 0.45 N. null: the magnitude against approach_n, as before 0.8.10
-  approach_across_n: 4.0        # ... and the force across the fork that stops it (null: none)
+  approach_along_n: 3.5         # guard_approach: the force back along the tool's axis (as it turns toward the mouth)
+                                # that stops the approach. Free-air observer lag/slosh reached 1.8 N (fork) and 3.0 N
+                                # (water cup) on Snorlax Dec 8-9; real mouth contacts were 4.8-6.5 N.
+  approach_across_n: 5.0        # ... and the force across the tool that stops it (null: none)
   guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
   back_off_n: 5.0               # the user biting down on the fork), waits for it to let go (under half of it for 0.3 s:
   back_off_wait_s: 5.0          # each try this long, the panel and progress said again each try, for up to

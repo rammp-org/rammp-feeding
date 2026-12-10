@@ -29,7 +29,8 @@ class Face:
     def __init__(self):
         from mediapipe.tasks.python import BaseOptions, vision
         self.det = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(cfg.path("face.model"))), num_faces=1))
+            base_options=BaseOptions(model_asset_path=str(cfg.path("face.model"))), num_faces=3,
+            min_face_detection_confidence=0.35, min_face_presence_confidence=0.35))
         self.k = 0                                      # np.rot90's quarter turns that make the image upright
 
     def orient(self, R) -> None:
@@ -41,14 +42,18 @@ class Face:
         return np.rot90(rgb, self.k)
 
     def landmarks(self, rgb: np.ndarray):
-        """Face landmarks in the upright image (pixels), or None."""
+        """Closest face's landmarks in the upright image (pixels), or None. When bystanders appear in the background,
+        selects the face with the largest inter-eye pixel spacing (closest to the camera)."""
         import mediapipe as mp
         img = np.ascontiguousarray(self.upright(rgb))
         r = self.det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=img))
         if not r.face_landmarks:
             return None
         h, w = img.shape[:2]
-        return np.array([[p.x * w, p.y * h] for p in r.face_landmarks[0]])
+        faces = [np.array([[p.x * w, p.y * h] for p in fl]) for fl in r.face_landmarks]
+        if len(faces) == 1:
+            return faces[0]
+        return max(faces, key=lambda L: float(np.linalg.norm(L[EYES[0]] - L[EYES[1]])))
 
     def to_image(self, x, y, H: int, W: int):
         """An upright pixel -> the camera image's (H x W)."""
@@ -88,12 +93,19 @@ class Face:
                     range_from_eyes_m=z_eyes, px=[float(u), float(v)])
 
     def find(self, cam, wait_s: float) -> bool:
-        """A face in the wrist camera's view within wait_s."""
+        """A face in the wrist camera's view within wait_s; checks adjacent quarter-turns if the initial roll misses."""
         t0, last = time.time(), 0.0
+        k0 = self.k
         while time.time() - t0 < wait_s:
             last, rgb = cam.frame(after=last, wait_s=2.0)
             if self.landmarks(rgb) is not None:
                 return True
+            for dk in (1, -1):
+                self.k = (k0 + dk) % 4
+                if self.landmarks(rgb) is not None:
+                    log.info("    face found after quarter-turn adjust (k=%d -> %d)", k0, self.k)
+                    return True
+            self.k = k0
         return False
 
     def wait_open(self, cam, timeout_s: float, out: Path | None) -> tuple[float, np.ndarray] | None:
