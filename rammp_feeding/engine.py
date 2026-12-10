@@ -332,6 +332,7 @@ class Feeding(CapabilityEngine):
         self._meal_drink = False                             # ... and Have a drink is on the bite question
         self._meal_world = None                              # meal_mode: the world state with its look's items in it
         self._drinks = None                                  # meal.DrinkEngine: the drinking engine's action server
+        self._meal_stick = None                              # stick.NodeStick: the joystick and the base (meal.stick)
         try:
             from rclpy.callback_groups import ReentrantCallbackGroup
             from rammp_orchestrator_interfaces.srv import GetWorldState
@@ -344,6 +345,7 @@ class Feeding(CapabilityEngine):
         if not self.mock:
             self._publish_scene_pose()
             self._watch_chair()
+            self._watch_stick()
             try:
                 from rammp_feeding import align
                 self._reach_pub = align.LiveTopicOverlay(self)
@@ -1370,6 +1372,23 @@ class Feeding(CapabilityEngine):
             self._chair = None
             log.warning("  %s not watched (%s: %s): the put-back cannot tell a chair driven since the pick", topic,
                         type(e).__name__, e)
+
+    def _watch_stick(self) -> None:
+        """The joystick (XYTwist) and the base's control (the MIB's ControlStatus token, SHARED) for the node's life,
+        as fridge peering makes them (stick.NodeStick): the meal's menu and the bite's piece choice select with the
+        stick only while the base is SHARED and ours. meal.stick.use false, or no interfaces: taps and the panel
+        only."""
+        from rammp_feeding import stick
+        try:
+            S = stick.S()
+            if not bool(S["use"]):
+                return
+            self._meal_stick = stick.NodeStick(self, S)
+            log.info("  the joystick on %s selects in meal_mode while the base is SHARED and ours (meal.stick)",
+                     S["topic"])
+        except Exception as e:  # noqa: BLE001
+            self._meal_stick = None
+            log.warning("  meal_mode's joystick off (%s: %s): taps and the panel only", type(e).__name__, e)
 
     def _chair_total(self) -> float | None:
         """How far the chair has been driven so far (fork.DriveWatch.total), or None where not known."""

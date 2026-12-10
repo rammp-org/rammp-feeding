@@ -149,10 +149,12 @@ class DrinkEngine:
 
 class _Still:
     """The look's picture kept on the screen while the menu waits: the frame sent again every period (the feed shows
-    what it was last sent), opened after the first, closed by close(). Its own thread; never raises into the meal."""
+    what it was last sent), opened after the first, closed by close(). Its own thread; never raises into the meal.
+    draw: a function -> the frame now (or None: unchanged), called every period on this thread (meal_menu.Menu.frame:
+    the outlines' sparkles drawn in the render worker), else the frame show() last gave."""
 
-    def __init__(self, ui, period_s: float = 0.5):
-        self.ui, self.period = ui, float(period_s)
+    def __init__(self, ui, period_s: float = 0.5, draw=None):
+        self.ui, self.period, self.draw = ui, float(period_s), draw
         self._img, self._lock, self._quit, self._shown = None, threading.Lock(), threading.Event(), False
         self._thread = threading.Thread(target=self._run, name="meal_look_view", daemon=True)
         self._thread.start()
@@ -164,6 +166,15 @@ class _Still:
     def _run(self) -> None:
         from rammp_feeding.wrist_view import image_msg
         while not self._quit.is_set():
+            if self.draw is not None:
+                try:
+                    got = self.draw()
+                    if got is not None:
+                        self.show(got)
+                except Exception as e:  # noqa: BLE001     (the last frame stays; the menu goes on)
+                    log.warning("  meal look: its picture was not drawn (%s: %s): the last one stays", type(e).__name__,
+                                e)
+                    self.draw = None
             with self._lock:
                 img = self._img
             try:
@@ -358,23 +369,85 @@ class Meal:
                                front_bias_frac=front_bias_frac)
 
     # ------------------------------------------------------------------ the menu
+    def _menu_session(self, began: bool):
+        """The menu's picture and inputs (meal_menu.Menu: outlines, taps, the joystick, the camera's tilt), or None
+        where the UI cannot be polled that way (then today's menu: RunUI.ask, a tap rings an item). Never raises."""
+        from rammp_feeding import meal_menu, meal_tilt, record, stick
+        if self.rgb is None or not meal_menu.Menu.usable(self.ui):
+            return None
+        try:
+            S = stick.S()
+            ns = getattr(self.engine, "_meal_stick", None)
+            allow = bool(S["use"]) and ns is not None and (began or not self.eat_why)
+            if bool(S["use"]) and ns is not None and not allow:
+                log.info("  [meal_mode] the joystick is not taken on this menu: the food is out of reach before the "
+                         "meal's first leg, so the chair may be driven closer")
+            tilter = None
+            TP = meal_tilt.T()
+            if bool(TP["use"]):
+                try:
+                    _, arm = self._get()
+                    q_look = meal_look.joints()[0]
+                    points = {}
+                    for i in self.items:
+                        z = i.xyz[2] if np.isfinite(i.xyz[2]) else (self.table_z or 0.0) + 0.5 * float(
+                            meal_look.L()["size_m"][i.role]["nominal_height"])
+                        points[i.instance_id] = [float(i.xyz[0]), float(i.xyz[1]), float(z)]
+                    tilter = meal_tilt.Tilter(arm, q_look, points, TP, cancelled=self.ctx.cancelled)
+                    if not tilter.start():
+                        tilter = None
+                except Exception as e:  # noqa: BLE001
+                    log.info("  [meal_mode] no tilt toward the items (%s: %s)", type(e).__name__, e)
+                    tilter = None
+            V = dict(cfg.get("meal.view", {}) or {})
+            return meal_menu.Menu(self.ui, self.ctx, self.items, self.rgb, node_stick=ns, allow_stick=allow,
+                                  tilter=tilter, began=began, P=S, record_event=record.event,
+                                  worker=bool(V.get("worker", True)))
+        except Exception as e:  # noqa: BLE001
+            log.warning("  [meal_mode] the menu's picture and joystick are off (%s: %s): today's menu",
+                        type(e).__name__,
+                        e)
+            return None
+
     def choose(self, default: str, note: str) -> str:
         """eat, drink:<instance_id>, look or done."""
         from rammp_feeding import record
         P = M()
         poll_s = float(cfg.node.feed_wait_poll_s)
-        view = _Still(self.ui) if self.rgb is not None and getattr(self.ui, "connected", None) is not False else None
+        live = self.rgb is not None and getattr(self.ui, "connected", None) is not False
+        began = self.out["rounds"] > 0
+        session = self._menu_session(began) if live else None
+        rate = float(dict(cfg.get("meal.view", {}) or {}).get("rate_hz", 4.0) or 4.0)
+        view = (_Still(self.ui, 1.0 / max(0.5, rate), draw=session.frame) if session is not None else
+                _Still(self.ui) if live else None)
         state = dict(chosen="", mapping=None)
         t_start = time.monotonic()
-        try:
+        result = "failed"                                    # (what session.close lets the base go after: an
+        try:                                                 # exception leaves it still, never handed back)
             while True:
                 self.ctx.checkpoint()
                 self.ctx.progress("meal_menu", 0.1, "Waiting for a choice: eat or drink", pausable=False)
                 why = ("no drinking engine is set (meal.drink.engine)" if self.drinks is None else
                        self.drinks.why_not())
-                began = self.out["rounds"] > 0
                 text, buttons = menu(self.items, why, default, note, state["chosen"], self.eat_why, began)
                 ring = ringed(self.items, buttons)
+                if session is not None:                      # (the outlines, taps, the joystick, the tilt)
+                    def remake(chosen, why=why):
+                        state["chosen"] = chosen
+                        return menu(self.items, why, default, note, chosen, self.eat_why, began)
+                    got = session.ask(text, buttons, poll_s, remake, selected=ring)
+                    ids = {b["button_id"] for b in buttons} | {b["button_id"] for b in remake(state["chosen"])[1]}
+                    if got in ids:
+                        record.event("meal_choice", button=got, default=default, items=[i.brief() for i in self.items])
+                        log.info("  [meal_mode] pressed %s", got)
+                        result = {"look": "look", "done_meal": "done"}.get(got, got)
+                        return result
+                    if self.ui.connected is False or time.monotonic() - t_start > float(P["idle_s"]):
+                        if self.ui.connected is not False:
+                            log.info("  [meal_mode] nothing tapped for %.0f s: the meal ends", float(P["idle_s"]))
+                        result = "done"
+                        return result
+                    continue
                 if view is not None:
                     img, state["mapping"] = meal_look.frame(self.rgb, self.items, ring)
                     view.show(img)
@@ -405,6 +478,8 @@ class Meal:
                 if time.monotonic() - t0 < 1.0:              # the question not sent (the bridge not ready)
                     time.sleep(1.0)
         finally:
+            if session is not None:                          # (the camera back at the look's joints, the base let go:
+                session.close(result if not self.ctx.cancelled() else "cancelled")   # driving handed back for Done)
             if view is not None:
                 view.close()
 

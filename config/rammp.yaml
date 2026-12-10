@@ -817,3 +817,27 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
     front_bias_frac: 0.5        # the drinking engine's own drinking.gaze_from_selection.front_bias_frac (its
                                 # config/drinking.yaml): what it adds to a record's centre, taken off ours first
     cancel_s: 30.0              # after our cancel (Stop, the orchestrator's): at most this long for it to stop the arm
+  view:                         # its menu's picture (rammp_feeding/meal_view.py, meal_menu.py): the look's still frame,
+                                # the items outlined (a choice sparkling blue, the fork's holder plain, the chosen one
+                                # glowing gold), 720 x 720 on the overlay feed
+    rate_hz: 4.0                # frames sent a second while the menu is up
+    worker: true                # drawn in a worker process (the glints animate); false or not started: in the engine's
+                                # process, still
+  stick:                        # selecting with the joystick (rammp_feeding/stick.py): only while the base is SHARED and
+                                # ours, as fridge peering holds it (/base/acquire_control, DriveCommand SHARED; the MIB
+                                # then drives on nobody's stick: the chair stays still). After the meal's first leg the
+                                # base is let go to IDLE (DISABLE: the chair does not drive while eating; re-enabled at
+                                # the HMI); Done hands driving back (the stick centred, then ENABLE)
+    use: true                   # false: taps and the panel only
+    topic: /rammp/joystick/xy_twist
+    confirm_hold_s: 0.8         # the stick held forward this long: the chosen item's button (Eat, its drink's)
+    exit_hold_s: 1.5            # held back this long: Done
+    base:
+      owner_id: feeding
+      enter_timeout_s: 3.0      # no SHARED within this: the stick does not select (taps and the panel do)
+  tilt:                         # the camera turned a little toward the chosen item (rammp_feeding/meal_tilt.py, as fridge
+                                # peering's twitch.py): its centre kept, back to the look's exact joints before any leg
+    use: true
+    fraction: 0.3               # of the angle to the item
+    max_deg: 4.0                # at most
+    max_joint_deg: 15.0         # an IK answer turning any joint more than this: no tilt
