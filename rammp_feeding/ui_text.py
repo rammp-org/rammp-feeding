@@ -146,10 +146,10 @@ WORDS = {
     # the line-up ran out, or had no UI to guide anyone (rammp_feeding/reach.py): what the user was last told is the
     # next step (failure: after TOLD in the raw message)
     "not_lined_up": ("The bowl is out of the arm's reach from where the chair is.", None,
-                     "Move the chair nearer the bowl, then start the meal again."),
+                     "Move the chair closer to the bowl, then start the meal again."),
     # the bowl found, then the move over it refused (cli.detect)
     "bowl_out_of_reach": ("I found the bowl but couldn't reach over it.", None,
-                          "Move the chair or the bowl nearer the arm, then start the meal again."),
+                          "Move the chair or bowl closer to the arm, then start the meal again."),
     # the drink's cup in the gripper (rammp_drinking's drink_state.json): the meal refused before anything moved
     "cup_held": ("The meal didn't start: the arm is holding the cup.", None,
                  "Tap Put the drink down first. If the gripper is really empty, ask the team to clear the cup record."),
@@ -163,14 +163,13 @@ SAYS = (
      "Check the planner can read feeding's world file (docs/ui_runbook.md), then try again."),
     ("the planner refused the obstacles", "The planner couldn't load the feeding area's obstacles.",
      "Check the planner's log for why (docs/ui_runbook.md), then try again."),
-    ("retry pick_up_fork", "The fork stuck in its holder, so I let go of it.",
+    ("retry pick_up_fork", "The fork got stuck in its holder, so I let go of it.",
      "The fork is back in its holder. Try again."),
     ("the gripper already holds the fork", "The fork is already in the gripper.", f"Tap {PUT_BACK} first."),
     ("the fork is not in the gripper", "The fork isn't in the gripper.", None),
     ("the fingers read as not holding", "The fingers don't seem to be holding the fork.",
      "Check the fork, then try again."),
-    (STAND_MET, "The fork met its holder away from where it was picked up: the chair has probably "
-     "moved since.", None),
+    (STAND_MET, "The fork bumped its holder off-center — the chair may have moved.", None),
     (FORK_BACK_FIRST, "The bowl is out of the arm's reach from where the chair is.", None),
 )
 
@@ -412,10 +411,10 @@ GOT_IT = "Got it"                         # at the mouth: the bite taken (counte
 NOT_NOW = "Not now"                       # at the mouth: back over the bowl with the food, no bite counted
 AT_MOUTH = f"Take the bite when you're ready. Tap {GOT_IT} if you took it, or {NOT_NOW}."
 NO_FOOD = "No food"                       # the carry and the mouth: the fork is empty (back to the bowl, another piece)
-UNSURE_CARRY = f"Not sure that came up. Bringing it to you: tap {NO_FOOD} if the fork is empty."
+UNSURE_CARRY = f"Not sure food is on the fork. Bringing it over — tap {NO_FOOD} if it's empty."
 CHOICES = f"Tap {NEW_BITE}, {SAME_BITE} or {FINISH}."
 OVER_BOWL = "The arm is back over the bowl."
-STILL_ON = "The food looks to be still on the fork."
+STILL_ON = "There still appears to be food on the fork."
 MAYBE_ON = "The food may still be on the fork."
 
 
@@ -434,7 +433,7 @@ def bite_choice(ended=None, food=None, code_message=None, repeat=0, source=None,
     if ended is None:
         return f"{QUESTION} Tap {FEED} or {FINISH}.", "feed"
     if ended == "resumed":                              # (the meal resumed with the fork held: New / Same / Done)
-        return f"The meal goes on with the fork in the gripper. {OVER_BOWL} {CHOICES}", "new"
+        return f"Resuming the meal with the fork in the gripper. {OVER_BOWL} {CHOICES}", "new"
     if ended == "bite":
         return f"Bite taken. Ready for the next one? {OVER_BOWL} {CHOICES}", "new"
     if ended == "no_bite":

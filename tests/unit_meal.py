@@ -276,7 +276,7 @@ class Menu(unittest.TestCase):
         two, _ = meal_look.items([(det("mug", 0.8), m_of((0.5, 0.2), 0.04, 0.10)),
                                   (det("soda can", 0.7), m_of((0.5, 0.4), 0.033, 0.12))], P)
         _, buttons = meal.menu(two, "", "eat")
-        self.assertEqual([b["label"] for b in buttons[1:3]], ["Drink: the mug", "Drink: the soda can"])
+        self.assertEqual([b["label"] for b in buttons[1:3]], ["Drink from mug", "Drink from soda can"])
 
     def test_a_tapped_item_makes_its_button_the_default_and_the_last_leg_is_said_first(self):
         text, buttons = meal.menu(self.all, "", "eat", note="The drink ended early (cup_not_found).",
@@ -342,7 +342,7 @@ class Table(unittest.TestCase):
         np.testing.assert_allclose([i.xyz[1] for i in items if i.role == "drink"], [0.363, 0.152])   # (left, then right)
         _, buttons = meal.menu(items, "", "eat")
         self.assertEqual([(b["button_id"], b["label"]) for b in buttons if b["button_id"].startswith("drink")],
-                         [("drink:meal_drink_1", "Drink: the left soda can"), ("drink:meal_drink_2", "Drink: the right soda can")])
+                         [("drink:meal_drink_1", "Drink from left soda can"), ("drink:meal_drink_2", "Drink from right soda can")])
 
 
 class Reach(unittest.TestCase):
@@ -357,10 +357,10 @@ class Reach(unittest.TestCase):
         self.assertEqual([b["button_id"] for b in buttons], ["drink:meal_drink_1", "look", "done_meal"])
         self.assertEqual([b["button_id"] for b in buttons if b.get("default")], ["drink:meal_drink_1"])
         self.assertIn("The food is out of the arm's reach from here. Move closer, about 5 cm, then tap Look again.", text)
-        self.assertTrue(text.endswith("Drink, or done?"))
+        self.assertTrue(text.endswith("Drink or done?"))
         text, buttons = meal.menu([i for i in self.items if i.role == "food"], "", "eat", eat_why="x", began=True)
         self.assertEqual([b["button_id"] for b in buttons if b.get("default")], ["look"])
-        self.assertIn("Move the food nearer the arm, then tap Look again.", text)
+        self.assertIn("Move the food toward the arm, then tap Look again.", text)
         self.assertTrue(text.endswith("Look again, or done?"))
 
     def test_the_looks_food_is_checked_against_start_meals_reach_map(self):
@@ -386,7 +386,7 @@ class Reach(unittest.TestCase):
     def test_in_reach_the_menu_is_as_ever(self):
         text, buttons = meal.menu(self.items, "", "eat")
         self.assertEqual([b["button_id"] for b in buttons], ["eat", "drink:meal_drink_1", "look", "done_meal"])
-        self.assertTrue(text.endswith("Eat or drink, or done?"))
+        self.assertTrue(text.endswith("Eat, drink, or done?"))
 
     def test_no_line_up_opens_inside_a_meal_and_start_meal_is_as_before(self):
         from rammp_feeding import engine
@@ -645,7 +645,7 @@ class Run(unittest.TestCase):
         m.eat = picked_then_fails
         m.run()
         said = self.ui.asked[1][0]
-        self.assertIn("The food is out of the arm's reach from here. Move the food nearer the arm, then tap Look again.", said)
+        self.assertIn("The food is out of the arm's reach from here. Move the food toward the arm, then tap Look again.", said)
         self.assertNotIn("chair", said)
         self.assertNotIn("closer", said)
         self.assertTrue(m.began)
