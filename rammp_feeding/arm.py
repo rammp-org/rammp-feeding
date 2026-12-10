@@ -785,7 +785,7 @@ class Arm:
 
     def travel(self, goal: Sequence[float], label: str, dps: float | None = None, go: bool = True,
                max_reach_m: float | None = None, carrying: bool = False, level: bool = False, pose: bool = False,
-               short_way: bool = False, pose_settle: bool = False, **kw) -> list[Joints]:
+               short_way: bool = True, pose_settle: bool = False, **kw) -> list[Joints]:
         """A collision-free path from the shared planner, from here to goal (go=False: plan only), with our world pushed
         to it first; thinned, checked as it will run against our tip floor, the utensil's tilt (tilt_limit) and, for
         the utensil (and, carrying, the piece), against our boxes -- re-planned when it fails any, or when the planner
@@ -830,14 +830,19 @@ class Arm:
         try:
             _push_now()                               # another client may have changed the planner's world
             floor, spheres, boxes = self._checks(carrying)
-            best, why = None, ""
+            best, best_cost, why = None, math.inf, ""
+            alt_tried = False
             for k in range(int(FS.replans) + 1):
                 self._lead = 0
                 self._pose_fallback = False
                 try:                                  # to goal's tool pose (level: its tilt held on the way, a cup)
-                    pos, times = self._plan(q, goal, label, level, pose, allow_pose_fallback=not pose_settle)
+                    pos, times = self._plan(q, goal, label, level, pose,
+                                            allow_pose_fallback=not pose_settle,
+                                            replan_nudge=k)
                 except RuntimeError as e:
                     if "CONSTRAINT_VIOLATED" not in str(e):
+                        if best is not None:
+                            break
                         raise PlanError("%s: %s" % (label, e))
                     why = str(e)
                     log.info("    %-28s re-planning (%d): %s", label, k + 1, e)
@@ -867,7 +872,19 @@ class Arm:
                     why = "every path turns joint %d %.0f deg in all (at most %.0f)" % (j + 1, swept[j], max_travel)
                     log.info("    %-28s re-planning (%d): joint %d turns %.0f deg in all", label, k + 1, j + 1, swept[j])
                     continue
-                best = (pos, times, path, lo, hi, self._lead)
+                cost = float(swept.sum())
+                if cost < best_cost:
+                    best, best_cost = (pos, times, path, lo, hi, self._lead), cost
+                # If a valid path backtracks significantly or took a wide pose branch, compare 1 nudged replan
+                # (keeping best safely so this never causes a failure) and run the shorter one.
+                net = np.abs(joint_delta(pos[0], pos[-1]))
+                detour = float(np.max(swept - net))
+                winding = (detour > 35.0) or (pose and not level and float(swept[j]) > 125.0)
+                if winding and not alt_tried and k < int(FS.replans):
+                    alt_tried = True
+                    log.info("    %-28s path sweeps %.0f deg (detour %.0f deg): checking for a shorter path",
+                             label, swept[j], detour)
+                    continue
                 break
         finally:
             if getattr(self.robot, "_repush_world", None) is _push_now:
@@ -904,14 +921,14 @@ class Arm:
         return path
 
     def _plan(self, q, goal, label: str, level: bool, pose: bool, _from_limit: bool = False,
-              allow_pose_fallback: bool = True):
+              allow_pose_fallback: bool = True, replan_nudge: int = 0):
         """_ask; a start inside the planner's joint-limit margin (START_IN_LIMIT_MARGIN) stepped off it first
         (_limit_escape, limit_escape); a joint goal inside the planner's joint-limit margin (GOAL_IN_LIMIT_MARGIN)
         planned to its tool pose instead so cuRobo picks a clear arm shape; and a start the planner refuses for lying a
         little inside its static chair layers (INVALID_START_STATE_WORLD_COLLISION) planned from that clear pose
         instead."""
         try:
-            return self._ask(q, goal, label, level, pose)
+            return self._ask(q, goal, label, level, pose, replan_nudge=replan_nudge)
         except RuntimeError as e:
             if not _from_limit:
                 L = self._limit_escape(q, str(e))
@@ -922,7 +939,8 @@ class Arm:
                          label)
                 record.event("goal_limit_pose_fallback", label=label, message=str(e)[:300])
                 self._pose_fallback = True
-                return self._plan(q, goal, label, False, True, _from_limit=_from_limit, allow_pose_fallback=False)
+                return self._plan(q, goal, label, False, True, _from_limit=_from_limit, allow_pose_fallback=False,
+                                  replan_nudge=replan_nudge)
             P = self._escape_to(q, str(e))
             if P is None:
                 raise
@@ -933,7 +951,7 @@ class Arm:
                          why="start_collision" if start_collision(str(e)) else "post_validation")
             if not (level or pose) and max_step(P[1], goal) < 1e-6:
                 return np.array([list(q), list(goal)], float), None
-            pos, times = self._ask(np.asarray(P[1], float), goal, label, level, pose)
+            pos, times = self._ask(np.asarray(P[1], float), goal, label, level, pose, replan_nudge=replan_nudge)
             pos = np.vstack([np.asarray(q, float)[None], np.asarray(pos, float)])
             self._lead = 1                            # (the step onto P before the plan: not smoothed, motion.spline)
             if times is None:
@@ -1025,7 +1043,7 @@ class Arm:
         _, n, p = min(near, key=lambda t: t[0])
         return n, p
 
-    def _ask(self, q, goal, label: str, level: bool, pose: bool):
+    def _ask(self, q, goal, label: str, level: bool, pose: bool, replan_nudge: int = 0):
         """One answer from the shared planner (to goal's tool pose with level or pose, else its joints): (positions,
         times). Its post-validation refusing the path only for a joint's speed or acceleration past its limit
         (post_validation_limits): asked again, at most motion.free_space.validation_replans times (0: never), each a
@@ -1041,12 +1059,13 @@ class Arm:
         nudge_deg = float(FS.get("validation_nudge_deg", 0.3) or 0.0)
         nudge_m = float(FS.get("validation_nudge_m", 0.003) or 0.0)
         for k in range(n + 1):
+            step_k = k + int(replan_nudge)
             try:
                 if level or pose:
                     T, R = self.tool(goal)
-                    T = np.asarray(T, float) + np.array([0.0, 0.0, nudge_m * k])
+                    T = np.asarray(T, float) + np.array([0.0, 0.0, nudge_m * step_k])
                     return self.robot.plan_pose(q, T, R, float(FS.timeout_s), hold=1 if level else 0)
-                g = np.asarray(goal, float) + nudge_deg * k * _NUDGE
+                g = np.asarray(goal, float) + nudge_deg * step_k * _NUDGE
                 return self.robot.plan_joints(q, list(g), float(FS.timeout_s))
             except RuntimeError as e:
                 if not post_validation_limits(str(e)):
@@ -1225,7 +1244,8 @@ class Arm:
             return True
         a = np.unwrap(bearings)
         short = (bearings[-1] - bearings[0] + math.pi) % (2 * math.pi) - math.pi
-        return abs(a[-1] - a[0] - short) <= math.radians(float(M.free_space.short_way_slack_deg))
+        slack = math.radians(float(M.free_space.short_way_slack_deg))
+        return bool(abs(a[-1] - a[0]) <= abs(short) + slack)
 
     def _checks(self, carrying: bool):
         """(floor, spheres, boxes): what a free-space path is checked against, for what the gripper holds now."""

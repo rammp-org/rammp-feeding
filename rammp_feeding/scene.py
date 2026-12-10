@@ -224,39 +224,53 @@ _RIGHT_ELBOW_SEED = [-48.0, -21.0, -95.0, -52.0, 2.0, -106.0, 87.0]
 
 
 def _adaptive_overlook(arm, ws: dict, xy, R: np.ndarray, seed: list[float], need_deg: float,
-                       tseeds: list[list[float]], budget_s: float = 1.5) -> list[float] | None:
-    """Solve roomy food_detect_start IK using top teacher seeds plus fork_look/overlook/right-elbow/current seeds,
-    rotating camera yaw about vertical +z only if needed, bounded by budget_s (<1.5 s)."""
-    from rammp_feeding.geometry import rot
-    cand_seeds: list[list[float]] = [list(s) for s in tseeds[:2]] + [list(seed), list(_RIGHT_ELBOW_SEED), list(arm.q())]
+                       tseeds: list[list[float]], q_hom: list[float] | None = None,
+                       budget_s: float = 1.5) -> list[float] | None:
+    """Solve food_detect_start IK preferring the shortest joint travel from arm.q() among all clear solutions
+    (margin >= need_deg), trying yaw_deg=0 first so camera orientation stays consistent, and only scanning
+    rotated vertical-axis yaws if yaw_deg=0 has no clear solution."""
+    from rammp_feeding.geometry import joint_delta, max_step, rot
+    q_now = list(arm.q())
+    cand_seeds: list[list[float]] = [q_now, list(seed), list(_RIGHT_ELBOW_SEED)]
     try:
         cand_seeds.insert(2, captured("fork_look"))
     except Exception:  # noqa: BLE001
         pass
-    best_q, best_m = None, -math.inf
+    cand_seeds.extend(list(s) for s in tseeds[:2])
+
+    def _dist(q):
+        return (float(max_step(q_now, q)), float(np.sum(np.abs(joint_delta(q_now, q)))))
+
+    best_fb, best_fb_m = (list(q_hom), arm.margin(q_hom)) if q_hom is not None else (None, -math.inf)
     t0 = time.monotonic()
     for yaw_deg in _OVERLOOK_YAWS_DEG:
         R_yaw = R if yaw_deg == 0.0 else rot("z", yaw_deg) @ R
         T_yaw, _ = _vertical_pose(R_yaw, ws, xy)
+        clear: list[list[float]] = []
+        if yaw_deg == 0.0 and q_hom is not None and arm.margin(q_hom) >= need_deg:
+            clear.append(list(q_hom))
         for sd in cand_seeds:
-            if best_q is not None and (time.monotonic() - t0) >= budget_s:
-                return best_q
+            if clear and (time.monotonic() - t0) >= budget_s:
+                break
             q = arm.ik(T_yaw, R_yaw, sd)
             if q is None:
                 continue
             m = arm.margin(q)
-            if m > best_m:
-                best_q, best_m = q, m
-            if best_m >= need_deg:
-                return best_q
-    return best_q
+            if m >= need_deg:
+                clear.append(q)
+            if m > best_fb_m:
+                best_fb, best_fb_m = q, m
+        if clear:
+            return min(clear, key=_dist)
+    return best_fb
 
 
 def overlook_joints(arm, bowl_xy=None) -> list[float]:
-    """food_detect_start's joints: continuous IK from the captured overlook, falling back to multi-seed + vertical-axis
-    yaw IK when the captured shape is unreachable or inside cuRobo's joint-limit margin."""
+    """food_detect_start's joints: shortest-travel clear IK from arm.q() (seeded from arm.q(), captured overlook /
+    fork_look, right-elbow, and teacher seeds) so moving from fork pickup or delivery never flips arm branches."""
     from rammp_feeding import seeds as teacher_seeds
     from rammp_feeding.arm import MoveError
+    from rammp_feeding.geometry import max_step
     ws = workspace()
     xy = ws["bowl_xy"] if bowl_xy is None else (float(bowl_xy[0]), float(bowl_xy[1]))
     T1, R = overlook_goal(arm, xy)
@@ -265,18 +279,20 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
     tp = teacher_seeds._seed_path()
     tkey = (str(tp), tp.stat().st_mtime) if tp is not None else None
     key = tuple(np.round(T1, 5)) + tuple(np.round(seed, 3)) + (tkey,)
-    if key not in _RESOLVED:
+    q_now = arm.q()
+    cached = _RESOLVED.get(key)
+    if cached is None or max_step(q_now, cached) > 90.0:
         T0, _ = arm.tool(seed)
         n = max(4, int(math.ceil(np.linalg.norm(T1 - T0) / 0.015)))
         path, why = arm.homotopy(seed, lambda s: (T0 + (T1 - T0) * s, R), n)
         q_hom = None if path is None else path[-1]
         need = max(math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)) + 1.5, 12.0)
-        if q_hom is not None and arm.margin(q_hom) >= need:
+        if q_hom is not None and arm.margin(q_hom) >= need and max_step(q_now, q_hom) <= 85.0:
             _RESOLVED[key] = q_hom
         else:
             tseeds = teacher_seeds.nearest_seeds("feeding_bowl_seeds", "bowl_over", xy, k=4)
-            q_best = _adaptive_overlook(arm, ws, xy, R, seed, need, tseeds)
-            if q_best is not None and (q_hom is None or arm.margin(q_best) > arm.margin(q_hom)):
+            q_best = _adaptive_overlook(arm, ws, xy, R, seed, need, tseeds, q_hom=q_hom)
+            if q_best is not None:
                 _RESOLVED[key] = q_best
             elif q_hom is not None:
                 _RESOLVED[key] = q_hom

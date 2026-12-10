@@ -235,8 +235,14 @@ def fork_look_reading(robot, arm, out: Path | None = None) -> dict:
     ute = np.zeros(rgb.shape[:2], bool)
     x1, y1, x2, y2 = (int(v) for v in cfg.utensil.image_region_px)
     ute[y1:y2, x1:x2] = True
-    fits = [dict(bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)), label=d.label,
-                 score=round(float(d.score), 2)) for d in dets]
+    H, W = rgb.shape[:2]
+    fits = []
+    for d in dets:
+        m = dict(bowl_at(d.mask, d.box, uv, pc @ Rc.T + o, leave_out=_in(ute, uv)),
+                 label=d.label, score=round(float(d.score), 2))
+        x1, y1, x2, y2 = d.box
+        m["edge_clipped"] = bool(min(x1, y1, W - x2, H - y2) < 6)
+        fits.append(m)
     return dict(fits=fits, o=o, q=q)
 
 
@@ -260,10 +266,12 @@ def from_fork_look(robot, arm, holder_xy=None, out: Path | None = None, reading:
         return dict(none=why)
     res = dict({k: best[k] for k in ("bowl_xy", "rim_radius_m", "table_z", "bowl_top_z")}, t=time.time(),
                range_m=round(float(np.linalg.norm(np.r_[best["bowl_xy"], best["bowl_top_z"]] - o)), 3),
-               label=best["label"], score=best["score"], joints=[round(float(v), 3) for v in q])
+               label=best["label"], score=best["score"], edge_clipped=bool(best.get("edge_clipped", False)),
+               joints=[round(float(v), 3) for v in q])
     laid = cfg.workspace.get("bowl_centre_m", None)
     log.info("  the bowl from fork_look: (%.3f, %.3f), rim radius %.3f m, table z %.3f, top z %.3f, %.2f m from the "
-             "camera%s", *res["bowl_xy"], res["rim_radius_m"], res["table_z"], res["bowl_top_z"], res["range_m"],
+             "camera%s%s", *res["bowl_xy"], res["rim_radius_m"], res["table_z"], res["bowl_top_z"], res["range_m"],
+             " [edge-clipped: will refine over bowl]" if res["edge_clipped"] else "",
              "" if laid is None else "; %.0f mm from where it is laid (%.3f, %.3f)" % (
                  1000 * np.hypot(res["bowl_xy"][0] - laid[0], res["bowl_xy"][1] - laid[1]), *laid))
     record.event("fork_look_bowl", **res, fits=fits)
@@ -370,8 +378,56 @@ def cup_from_selection(robot, bowl_xy: list[float] | None = None) -> dict | None
                 perception_class=got.get("perception_class"))
 
 
+def from_scene_fallback(robot, out: Path | None = None, holder_xy=None) -> dict | None:
+    """Fast 1-shot coarse bowl fallback from the wide-angle scene camera using learned bowl_seg.pt (~20 ms) when
+    fork_look missed the bowl completely. Completely non-fatal: returns None if scene_camera or TF is unavailable."""
+    if robot is None or "scene_camera" not in getattr(robot, "cameras", {}):
+        return None
+    try:
+        from rammp_feeding import bowl_model
+        T, _ = extrinsic(robot)
+        cam = robot.cameras["scene_camera"]
+        since = time.time()
+        _, rgb = cam.frame(after=since - 0.5)
+        D = cam.depth_median(3, since - 0.5, wait_s=1.0, min_frames=1)
+        record.save_image(out, "scene_fallback.jpg", rgb)
+        p, uv = _points(robot, D, T)
+        bm = cfg.get("perception.bowl_model", None) or {}
+        dets, said = bowl_model.detect(rgb, conf=float(bm.get("conf", bowl_model.CONF)),
+                                       log=lambda m: log.info("  %s", m))
+        log.info("  scene_camera fallback: %s", said)
+        if not dets:
+            return None
+        fits = [dict(bowl_at(d.mask, d.box, uv, p), label=d.label, score=round(float(d.score), 2)) for d in dets]
+        best, _ = choose(fits, holder_xy)
+        if best is None:
+            return None
+        log.info("  coarse bowl from scene_camera fallback: (%.3f, %.3f), rim %.3f m (will refine over bowl)",
+                 *best["bowl_xy"], best["rim_radius_m"])
+        return dict({k: best[k] for k in ("bowl_xy", "rim_radius_m", "table_z", "bowl_top_z")},
+                    t=time.time(), label=best["label"], score=best["score"], source="scene_fallback")
+    except Exception as e:  # noqa: BLE001
+        log.info("  scene_camera fallback unavailable (%s: %s)", type(e).__name__, e)
+        return None
+
+
+def _right_of_holder_xy() -> list[float] | None:
+    """Coarse look target ~18 cm to the right of the fork holder (where the bowl sits relative to the holder),
+    clamped inside workspace.table_extent_m, when neither fork_look nor scene_camera saw the bowl."""
+    hxy = _holder_xy()
+    if hxy is None:
+        return None
+    sign = 1.0 if str(cfg.workspace.get("user_side", "-y")) == "+y" else -1.0
+    x, y = float(hxy[0]), float(hxy[1]) + sign * 0.18
+    ext = cfg.workspace.get("table_extent_m", None)
+    if ext is not None:
+        x = float(np.clip(x, min(ext["x"]), max(ext["x"])))
+        y = float(np.clip(y, min(ext["y"]), max(ext["y"])))
+    return [x, y]
+
+
 def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None = None,
-              tracked_cup: dict | None = None) -> dict:
+              tracked_cup: dict | None = None, scene_fb: dict | None = None) -> dict:
     """The first look's bowl with no scene camera -> state_dir/scene_state.json, the first of: the tapped food container
     as the stack's tracker placed it (tracked: from_selection's, perception.bowl_from_selection); this meal's own reading
     from the fork pick's look (fresh: from_fork_look's, perception.fork_look_bowl); else -- the fallback, said as such
@@ -409,17 +465,24 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
         if m_top is not None and np.isfinite(m_top) and tz + 0.02 <= float(m_top) <= tz + 0.14:
             top_z = max(top_z, float(m_top))
         st.update(bowl_xy=[float(v) for v in fresh["bowl_xy"]], bowl_top_z=top_z, source="fork_look",
-                  measured_at=fresh["t"],
+                  measured_at=fresh["t"], edge_clipped=bool(fresh.get("edge_clipped", False)),
                   measured=dict({k: fresh[k] for k in ("rim_radius_m", "table_z", "bowl_top_z", "range_m")},
                                 laid_xy=laid))
         if tracked:
             st["selection_none"] = tracked.get("none")
         log.info("  the bowl as the wrist camera saw it from fork_look at this meal's start (%.0f s ago): (%.3f, %.3f) "
                  "(+-%.2f m), %.0f mm from where it is laid (%.3f, %.3f); rim radius %.3f m, table z %.3f, top z %.3f "
-                 "(the profile's, the site's table)%s", age, *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m),
+                 "(the profile's, the site's table)%s%s", age, *st["bowl_xy"], float(cfg.workspace.bowl_centre_error_m),
                  1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid,
                  st["rim_radius_m"], tz, st["bowl_top_z"],
+                 " [edge-clipped]" if st["edge_clipped"] else "",
                  "" if not tracked else "; not the tapped food container's: %s" % tracked.get("none"))
+    elif scene_fb and "bowl_xy" in scene_fb:
+        st.update(bowl_xy=[float(v) for v in scene_fb["bowl_xy"]], source="scene_fallback",
+                  measured_at=scene_fb["t"], laid_xy=laid)
+        log.info("  the bowl from scene_camera fallback: (%.3f, %.3f), %.0f mm from laid (%.3f, %.3f); will refine "
+                 "with wrist camera over bowl", *st["bowl_xy"],
+                 1000 * np.hypot(st["bowl_xy"][0] - laid[0], st["bowl_xy"][1] - laid[1]), *laid)
     else:
         why = ("perception.fork_look_bowl.use false" if not fork_look_on() else
                "no look at fork_look this meal (the pick skipped or stopped)" if not fresh else fresh["none"]
@@ -428,9 +491,16 @@ def site_bowl(out: Path | None, fresh: dict | None = None, tracked: dict | None 
         if tracked:
             st["selection_none"] = tracked.get("none")
             why = "%s; not the tapped food container's: %s" % (why, tracked.get("none"))
-        log.info("  FALLBACK, the bowl where it is laid (workspace.bowl_centre_m; no scene camera, %s): (%.3f, %.3f) "
-                 "(+-%.2f m), rim radius %.3f m, table z %.3f, top z %.3f", why, *st["bowl_xy"],
-                 float(cfg.workspace.bowl_centre_error_m), st["rim_radius_m"], tz, st["bowl_top_z"])
+        roh = _right_of_holder_xy()
+        if roh is not None:
+            st["bowl_xy"] = roh
+            st["source"] = "right_of_holder"
+            log.info("  FALLBACK, looking 18 cm right of the fork holder (%s): (%.3f, %.3f); will refine with wrist "
+                     "camera over bowl", why, *st["bowl_xy"])
+        else:
+            log.info("  FALLBACK, the bowl where it is laid (workspace.bowl_centre_m; no scene camera, %s): (%.3f, %.3f) "
+                     "(+-%.2f m), rim radius %.3f m, table z %.3f, top z %.3f", why, *st["bowl_xy"],
+                     float(cfg.workspace.bowl_centre_error_m), st["rim_radius_m"], tz, st["bowl_top_z"])
     if tracked_cup and "cup_xy" in tracked_cup:
         st["cup_xy"] = [round(float(v), 4) for v in tracked_cup["cup_xy"]]
         st["cup_selected"] = tracked_cup
@@ -451,7 +521,10 @@ def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
         tracked = from_selection(robot) if selection_on() else None
         bxy = tracked.get("bowl_xy") if isinstance(tracked, dict) else None
         tracked_cup = cup_from_selection(robot, bowl_xy=bxy)
-        return site_bowl(out, fresh, tracked, tracked_cup=tracked_cup)
+        fresh_ok = bool(fresh and "bowl_xy" in fresh
+                        and (time.time() - float(fresh["t"])) <= float(_fb("max_age_s", 300.0)))
+        scene_fb = None if (tracked and "bowl_xy" in tracked) or fresh_ok else from_scene_fallback(robot, out, _holder_xy())
+        return site_bowl(out, fresh, tracked, tracked_cup=tracked_cup, scene_fb=scene_fb)
     T, source = extrinsic(robot)
     cam = robot.cameras["scene_camera"]
     since = time.time()
@@ -561,7 +634,7 @@ def skip_wrist_look() -> str | None:
         return None
     f = state_dir() / "scene_state.json"
     st = read_json(f)
-    if st.get("source") != "fork_look" or "measured" not in st or st.get("fallback"):
+    if st.get("source") != "fork_look" or "measured" not in st or st.get("fallback") or st.get("edge_clipped"):
         return None
     m = st["measured"]
     tz = float(m["table_z"])

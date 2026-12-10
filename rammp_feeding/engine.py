@@ -468,7 +468,9 @@ class Feeding(CapabilityEngine):
             log.info("  [%s] %s", action_id, message)
             from rammp_feeding import food_check
             food_check.note_phase(name, message)              # (the tines' crops' lines: food_check.log_crops)
-        roles = ("camera", "scene_camera") if action_id == "start_meal" and in_use() else ("camera",)
+        roles = (("camera", "scene_camera")
+                 if action_id == "start_meal" and (in_use() or bool(cfg.get("scene_camera.streams", None)))
+                 else ("camera",))
         robot = arm = None
 
         def do_work():
