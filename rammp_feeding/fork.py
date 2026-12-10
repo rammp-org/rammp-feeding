@@ -339,7 +339,7 @@ def _blue_frame(robot, arm: Arm, out: Path | None, prefix: str = ""):
     cam = robot.cameras["camera"]
     since = time.time()
     _, rgb = cam.frame(after=since)
-    D = cam.depth_median(int(p.depth_frames), since, wait_s=float(p.depth_wait_s))
+    D = cam.depth_median(_depth_frames(), since, wait_s=float(p.depth_wait_s))
     record.save_image(out, prefix + "colour.jpg", rgb, quality=95)
     record.save_npy(out, prefix + "depth.npy", D)
     c = arm.cam.colour
@@ -348,6 +348,15 @@ def _blue_frame(robot, arm: Arm, out: Path | None, prefix: str = ""):
     record.save_npy(out, prefix + "depth_colour.npy", Dc.astype(np.float32))   # (rammp kit replay: the finder offline)
     record.save_json(out, prefix + "camera.json", dict(K=K, o=o, Rc=Rc, joints=q, size=[c.width, c.height]))
     return rgb, Dc, K, (o, Rc), q
+
+
+_FRAMES: dict = {"n": None}       # the opening finders' depth median: utensil.pick.depth_frames, or the close look's
+
+
+def _depth_frames() -> int:
+    """How many depth frames the opening's finders take a median of: utensil.pick.depth_frames, or near_look's while
+    the meal's close look finds it (_near_find)."""
+    return int(_FRAMES["n"] if _FRAMES["n"] is not None else P().depth_frames)
 
 
 def rim_from_table() -> float | None:
@@ -511,7 +520,7 @@ def find_model(robot, arm: Arm, out: Path | None = None) -> Hole:
     cam = robot.cameras["camera"]
     since = time.time()
     _, rgb = cam.frame(after=since)
-    D = cam.depth_median(int(p.depth_frames), since, wait_s=float(p.depth_wait_s))
+    D = cam.depth_median(_depth_frames(), since, wait_s=float(p.depth_wait_s))
     record.save_image(out, "colour.jpg", rgb, quality=95)
     record.save_npy(out, "depth.npy", D)
     c = arm.cam.colour
@@ -549,7 +558,7 @@ def find_sam3(robot, arm: Arm, out: Path | None = None) -> Hole:
     cam = robot.cameras["camera"]
     since = time.time()
     _, rgb = cam.frame(after=since)
-    D = cam.depth_median(int(p.depth_frames), since, wait_s=float(p.depth_wait_s))
+    D = cam.depth_median(_depth_frames(), since, wait_s=float(p.depth_wait_s))
     record.save_image(out, "colour.jpg", rgb, quality=95)
     record.save_npy(out, "depth.npy", D)
     dets = robot.detect("camera", [str(w) for w in p.prompts], float(p.score_threshold))
@@ -1076,6 +1085,8 @@ class Run:
     bowl: Optional[dict] = None                         # the bowl seen from fork_look (bowl_from_here), this pick's
     check_bowl: Optional[Callable[[dict | None], None]] = None   # optional empty-gripper bowl reachability check
     visual: bool = False                                # put_down: visually re-localize the empty holder first
+    near: Optional[np.ndarray] = None                   # the meal's look's holder (x, y, its top z): the close look
+    near_ok: bool = False                               # ... the arm at the close look over it (near_look_step)
     q_over: Optional[list] = None                       # the arm's joints over the opening, room_in passed (the pick)
     way_in_m: Optional[float] = None                    # ... and the least margin room_in found on the way in and up
 
@@ -1121,12 +1132,132 @@ def bowl_look_started(robot, arm: Arm, out: Path | None = None):
         ex.shutdown(wait=False)                        # (its one job runs on; the thread ends with it)
 
 
+def _close_fingers(g: Gripper) -> None:
+    """The fingers closed for the opening (closed()); utensil.pick.skip_close_when_closed (on): not commanded again
+    where they already read closed (within 0.03: the meal's look closed them, a put-back's release left them so).
+    Not served: closed, as before."""
+    if bool(P().get("skip_close_when_closed", True)):
+        at = g.position()
+        if at is not None and abs(float(at) - closed()) <= 0.03:
+            log.info("    the fingers already closed (%.2f): not closed again", float(at))
+            return
+    _grip(g, closed())
+
+
 def look_step(r: Run) -> None:
-    """The fingers closed (they go into the opening closed: closed()); a planned path to fork_look."""
+    """The fingers closed (they go into the opening closed: closed()); a planned path to fork_look -- or, with the meal's
+    look's holder (r.near, utensil.pick.near_look), to the close look over it (near_look_step), fork_look only where
+    that is out of reach or refused."""
     r.arm.hold(AtStand())
     r.step("look", 0.05, "Looking for the fork")
-    _grip(r.g, closed())
+    _close_fingers(r.g)
+    if r.near is not None and near_look_step(r):
+        return
     r.arm.travel(scene.captured("fork_look"), "to fork_look")
+
+
+def _NL() -> dict:
+    d = dict(use=True, camera_above_rim_m=0.30, depth_frames=3, holder_near_m=0.08)
+    d.update({k: v for k, v in dict(P().get("near_look", None) or {}).items() if v is not None})
+    return d
+
+
+def near_target(look_xyz) -> np.ndarray:
+    """Where the close look aims: the opening where the last pick or put-back left it (utensil_state.json's stand) when
+    the meal's look sees the holder within near_look.holder_near_m of it -- the look's own place is its outline's
+    middle, 19-31 mm off the opening on Snorlax 2026-12-10 -- else the look's holder (x, y, its top)."""
+    look = np.asarray(look_xyz, float)
+    c = (state().get("stand") or {}).get("centre")
+    if c is not None and math.hypot(float(c[0]) - look[0], float(c[1]) - look[1]) <= float(_NL()["holder_near_m"]):
+        return np.asarray(c, float)
+    return look
+
+
+def near_look_pose(R_look: np.ndarray, target, camera_above_m: float) -> np.ndarray:
+    """The tool point of the close look: fork_look's orientation (R_look: the finders' look_offset_m and look_turn_deg
+    were set from it, as _center_camera_over keeps it), the wrist camera camera_above_m over target's height with its
+    optical axis through target -- the opening in the middle of the image."""
+    t = np.asarray(target, float)
+    cam_off = R_look @ scene.cam_in_tool()
+    ray = (R_look @ scene.cam_rot())[:, 2]
+    if float(ray[2]) > -0.2:
+        raise MoveError("fork_look's camera does not look down (its axis %.0f deg off vertical)"
+                        % math.degrees(math.acos(max(-1.0, min(1.0, -float(ray[2]))))))
+    o = np.array([0.0, 0.0, t[2] + float(camera_above_m)])
+    o[:2] = t[:2] - ray[:2] * ((t[2] - o[2]) / float(ray[2]))
+    return o - cam_off
+
+
+def near_look_step(r: Run) -> bool:
+    """The meal's pick (utensil.pick.near_look.use): from wherever the arm is (the meal's look), a planned path straight
+    to a close look over the holder as the meal's look placed it (near_target; near_look_pose: fork_look's orientation,
+    the camera camera_above_rim_m over it) -- not up to fork_look and back down. True: there (r.near_ok); False: no arm
+    shape keeps the planner's joint-limit margin there, or the planner refused it -- nothing moved, the caller goes to
+    fork_look as before."""
+    if not bool(_NL()["use"]):
+        return False
+    from rammp_feeding.arm import PlanError
+    try:
+        target = near_target(r.near)
+        R_look = r.arm.tool(scene.captured("fork_look"))[1]
+        T = near_look_pose(R_look, target, float(_NL()["camera_above_rim_m"]))
+    except (MoveError, FileNotFoundError, KeyError, ValueError) as e:
+        log.info("    the close look over the holder: not computed (%s) -- fork_look", e)
+        return False
+    need = math.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)) + 1.0
+    seeds = [scene.captured("fork_look"), r.arm.q()] + _teacher_holder_seeds(Hole(target, np.array([1.0, 0.0, 0.0]),
+                                                                                  (0.0, 0.0)), k=2)
+    qs = [q for q in (r.arm.ik(T, R_look, sd) for sd in seeds) if q is not None and r.arm.margin(q) >= need]
+    if not qs:
+        log.info("    the close look over the holder at (%.3f, %.3f): no arm shape %.1f deg from the joint limits -- "
+                 "fork_look", *target[:2], need)
+        record.event("near_look", ok=False, why="no arm shape", target=[round(float(v), 4) for v in target])
+        return False
+    q = max(qs, key=r.arm.margin)   # (the clearest: Snorlax's model, fork_look's seed 28 deg, meal_look's 9 deg)
+    log.info("    the close look over the holder at (%.3f, %.3f, %.3f) (%s): the camera %.2f m over it",
+             *target, "the meal's look" if np.allclose(target, r.near) else "the last pick's opening",
+             float(_NL()["camera_above_rim_m"]))
+    try:
+        r.arm.travel(q, "to look over the fork's holder")
+    except PlanError as e:
+        log.info("    the close look over the holder refused (%s) -- fork_look", e)
+        record.event("near_look", ok=False, why=str(e)[:300], target=[round(float(v), 4) for v in target])
+        return False
+    record.event("near_look", ok=True, target=[round(float(v), 4) for v in target],
+                 joints=[round(float(v), 3) for v in q])
+    r.near_ok = True
+    return True
+
+
+def _near_find(r: Run) -> bool:
+    """The opening from the close look (near_look_step): near_look.depth_frames for the rim's height (its median over
+    a few thousand rim points: a few frames are plenty), no bowl read here (the meal's look placed it), and where the
+    model sees the holder but not its opening, the camera re-centred over it once (_center_camera_over, as
+    hover_step's). False: not found -- the caller goes to fork_look and finds it there as before."""
+    T_look, R_look = r.arm.tool()
+    _FRAMES["n"] = int(_NL()["depth_frames"])
+    try:
+        try:
+            r.h = sensing.now().opening(r.robot, r.arm, r.out)
+            return True
+        except RuntimeError as e:
+            if type(e).__name__ == "Cancelled":
+                raise
+            hint, why = getattr(e, "hint_xy", None), e
+        if hint is not None and _center_camera_over(r.arm, hint, T_look, R_look, "center over the fork holder"):
+            try:
+                r.h = sensing.now().opening(r.robot, r.arm, r.out)
+                return True
+            except RuntimeError as e2:
+                if type(e2).__name__ == "Cancelled":
+                    raise
+                why = e2
+        log.info("    no opening from the close look (%s) -- to fork_look, as before", why)
+        record.event("near_look_find", ok=False, why=str(why)[:300])
+        r.h = None
+        return False
+    finally:
+        _FRAMES["n"] = None
 
 
 def _center_camera_over(arm: Arm, xy: np.ndarray, T_ref: np.ndarray, R_ref: np.ndarray, label: str,
@@ -1174,8 +1305,15 @@ def _center_camera_over(arm: Arm, xy: np.ndarray, T_ref: np.ndarray, R_ref: np.n
 
 def hover_step(r: Run) -> None:
     """The opening found from here; a planned path to its pose above_m over it (the planner's arm shape, inside its
-    margins), the way in checked from the shape it ends in (room_in)."""
+    margins), the way in checked from the shape it ends in (room_in). From the meal's close look (r.near_ok): found
+    there (_near_find), else up to fork_look and found there as before."""
     r.step("find", 0.2, "Finding the fork's holder")
+    if r.near_ok:
+        if _near_find(r):
+            _over_the_fork(r)
+            return
+        r.near_ok = False
+        r.arm.travel(scene.captured("fork_look"), "to fork_look")
     T_look, R_look = r.arm.tool()
     bowl = bowl_look_started(r.robot, r.arm, r.out)   # (beside the find: the same still frames)
     try:
@@ -1266,6 +1404,12 @@ def hover_step(r: Run) -> None:
                     if type(e).__name__ == "Cancelled":
                         raise
                     log.info("  top-down re-read refused (%s): keeping initial opening reading", e)
+    _over_the_fork(r)
+
+
+def _over_the_fork(r: Run) -> None:
+    """The opening found (r.h): the bowl's check (check_bowl), the way in (insertion), a planned path to above_m over
+    the opening, room_in from the arm's own joints there."""
     if r.check_bowl is not None:
         r.check_bowl(r.bowl)
     r.R, over = insertion(r.arm, r.arm.tool()[1], r.h)
@@ -1946,13 +2090,14 @@ def then_home() -> bool:
 
 def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None = None, stop_after: str = "",
             start_at: str = "", home: bool = True,
-            check_bowl: Optional[Callable[[dict | None], None]] = None) -> dict:
+            check_bowl: Optional[Callable[[dict | None], None]] = None, near=None) -> dict:
     """The fork picked up: PICK_STEPS from start_at to stop_after (the whole routine: then home). home False (the
     meal's, with utensil.pick.then_home off): the whole routine ends where the fork was lifted clear of the holder, the
     arm still holding the stand routine's fork (AtStand: the stand's column, its world), so the caller's next planned
     move leaves the holder as the move home does; no way home kept (the put-back plans)."""
     need()
-    r = Run(robot, arm, g, out, _recorded(step), check_bowl=check_bowl)
+    r = Run(robot, arm, g, out, _recorded(step), check_bowl=check_bowl,
+            near=None if near is None else np.asarray(near, float))
     if start_at in ("", "look", "hover"):
         if holding():
             raise MoveError("the gripper already holds the fork -- rammp put-fork, or rammp gripper close to take it "

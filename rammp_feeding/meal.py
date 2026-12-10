@@ -44,7 +44,7 @@ DRINK_BUTTON = {"button_id": "drink", "label": "Have a drink"}
 LOOK_BUTTON = {"button_id": "look", "label": "Look again"}
 DONE_BUTTON = {"button_id": "done_meal", "label": "Done"}
 STOP_BUTTON = {"button_id": "stop", "label": "Stop"}            # capability_ui's (RunUI.ask adds it; send() does not)
-DEFAULTS = dict(idle_s=600.0, look_each_round=False,
+DEFAULTS = dict(idle_s=600.0, look_each_round=False, pick_direct=True,
                 drink=dict(engine="drinking", action="drink", held_action="give_sip", put_down_action="put_down_drink",
                            accept_s=10.0, cancel_s=30.0, front_bias_frac=0.5,
                            classes=["drink cup", "cup", "mug"]))
@@ -310,7 +310,7 @@ class Meal:
             fork.recover(robot, arm)                         # (a pick that failed with the fingers in the opening,
                                                              # now straight to the menu: straight up out of it first)
             arm.hold(fork.AtStand())                         # (fork.look_step: the fingers closed, out of the
-            fork._grip(self.engine._gripper(), fork.closed())   # camera's view; the fingertips over the table)
+            fork._close_fingers(self.engine._gripper())        # camera's view; the fingertips over the table)
         else:
             arm.hold(None)
         if name != str(meal_look.L()["pose"]):
@@ -502,6 +502,11 @@ class Meal:
         else:
             self.engine._meal_world = None
             log.info("  [meal_mode] the look found no food container: the bowl as start_meal finds it")
+        holder = next((i for i in self.items if i.role == "fork"), None)
+        self.engine._meal_holder = (list(holder.xyz) if holder is not None and M()["pick_direct"] else None)
+        if self.engine._meal_holder is not None:             # (fork.near_look_step: the pick's close look over it,
+            log.info("  [meal_mode] the fork's pick aimed from the meal's look: its holder at (%.3f, %.3f, %.3f)",
+                     *holder.xyz)                            # not up to fork_look)
         self.engine._in_meal = True                          # (the chair stays put: no line-up opens in this leg)
         self.engine._meal_drink = bool(self.drinks is not None and not self.drinks.why_not()   # (Have a drink between
                                        and any(i.role == "drink" for i in self.items))     # bites: only one to give)
@@ -509,7 +514,7 @@ class Meal:
             return self.engine._start_meal(robot, arm, self.ctx, self.step, self.ui)
         finally:
             self.engine._in_meal = self.engine._meal_drink = False
-            self.engine._meal_world = None
+            self.engine._meal_world = self.engine._meal_holder = None
             selection.restore(before)                        # (the activate's selection, for whatever comes next)
             food_check.crops.stop()                          # (the tines' crops end with the fork's leg)
 

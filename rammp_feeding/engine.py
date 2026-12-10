@@ -331,6 +331,8 @@ class Feeding(CapabilityEngine):
         self._in_meal = False                                # meal_mode's eat leg: the chair stays put (no line-up)
         self._meal_drink = False                             # ... and Have a drink is on the bite question
         self._meal_world = None                              # meal_mode: the world state with its look's items in it
+        self._meal_holder = None                             # meal_mode: the look's fork holder (x, y, top z): the pick's
+                                                             # close look (meal.pick_direct)
         self._drinks = None                                  # meal.DrinkEngine: the drinking engine's action server
         self._meal_stick = None                              # stick.NodeStick: the joystick and the base (meal.stick)
         try:
@@ -675,8 +677,9 @@ class Feeding(CapabilityEngine):
         start_meal (both ends) and finish_feeding (put-down only)."""
         from rammp_feeding import fork
         if action_id == "pick_up_fork":
+            near = getattr(self, "_meal_holder", None) if getattr(self, "_in_meal", False) else None
             return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"),
-                                home=fork.then_home(), check_bowl=check_bowl)
+                                home=fork.then_home(), check_bowl=check_bowl, near=near)
         return fork.put_down(robot, arm, self._gripper(), step, visual=visual)
 
     def _gripper(self):

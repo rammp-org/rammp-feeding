@@ -177,5 +177,162 @@ class Lowering(unittest.TestCase):
         self.assertEqual([m[1:] for m in moves], [(None, True)])
 
 
+def _tilted(deg: float) -> np.ndarray:
+    """A tool frame pointing down, tilted deg about base y (fork_look's ~30 deg)."""
+    a = np.radians(deg)
+    Ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    return Ry @ np.diag([1.0, -1.0, -1.0])
+
+
+class NearLook(unittest.TestCase):
+    """The meal's pick (utensil.pick.near_look, meal.pick_direct): from meal_look straight to a close look over the
+    holder the look saw; fork_look as before where it is out of reach, refused, or no opening is found there."""
+
+    CAM = np.array([0.0, 0.06, 0.02])
+
+    def cams(self):
+        return mock.patch.multiple(fork.scene, cam_in_tool=lambda: self.CAM, cam_rot=lambda: np.eye(3))
+
+    def test_the_pose_puts_the_holder_on_the_cameras_axis_at_the_height(self):
+        R = _tilted(30.0)
+        tgt = np.array([0.59, -0.016, 0.278])
+        with self.cams():
+            T = fork.near_look_pose(R, tgt, 0.30)
+        o, ray = T + R @ self.CAM, R[:, 2]
+        self.assertAlmostEqual(o[2], tgt[2] + 0.30, places=6)
+        t = (tgt[2] - o[2]) / ray[2]
+        np.testing.assert_allclose(o + t * ray, tgt, atol=1e-9)
+
+    def test_a_camera_not_looking_down_is_refused(self):
+        with self.cams(), self.assertRaises(fork.MoveError):
+            fork.near_look_pose(_tilted(85.0), np.zeros(3), 0.3)
+
+    def test_aimed_at_the_last_picks_opening_when_the_look_is_near_it(self):
+        look = np.array([0.591, -0.016, 0.278])                        # (Snorlax 2026-12-10: 19 mm off the opening)
+        with mock.patch.object(fork, "state", lambda: {"stand": {"centre": [0.6098, -0.0164, 0.2813]}}):
+            np.testing.assert_allclose(fork.near_target(look), [0.6098, -0.0164, 0.2813])
+            np.testing.assert_allclose(fork.near_target(look + [0.12, 0, 0]), look + [0.12, 0, 0])
+        with mock.patch.object(fork, "state", lambda: {}):
+            np.testing.assert_allclose(fork.near_target(look), look)
+
+    def run_step(self, margins, refuse=False, use=True):
+        travels = []
+
+        def travel(q, label, **k):
+            if refuse:
+                from rammp_feeding.arm import PlanError
+                raise PlanError("GOAL_IN_COLLISION")
+            travels.append((q[0], label))
+        arm = types.SimpleNamespace(q=lambda: [9.0] + [0.0] * 6, tool=lambda q=None: (np.zeros(3), _tilted(30.0)),
+                                    ik=lambda T, R, sd: list(sd), margin=lambda q: margins.get(q[0], 0.0),
+                                    travel=travel)
+        r = types.SimpleNamespace(arm=arm, near=np.array([0.59, -0.016, 0.278]), near_ok=False)
+        with self.cams(), setting({"utensil.pick.near_look.use": use}), \
+                mock.patch.object(fork.scene, "captured", lambda name: [1.0] + [0.0] * 6), \
+                mock.patch.object(fork, "_teacher_holder_seeds", lambda h, k=6: [[2.0] + [0.0] * 6]), \
+                mock.patch.object(fork, "state", lambda: {}), \
+                mock.patch.object(fork.record, "event", lambda *a, **k: None):
+            ok = fork.near_look_step(r)
+        return ok, r.near_ok, travels
+
+    def test_the_clearest_shape_is_taken(self):
+        ok, near_ok, travels = self.run_step({1.0: 28.0, 9.0: 8.8, 2.0: 12.0})
+        self.assertTrue(ok and near_ok)
+        self.assertEqual(travels, [(1.0, "to look over the fork's holder")])
+
+    def test_no_shape_clear_of_the_planners_margin_is_fork_look(self):
+        ok, near_ok, travels = self.run_step({1.0: 6.0, 9.0: 2.0, 2.0: 5.0})   # (need 0.1 rad + 1 deg = 6.7)
+        self.assertFalse(ok or near_ok)
+        self.assertEqual(travels, [])
+
+    def test_a_refused_plan_is_fork_look(self):
+        ok, near_ok, _ = self.run_step({1.0: 28.0}, refuse=True)
+        self.assertFalse(ok or near_ok)
+
+    def test_off_is_fork_look(self):
+        self.assertFalse(self.run_step({1.0: 28.0}, use=False)[0])
+
+    def look(self, near, near_ok):
+        travels = []
+        r = types.SimpleNamespace(arm=types.SimpleNamespace(hold=lambda h: None, travel=lambda q, l, **k: travels.append(l)),
+                                  g=None, near=near, step=lambda *a: None)
+        with mock.patch.object(fork, "_close_fingers", lambda g: None), \
+                mock.patch.object(fork.scene, "captured", lambda name: [0.0] * 7), \
+                mock.patch.object(fork, "near_look_step", lambda r_: near_ok):
+            fork.look_step(r)
+        return travels
+
+    def test_look_step(self):
+        self.assertEqual(self.look(None, True), ["to fork_look"])               # (outside a meal: as before)
+        self.assertEqual(self.look(np.zeros(3), False), ["to fork_look"])       # (the close look failed)
+        self.assertEqual(self.look(np.zeros(3), True), [])                      # (there: no fork_look)
+
+    def hover(self, found):
+        travels, over = [], []
+        arm = types.SimpleNamespace(travel=lambda q, l, **k: travels.append(l), tool=lambda: (np.zeros(3), np.eye(3)),
+                                    q=lambda: [0.0] * 7)
+        r = types.SimpleNamespace(arm=arm, near_ok=True, step=lambda *a: None, robot=None, out=None, h=None)
+        sens = types.SimpleNamespace(opening=lambda *a: HOLE)
+        with setting({"fakes.holder": True}), \
+                mock.patch.object(fork, "_near_find", lambda r_: found), \
+                mock.patch.object(fork, "_over_the_fork", lambda r_: over.append(r_.h)), \
+                mock.patch.object(fork.scene, "captured", lambda name: [0.0] * 7), \
+                mock.patch.object(fork, "bowl_look_started", lambda *a: None), \
+                mock.patch.object(fork, "bowl_from_here", lambda *a, **k: None), \
+                mock.patch.object(fork.sensing, "now", lambda: sens):
+            fork.hover_step(r)
+        return travels, over, r
+
+    def test_hover_from_the_close_look_or_fork_look_when_not_found_there(self):
+        travels, over, r = self.hover(True)
+        self.assertEqual(travels, [])
+        self.assertEqual(len(over), 1)
+        travels, over, r = self.hover(False)
+        self.assertEqual(travels, ["to fork_look"])                    # (then found from there, as before)
+        self.assertIs(over[0], HOLE)
+        self.assertFalse(r.near_ok)
+
+    def near_find(self, results):
+        frames, centred = [], []
+        it = iter(results)
+
+        def opening(*a):
+            frames.append(fork._depth_frames())
+            got = next(it)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        r = types.SimpleNamespace(arm=types.SimpleNamespace(tool=lambda: (np.zeros(3), np.eye(3))), robot=None,
+                                  out=None, h=None)
+        with mock.patch.object(fork.sensing, "now", lambda: types.SimpleNamespace(opening=opening)), \
+                mock.patch.object(fork, "_center_camera_over", lambda *a, **k: centred.append(a[1]) or True), \
+                mock.patch.object(fork.record, "event", lambda *a, **k: None):
+            ok = fork._near_find(r)
+        return ok, frames, centred, r
+
+    def test_near_find_few_frames_one_recentre(self):
+        miss = RuntimeError("no opening")
+        miss.hint_xy = np.array([0.6, 0.0])
+        ok, frames, centred, r = self.near_find([miss, HOLE])
+        self.assertTrue(ok)
+        self.assertIs(r.h, HOLE)
+        self.assertEqual(frames, [3, 3])
+        self.assertEqual(len(centred), 1)
+        self.assertIsNone(fork._FRAMES["n"])                           # (the usual depth_frames again after)
+        ok, _, centred, r = self.near_find([RuntimeError("nothing")])
+        self.assertFalse(ok)
+        self.assertEqual(centred, [])                                  # (no hint: straight to fork_look)
+
+    def test_the_fingers_not_closed_again_when_closed(self):
+        moved = []
+        for at, key, want in ((fork.closed() - 0.01, True, 0), (0.0, True, 1), (None, True, 1),
+                              (fork.closed(), False, 1)):
+            moved.clear()
+            g = fork.Gripper(lambda *a: moved.append(a), lambda: at)
+            with setting({"utensil.pick.skip_close_when_closed": key, "utensil.pick.settle_s": 0.0}):
+                fork._close_fingers(g)
+            self.assertEqual(len(moved), want, (at, key))
+
+
 if __name__ == "__main__":
     unittest.main()

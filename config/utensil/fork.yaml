@@ -78,6 +78,19 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   lower_slow_last_m: 0.04       # ... this over the seat's depth (at least seat_tol_m + 5 mm), then insert_mps for the
                                 # last part where the block meets the holder (Snorlax 2026-12-10: 165 mm all at 0.025,
                                 # 6.76 s). lower_fast_mps 0: insert_mps all the way, as before
+  skip_close_when_closed: true  # the look's finger close skipped where they already read closed (within 0.03: the meal's
+                                # look closed them); false: closed again, as before (settle_s each time)
+  near_look:                    # the meal's pick (meal.pick_direct): from the meal's look straight to a close look over
+                                # the holder the look saw, not up to fork_look -- fork_look as before where no arm shape
+                                # reaches it, the planner refuses it, or no opening is found from there
+    use: true
+    camera_above_rim_m: 0.30    # the wrist camera this far over the holder's top, fork_look's orientation, its axis
+                                # through the holder (Snorlax's model: 28 deg from the joint limits; the opening 0.31 m
+                                # away on the axis, fork_look's 0.42 m and 0.33 off it; a 31 mm miss is 0.10 of the
+                                # image's half-width 0.69)
+    depth_frames: 3             # depth frames for the rim's height from there (depth_frames elsewhere: 6 on Snorlax)
+    holder_near_m: 0.08         # aimed at the last pick's opening (utensil_state.json) where the look's holder is this
+                                # close to it, else at the look's holder (its outline's middle: 19 mm off on Snorlax)
   seat_tol_m: 0.02              # going back down, the guard's stop this close above the seat's depth: seated (the holder
                                 # takes the fork's weight); higher: on something else, stopped
   lift_m: 0.10                  # the fork straight up this far from the opening, off its stand

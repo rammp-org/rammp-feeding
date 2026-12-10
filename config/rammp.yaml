@@ -794,6 +794,8 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
                                 # bowl_out_of_reach, the bowl not found, the pick failed): straight back to the menu,
                                 # what happened in one line there -- not start_meal's recovery panel, which waited 60 s
                                 # with nothing held (Snorlax 2026-12-10). false: the panel, as start_meal has it
+  pick_direct: true             # the fork's pick aimed from the look's fork holder (utensil.pick.near_look): a close look
+                                # over it from meal_look, fork_look only where that fails. false: via fork_look always
   look:                         # its look (rammp_feeding/meal_look.py): the wrist camera from a high pose over the table
                                 # finds the food's container, the fork's holder and the drinks -- the scene camera sees
                                 # them in a line and loses the ones behind
