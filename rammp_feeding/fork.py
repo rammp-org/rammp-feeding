@@ -1918,13 +1918,39 @@ def back_step(r: Run) -> None:
                     r.R = R_alt
             over_T = tool_at(r.h, r.R, float(p.lift_m) - float(p.insert_m))
             q_now = r.arm.q()
-            q_over = max((v for v in (r.arm.ik(over_T, r.R, sd) for sd in _seeds(r.arm, hole=r.h)) if v is not None),
-                         key=r.arm.margin, default=None)
-            if q_over is None:
+            # The arm shapes over the holder, nearest the arm's own first among those keeping quick_accept_deg (the way
+            # in's own bar): the one with the most margin can be another shape, every path to it swinging the held fork
+            # past its tilt cap (Snorlax 2026-12-10: 0.2 deg more margin, 139 deg away, 83-91 deg tilts every re-plan)
+            need_m = float(p.get("quick_margin_deg", 6.0))
+            accept_m = min(need_m, float(p.get("quick_accept_deg", need_m) or need_m))
+            shapes = []
+            for v in (r.arm.ik(over_T, r.R, sd) for sd in _seeds(r.arm, hole=r.h)):
+                if v is not None and all(max_step(v, u) >= 1.0 for u in shapes):
+                    shapes.append(v)
+            if not shapes:
                 raise MoveError("the empty fork holder at (%.3f, %.3f) is out of the arm's reach" % (*r.h.centre[:2],))
+            shapes.sort(key=lambda v: (r.arm.margin(v) < accept_m, max_step(v, q_now)))
+            shapes = shapes[:3]                              # (each refusal costs its re-plans, the fork in the fingers)
             r.arm.hold(_fork(r.arm, r.h.centre))
             r.step("place", 0.35, "Aligning over the fork holder")
-            _or_via_look(r.arm, lambda: _back(r.arm, q_over, "over the empty holder"))
+
+            def _over_the_holder() -> None:
+                last = None
+                for n, q_over in enumerate(shapes):
+                    log.info("    over the empty holder: arm shape %d of %d, %.0f deg from the arm's (its largest joint "
+                             "turn), every joint %.1f deg from its limit (%s; quick_accept_deg %.1f)", n + 1,
+                             len(shapes), max_step(q_over, q_now), r.arm.margin(q_over),
+                             "the nearest that keeps it" if n == 0 and r.arm.margin(q_over) >= accept_m else
+                             "the next, the last refused for its tilt" if n else "none keeps it: the nearest", accept_m)
+                    try:
+                        _back(r.arm, q_over, "over the empty holder")
+                        return
+                    except PlanError as e:
+                        if "tilts" not in str(e):
+                            raise
+                        last = e
+                raise last
+            _or_via_look(r.arm, _over_the_holder)
             _grip(r.g, float(p.gripper_open))
             r.save(lifted_joints=[float(v) for v in r.arm.q()])
             return
