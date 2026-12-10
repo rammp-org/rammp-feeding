@@ -446,8 +446,19 @@ class Feeding(CapabilityEngine):
             self._refuse(ctx, action_id, EngineError("not_set_up", "unreadable: %s" % "; ".join(config.UNREADABLE),
                                                      recoverable=False))
         if action_id == "start_meal" and cup_held():         # (one gripper: the fork's pick would open it on the cup)
-            self._refuse(ctx, action_id, EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json%s) "
-                              "-- put it down first" % cup_held_since(), recoverable=True))
+            g_pos = self._gripper().position()
+            if g_pos is not None and (g_pos < 0.15 or g_pos > 0.88):
+                log.info("  [start_meal] stale drink_state.json holding=True (live gripper=%.3f, empty): clearing", g_pos)
+                try:
+                    p = config.state_dir() / "drink_state.json"
+                    d = json.loads(p.read_text()) if p.exists() else {}
+                    d["holding"] = False
+                    p.write_text(json.dumps(d, indent=1))
+                except OSError:
+                    pass
+            else:
+                self._refuse(ctx, action_id, EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json%s) "
+                                  "-- put it down first" % cup_held_since(), recoverable=True))
 
         def check():                                         # polled by every wait and every move in flight
             if ctx.cancelled():

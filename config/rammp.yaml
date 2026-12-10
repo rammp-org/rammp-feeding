@@ -629,9 +629,9 @@ delivery:
                                 # on a fast tour, 1.9 N median),
   approach_retreat_m: 0.03      # backs off approach_retreat_m straight back along its line and is reported (the
                                 # presentation refused: retracted)
-  approach_along_n: 3.5         # guard_approach: the force back along the tool's axis (as it turns toward the mouth)
-                                # that stops the approach. Free-air observer lag/slosh reached 1.8 N (fork) and 3.0 N
-                                # (water cup) on Snorlax Dec 8-9; real mouth contacts were 4.8-6.5 N.
+  approach_along_n: 4.0         # guard_approach & sip_guard: force back along the tool's axis that stops approach/sip.
+                                # Free-air observer lag/slosh reached 1.8 N (fork) / 3.0 N (water cup), and gentle straw
+                                # sipping reached 3.5 N on Snorlax Dec 8-9; real accidental mouth contacts were 4.8-6.5 N.
   approach_across_n: 5.0        # ... and the force across the tool that stops it (null: none)
   guard_back_off: false         # the back-off from the mouth stops when the tool is held or caught (over back_off_n:
   back_off_n: 5.0               # the user biting down on the fork), waits for it to let go (under half of it for 0.3 s:
