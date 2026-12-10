@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 468" width="1040" height="468" role="img" aria-label="rammp-feeding — Overlook Clearance &amp; Bite Acquisition Geometry (v0.8.71)">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0d9488"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#16a34a"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626"/>
+    </marker>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <rect x="1" y="1" width="1038" height="466" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1038" height="56" rx="14" fill="#0f172a"/>
+  <rect x="1" y="42" width="1038" height="15" fill="#0f172a"/>
+  <text x="24" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">rammp-feeding — Overlook Clearance &amp; Bite Acquisition Geometry (v0.8.71)</text>
+  <text x="24" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94a3b8">Wrist-measured bowl tip floor (+10 mm adaptive margin) and crisp poke + pry + level scoop cycle</text>
+  <rect x="20" y="72" width="490" height="378" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="36" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Adaptive Overlook &amp; Wrist table_z Tip Floor (v0.8.71)</text>
+  <text x="36" y="113" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#64748b">Raises overlook along optical axis so fork tip &gt;= tip_floor + 10 mm</text>
+  <rect x="38" y="395" width="454" height="16" rx="3" fill="#e2e8f0" stroke="#94a3b8"/>
+  <text x="48" y="407" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#334155">table_z (wrist depth measured)</text>
+  <path d="M 185 395 L 165 315 L 335 315 L 315 395 Z" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <ellipse cx="250" cy="315" rx="85" ry="12" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <circle cx="222" cy="336" r="10" fill="#fca5a5" stroke="#dc2626"/>
+  <circle cx="254" cy="342" r="11" fill="#fde047" stroke="#ca8a04"/>
+  <circle cx="282" cy="334" r="10" fill="#86efac" stroke="#16a34a"/>
+  <text x="250" y="378" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#1e40af">Food Bowl</text>
+  <line x1="52" y1="315" x2="455" y2="315" stroke="#2563eb" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <text x="455" y="309" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" fill="#1d4ed8">bowl_top_z</text>
+  <line x1="42" y1="252" x2="492" y2="252" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="6,3"/>
+  <text x="492" y="245" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="700" fill="#dc2626">tip_floor = bowl_top_z + 45 mm</text>
+  <line x1="215" y1="152" x2="236" y2="232" stroke="#0f172a" stroke-width="4" stroke-linecap="round"/>
+  <line x1="236" y1="232" x2="241" y2="242" stroke="#0f172a" stroke-width="2.5"/>
+  <circle cx="238" cy="236" r="5" fill="#16a34a"/>
+  <rect x="190" y="132" width="46" height="24" rx="5" fill="#0f172a"/>
+  <text x="213" y="148" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9" font-weight="700" fill="#ffffff">CAM</text>
+  <line x1="213" y1="156" x2="170" y2="312" stroke="#0d9488" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <line x1="213" y1="156" x2="328" y2="312" stroke="#0d9488" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <line x1="164" y1="236" x2="230" y2="236" stroke="#16a34a" stroke-width="1.5" marker-end="url(#arr-green)"/>
+  <text x="42" y="232" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700" fill="#15803d">tip &gt;= floor+10mm</text>
+  <text x="42" y="245" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" fill="#475569">cuRobo check PASS</text>
+  <line x1="168" y1="184" x2="186" y2="144" stroke="#0d9488" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <text x="52" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#0f766e">Adaptive rise</text>
+  <text x="52" y="176" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" fill="#475569">along camera ray</text>
+  <text x="52" y="189" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" fill="#475569">(keeps bowl centered)</text>
+  <rect x="530" y="72" width="490" height="378" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="546" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Bite Acquisition — Poke, -10° Pry, -90° Scoop &amp; Retry</text>
+  <text x="546" y="113" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#64748b">Crisp pierce (0.06 m/s) + pry tilt + auto food_check deeper retry</text>
+  <rect x="548" y="132" width="142" height="196" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="619" y="152" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e40af">1. Plunge</text>
+  <line x1="619" y1="168" x2="619" y2="254" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arr-blue)"/>
+  <ellipse cx="619" cy="274" rx="22" ry="13" fill="#fca5a5" stroke="#dc2626" stroke-width="1.8"/>
+  <line x1="566" y1="292" x2="672" y2="292" stroke="#64748b" stroke-width="2"/>
+  <text x="619" y="312" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" fill="#334155">slow_mps = 0.06</text>
+  <rect x="704" y="132" width="142" height="196" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="775" y="152" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#b45309">2. Pry Tilt</text>
+  <line x1="794" y1="178" x2="778" y2="264" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M 768 186 A 28 28 0 0 1 798 184" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#arr-amber)"/>
+  <text x="742" y="216" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="700" fill="#b45309">-10°</text>
+  <ellipse cx="778" cy="272" rx="22" ry="13" fill="#fca5a5" stroke="#dc2626" stroke-width="1.8"/>
+  <line x1="722" y1="292" x2="828" y2="292" stroke="#64748b" stroke-width="2"/>
+  <text x="775" y="312" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" fill="#334155">locks piece on tines</text>
+  <rect x="860" y="132" width="142" height="196" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="931" y="152" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#15803d">3. Scoop &amp; Lift</text>
+  <line x1="896" y1="216" x2="962" y2="216" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round"/>
+  <ellipse cx="956" cy="210" rx="16" ry="10" fill="#fca5a5" stroke="#dc2626" stroke-width="1.8"/>
+  <line x1="931" y1="268" x2="931" y2="232" stroke="#16a34a" stroke-width="2.4" marker-end="url(#arr-green)"/>
+  <line x1="878" y1="292" x2="984" y2="292" stroke="#64748b" stroke-width="2"/>
+  <text x="931" y="312" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" fill="#15803d">-90° level lift</text>
+  <rect x="548" y="344" width="454" height="90" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="562" y="366" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#92400e">Auto food_check &amp; Touchscreen Piece Picker</text>
+  <text x="562" y="384" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#334155">• If tines come up empty (food_check): automatically retries with deeper pierce.</text>
+  <text x="562" y="401" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#334155">• User can tap any piece directly on the touchscreen or trigger another bite.</text>
+  <text x="562" y="418" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" fill="#64748b">• Force-guarded plunge &amp; capped retract speed prevent jerk on exit.</text>
+</svg>

@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 488" width="1040" height="488" role="img" aria-label="rammp-feeding — System &amp; ROS 2 Architecture (v0.8.71)">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0d9488"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#16a34a"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626"/>
+    </marker>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <rect x="1" y="1" width="1038" height="486" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1038" height="56" rx="14" fill="#0f172a"/>
+  <rect x="1" y="42" width="1038" height="15" fill="#0f172a"/>
+  <text x="24" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">rammp-feeding — System &amp; ROS 2 Architecture (v0.8.71)</text>
+  <text x="24" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94a3b8">GPU-accelerated feeding capability engine (TensorRT FP16) sharing cuRobo 2.1.0, SAM3, and Kinova Gen3</text>
+  <g filter="url(#shadow)">
+  <rect x="24" y="78" width="225" height="108" rx="10" fill="#ffffff" stroke="#6366f1" stroke-width="1.5"/>
+  <rect x="24" y="78" width="225" height="28" rx="10" fill="#4f46e5"/>
+  <rect x="24" y="96" width="225" height="10" fill="#4f46e5"/>
+  <text x="36" y="97" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">RAMMP UI &amp; UI Bridge</text>
+  <text x="36" y="123" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Touchscreen meal panel</text>
+  <text x="36" y="139" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Piece picker &amp; bite prompts</text>
+  <text x="36" y="155" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#4f46e5">sheppy-ui_bridge</text>
+  <text x="36" y="171" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748b">/feeding/status feedback</text>
+  </g>
+  <g filter="url(#shadow)">
+  <rect x="292" y="78" width="250" height="108" rx="10" fill="#ffffff" stroke="#6366f1" stroke-width="1.5"/>
+  <rect x="292" y="78" width="250" height="28" rx="10" fill="#4f46e5"/>
+  <rect x="292" y="96" width="250" height="10" fill="#4f46e5"/>
+  <text x="304" y="97" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">RAMMP Orchestrator</text>
+  <text x="304" y="123" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Dispatches ExecuteAction goals</text>
+  <text x="304" y="139" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Manages arm control token</text>
+  <text x="304" y="155" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#4f46e5">start_meal | finish_feeding</text>
+  <text x="304" y="171" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748b">World state (odom3d bowl)</text>
+  </g>
+  <g filter="url(#shadow)">
+  <rect x="590" y="78" width="426" height="132" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <rect x="590" y="78" width="426" height="28" rx="10" fill="#1d4ed8"/>
+  <rect x="590" y="96" width="426" height="10" fill="#1d4ed8"/>
+  <text x="602" y="97" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">sheppy-feeding (v0.8.71, GPU TRT)</text>
+  <rect x="950" y="84" width="56" height="17" rx="8.5" fill="#dbeafe"/>
+  <text x="978.0" y="96" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="600" fill="#1e40af">0.8.71</text>
+  <text x="602" y="123" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">CUDA arm64 container (--runtime nvidia, TensorRT 10.3 FP16)</text>
+  <text x="602" y="139" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Local TRT fork-holder + bowl detectors (~26 MiB VRAM total)</text>
+  <text x="602" y="155" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#1d4ed8">Actions: /feeding/execute_action  |  CLI: rammp</text>
+  <text x="602" y="171" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#0f766e">State: /srv/rammp_feeding/config -> /config  (shared)</text>
+  <text x="602" y="187" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748b">Logs:  /srv/rammp_feeding/runs   -> /runs</text>
+  </g>
+  <line x1="249" y1="132" x2="290" y2="132" stroke="#475569" stroke-width="2" marker-end="url(#arr)" marker-start="url(#arr)"/>
+  <line x1="542" y1="132" x2="588" y2="132" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-blue)" marker-start="url(#arr-blue)"/>
+  <text x="565" y="123" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" fill="#1d4ed8">token</text>
+  <g filter="url(#shadow)">
+  <rect x="24" y="214" width="518" height="96" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="36" y="234" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">Shared Host State  (/srv/rammp_feeding/config)</text>
+  <text x="36" y="252" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#0f172a">local.yaml  wrist_mount.json  scene_state.json</text>
+  <text x="36" y="268" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Table height, wrist ChArUco mount, bowl centre/rim, MediaPipe last_mouth.json</text>
+  <text x="36" y="284" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#0f766e">home.json  fork_look.json  overlook.json  deliver.json</text>
+  <text x="36" y="300" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#b45309">utensil_state.json (holding flag + measured fork stand box)</text>
+  </g>
+  <g filter="url(#shadow)">
+  <rect x="24" y="332" width="315" height="134" rx="10" fill="#ffffff" stroke="#0d9488" stroke-width="1.5"/>
+  <rect x="24" y="332" width="315" height="28" rx="10" fill="#0d9488"/>
+  <rect x="24" y="350" width="315" height="10" fill="#0d9488"/>
+  <text x="36" y="351" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">Perception Stack</text>
+  <text x="36" y="377" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#0f766e">sheppy-wrist_camera (OAK-D Pro 640x400)</text>
+  <text x="36" y="393" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  TRT fork-holder + bowl, blue_rim notch, depth</text>
+  <text x="36" y="409" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#0f766e">sheppy-scene_camera (OAK-D Pro W)</text>
+  <text x="36" y="425" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Coarse bowl locate + odom3d alignment check</text>
+  <text x="36" y="441" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#334155">sheppy-sam3  +  MediaPipe Face (local)</text>
+  <text x="36" y="457" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Food piece masks &amp; open-mouth 3D lip depth</text>
+  </g>
+  <g filter="url(#shadow)">
+  <rect x="363" y="332" width="315" height="134" rx="10" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+  <rect x="363" y="332" width="315" height="28" rx="10" fill="#16a34a"/>
+  <rect x="363" y="350" width="315" height="10" fill="#16a34a"/>
+  <text x="375" y="351" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">Shared Motion Planner</text>
+  <text x="375" y="377" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#15803d">sheppy-planner (RAMMP-CuRobo 2.1.0)</text>
+  <text x="375" y="393" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Pushes table + bowl + stand + user boxes</text>
+  <text x="375" y="409" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#15803d">/rammp_curobo/update_scene  &amp;  /reset</text>
+  <text x="375" y="425" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Shortest-path travel + adaptive overlook</text>
+  <text x="375" y="441" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Fork-tip floor clearance checked on all paths</text>
+  <text x="375" y="457" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Restores planner world cleanly on exit</text>
+  </g>
+  <g filter="url(#shadow)">
+  <rect x="702" y="332" width="314" height="134" rx="10" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+  <rect x="702" y="332" width="314" height="28" rx="10" fill="#d97706"/>
+  <rect x="702" y="350" width="314" height="10" fill="#d97706"/>
+  <text x="714" y="351" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">Hardware Control &amp; Guards</text>
+  <text x="714" y="377" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#b45309">sheppy-arm (kinova-gen3-ros2 2.3.1)</text>
+  <text x="714" y="393" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Kinova Gen3 7-DoF + Robotiq 2F-85 (Fjork)</text>
+  <text x="714" y="409" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#b45309">/execute_joint_trajectory  /setpoint/gripper</text>
+  <text x="714" y="425" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Auto-clears stale holding when gripper empty</text>
+  <text x="714" y="441" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  Force-guarded plunge, pry tilt, bite wait</text>
+  <text x="714" y="457" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">  rammp-stop cancels immediately in place</text>
+  </g>
+  <path d="M 620 210 L 620 262 L 544 262" fill="none" stroke="#64748b" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arr)"/>
+  <path d="M 695 210 L 695 312 L 182 312 L 182 330" fill="none" stroke="#0d9488" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <path d="M 790 210 L 790 318 L 520 318 L 520 330" fill="none" stroke="#16a34a" stroke-width="2" marker-end="url(#arr-green)"/>
+  <path d="M 885 210 L 885 330" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#arr-amber)"/>
+</svg>

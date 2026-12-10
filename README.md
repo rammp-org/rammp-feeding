@@ -1,67 +1,110 @@
-# rammp_feeding
+# rammp-feeding
 
-Robot-assisted feeding on the Kinova Gen3, as a RAMMP module: it finds the bowl, picks a piece with a fork, waits for
-the user's open mouth, feeds them and returns, one bite each time the user asks.
+Robot-assisted feeding on the Kinova Gen3 + Robotiq 2F-85, built as a RAMMP capability engine (`engine_id: feeding`):
+it picks up the fork from its holder, locates the bowl and food pieces, pierces and scoops a bite (or lets the user
+select a piece on the touchscreen), delivers it to the user's open mouth, and returns the fork to its stand.
 
-It runs as a capability engine (rammp-kitchen-capability-engines' `CapabilityEngine`, engine id `feeding`): the
-orchestrator starts its actions, `start_meal` (the fork picked up, one bite per tap on its panel, the fork put back)
-and `finish_feeding` (the fork put back), and nothing moves otherwise ([interface](docs/interface.md),
-[UI runbook](docs/ui_runbook.md)). The `rammp` command runs the same steps by hand, for setting up a site.
+- **Latest release (`0.8.71`):** `ghcr.io/rammp-org/rammp-feeding:0.8.71` (GHCR, `arm64`; also `:latest` and `:sha-<commit>`).
+- **GPU-accelerated perception (`--runtime nvidia`):** Built on `rammp-cuda:2.4.0-jp6` with TensorRT 10.3 FP16 local detectors for the fork holder and bowl (`~26 MiB` VRAM total), keeping `SAM3` focused on food-piece segmentation.
+- **Shared state & platform services:** Runs on `kinova-gen3-ros2 2.3.1` + `RAMMP-CuRobo 2.1.0` (`/rammp_curobo/update_scene` + `/reset`), sharing `/srv/rammp_feeding/{config,runs}` with `rammp-drinking`.
 
-**Release 0.7.2:** `ghcr.io/rammp-org/rammp-feeding:0.7.2` (GHCR, arm64; also `:latest`), for the arm stack's 2.0 generation
-(kinova-gen3-ros2 2.0.0, rammp-curobo 2.0.1); 0.2.5 is for the 1.1.0 stack. It is the `feeding` node of
-rammp-deployments' `december_2026/sheppy-manifest.yaml`, copied from `rammp-alternative.yaml`.
+> See [cheatsheet.md](cheatsheet.md) for the quick operator command reference, [docs/interface.md](docs/interface.md) for the ROS 2 contract, [docs/porting.md](docs/porting.md) for site setup, and [docs/ui_runbook.md](docs/ui_runbook.md) for touchscreen operation.
 
-## Getting started
+---
+
+## Architecture
+
+![rammp-feeding System and ROS 2 Architecture](docs/assets/architecture.svg)
+
+---
+
+## How a Meal Goes
+
+![rammp-feeding End-to-End Pipeline](docs/assets/pipeline.svg)
+
+Under the orchestrator, `start_meal` runs **Phase A** (fork pick-up, auto-clearing stale `holding=true` if the gripper is physically empty) → repeated **Phase B** (one bite per tap or touchscreen piece selection, with auto `food_check` deeper-pierce retry) → **Phase C** (blue-rim notch-aligned fork put-back and return `home`). `finish_feeding` runs Phase C alone after a stop or interrupted meal.
+
+---
+
+## Adaptive Overlook Clearance & Bite Acquisition (`v0.8.71`)
+
+![rammp-feeding Overlook Clearance and Bite Geometry](docs/assets/bite_geometry.svg)
+
+- **Wrist-measured `table_z` & adaptive overlook (`0.8.71`):** Whenever the wrist camera measures a taller `bowl_top_z` (e.g., `+11 mm` wrist stereo depth offset), `_vertical_pose` / `vertical_goal` automatically raises the overlook goal along the camera's optical axis so the fork tip stays at least **`+10 mm` above `tip_floor = bowl_top_z + 45 mm`**, keeping the bowl centered while preventing cuRobo `check_path` tip-floor rejections.
+- **Crisp poke + pry + scoop (`0.8.68`+):** Plunges cleanly at `slow_mps = 0.06`, applies a **`-10°` pry tilt** to seat the piece on the tines, scoops `-90°` level clear of the rim, and checks the tines (`food_check`), automatically retrying with a deeper pierce if empty.
+- **Fjork holder accuracy:** Uses the local TensorRT FP16 fork-holder detector + `blue_rim` opening/notch alignment (`14.5 mm` Fjork socket eccentricity, true-nadir `back_look` for put-back) and `80 mm` holder exclusion when segmenting the bowl.
+
+---
+
+## Getting Started
+
 On a new Jetson, follow the [deployment checklist](docs/porting.md). In short:
-1. **Host:** network and software (checklist sections 1–4).
-2. **Site file:** `/srv/rammp_feeding/config/local.yaml`, from [`config/machines/template.yaml`](config/machines/template.yaml):
-   - the two camera profiles;
-   - `utensil.glass_to_tip_m`: ruler, along the camera's axis;
-   - `workspace.table_extent_m` and `workspace.bowl_centre_m`: tape, from the arm's base;
-   - the printed board's `square_m`.
-3. **Calibrate:** `sheppy up` without `feeding`, then `rammp capture home`, `rammp calibrate-wrist`, `rammp setup`
-   and `rammp check`.
-4. **Feed:** `rammp feed --bites 1` by hand; under the orchestrator, the `feeding` node's actions.
 
-When the arm, the bowl or the user moves, run `rammp setup` (or one of its steps).
+1. **Host & manifest:** Ensure `sheppy-feeding` runs with `runtime: nvidia` (enabled in `rammp-deployments/december_2026/sheppy-manifest.yaml`) and `/srv/rammp_feeding/{config,runs}` owned by `1000:1000`.
+2. **Site file:** Copy [`config/machines/template.yaml`](config/machines/template.yaml) to `/srv/rammp_feeding/config/local.yaml` and set camera profiles, `utensil.glass_to_tip_m`, `workspace.table_extent_m`, `workspace.bowl_centre_m`, and ChArUco `square_m`.
+3. **Calibrate:** `sheppy up` without `feeding`, then run `rammp capture home`, `rammp calibrate-wrist`, `rammp setup`, and `rammp check`.
+4. **Feed:** Test `rammp pick-fork` → `rammp feed --bites 1` → `rammp put-fork` by hand; under the orchestrator, start `start_meal` from the touchscreen.
+
+When the arm, bowl, or user moves, re-run `rammp setup` (or its individual steps).
+
+---
 
 ## Docs
 
 | Page | Contents |
 | --- | --- |
-| [cheatsheet.md](cheatsheet.md) | **Feeding operator cheatsheet**: emergency stop, 1-command-per-step fork pickup / bite loop / drop-off, ROS 2 actions, and live MuJoCo + Jetson SAM3 twin |
-| [docs/flatbot_runbook.md](docs/flatbot_runbook.md) | **Operator runbook**: tiny step-by-step commands for feeding, wrist-camera segmentation checks, and `rammp site` reconfiguration between experiments |
-| [docs/index.mdx](docs/index.mdx) | What it does, the commands, the exit codes |
-| [docs/porting.md](docs/porting.md) | The deployment checklist, and what to redo when the setup changes |
-| [docs/interface.md](docs/interface.md) | The ROS interfaces |
-| [docs/ui_runbook.md](docs/ui_runbook.md) | **Feeding from the touchscreen**: bring-up, what to tap, what each message means, how to stop |
+| [cheatsheet.md](cheatsheet.md) | **Feeding operator cheatsheet:** emergency stop, 1-command-per-step fork pickup / bite loop / drop-off, ROS 2 actions, and offline twin |
+| [docs/flatbot_runbook.md](docs/flatbot_runbook.md) | **Operator runbook:** fine-grained bring-up steps, wrist segmentation checks, and `rammp site` tuning |
+| [docs/index.mdx](docs/index.mdx) | Command reference and exit codes |
+| [docs/porting.md](docs/porting.md) | Full deployment checklist and recalibration triggers |
+| [docs/interface.md](docs/interface.md) | ROS 2 actions, topics, and parameters |
+| [docs/session-kit.md](docs/session-kit.md) | `rammp kit` presets, evaluators, and touch-off calculators |
+| [docs/ui_runbook.md](docs/ui_runbook.md) | **Feeding from the touchscreen:** bring-up, taps, piece picker, error messages, and stopping |
 
-## Layout
-```
-rammp_feeding/  engine.py (the node)  cli.py (the rammp command)  setup_steps.py (rammp setup)  ros.py (all ROS I/O)
-                arm.py (guarded moves)
-                kinematics.py  scene.py (workspace, tip model, the collision world)  perception.py  acquire.py
-                deliver.py  fork.py (the fork's stand, step by step)  blue_rim.py (the blue fjork block and holder
-                by their CAD outline: utensil.pick.finder, back_look)  jog.py (small moves by hand)  face.py
-                scene_camera.py  wrist_calibration.py  camera.py
-                geometry.py  config.py  record.py
-                sensing.py (each sensing function, real or fake)  fakes.py (fake food, mouth, holder: config fakes.*)
-config/         rammp.yaml (every tuned value), profiles (camera/, utensil/, bowl/, food/), machines/template.yaml
-launch/  tests/
+---
+
+## Repository Layout
+
+```text
+rammp_feeding/
+  engine.py             CapabilityEngine node (/feeding/execute_action, /feeding/status)
+  cli.py                rammp CLI & staged bring-up commands
+  arm.py                Guarded motion execution, cuRobo travel, force/tilt/speed checks
+  scene.py              Workspace, adaptive overlook, tip-floor model, cuRobo UpdateScene world
+  fork.py               Fork pick-up & put-back state machine (utensil_state.json)
+  blue_rim.py           Blue Fjork block & empty-holder notch detector (CAD outline)
+  perception.py         Bowl & food-piece segmentation (TRT bowl + SAM3 pieces)
+  acquire.py            Over-piece aim, plunge, -10° pry tilt, -90° scoop & food_check retry
+  deliver.py            Swing to user, MediaPipe open-mouth approach, bite wait, retract
+  face.py               MediaPipe FaceLandmarker 3D mouth localization
+  scene_camera.py       Coarse bowl locate + odom3d alignment & fallback
+  wrist_calibration.py  ChArUco wrist-camera mount calibration
+  kinematics.py         URDF FK/IK chain & joint-limit margin checks
+  ros.py                All ROS 2 clients (arm, cuRobo, SAM3, cameras)
+  models/               Local ONNX / TensorRT FP16 fork-holder & bowl detectors
+config/
+  rammp.yaml            All tuned defaults (motion, force, perception, utensil, delivery)
+  camera/ utensil/ bowl/ food/ machines/
+docs/
+  assets/               Vector SVGs (architecture.svg, pipeline.svg, bite_geometry.svg)
+tests/                  Offline unit & bite scenarios (offline.sh), ROS & E2E tests
 ```
 
-## Build and test
-Tests run on an arm64 Docker host (a Jetson), not on a laptop:
+---
+
+## Build and Test
+
 ```bash
+# Offline unit tests & full fake-robot bite scenarios:
+bash tests/offline.sh
+
+# ARM64 CUDA Docker build (Jetson host):
 docker build -t rammp_feeding:dev .
-# another base image (the default is the arm64 Jetson one): docker build --build-arg BASE=<image> -t rammp_feeding:dev .
-docker run --rm -v "$PWD:/work" -w /work rammp_feeding:dev bash tests/offline.sh   # unit tests (unit_force, unit_motion: the switches) + the whole bite (fake robot)
-tests/test_ros.sh                                                                  # the ROS wiring against the simulated driver
-ROBOT=<rammp-deployments config/robots/<robot>> tests/test_e2e.sh                  # a bite, and the node's actions (cancels too),
-                                                                                   # through the real 2.0 driver, description and
-                                                                                   # planner nodes (a CUDA host); then the node as
-                                                                                   # sheppy starts it, stopping within 5 s
+docker run --rm --runtime nvidia -v "$PWD:/work" -w /work rammp_feeding:dev bash tests/offline.sh
+
+# ROS wiring & real cuRobo E2E tests (CUDA host):
+tests/test_ros.sh
+ROBOT=<rammp-deployments>/december_2026/config/robots/gen_1_5 tests/test_e2e.sh
 ```
-To release: bump `<version>` in package.xml and merge to main. CI publishes `ghcr.io/rammp-org/rammp-feeding:<version>`
-and `:latest`; the manifest follows `:latest`, so sheppy pulls it at the next start.
+
+To release: bump `<version>` in `package.xml` (and `setup.py`) and merge to `main`. GitHub Actions publishes `ghcr.io/rammp-org/rammp-feeding:<version>` and `:latest`.
