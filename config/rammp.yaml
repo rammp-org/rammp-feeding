@@ -153,6 +153,9 @@ reach:                          # URDF-derived cushioned pre-start alignment & r
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)
+  capture_limit_warn_deg: 8.0   # rammp capture: a joint this near its limit is warned about by name (the planner keeps
+                                # 5.7 deg; Snorlax's meal_look 2026-12-10 had joint 6 2.8 deg from it, every move
+                                # from there a limit escape). null: no warning
   joint_accel_dps2: 45.0        # every joint's speed changes at most this fast (72, the controller's cap, / 1.6: what the
                                 # arm measured against the plan)
   trajectory_sample_s: 0.02     # a move is sent as its smooth speed profile sampled this often: the arm follows the

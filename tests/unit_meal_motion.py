@@ -352,5 +352,35 @@ class PutDownHome(unittest.TestCase):
         self.assertEqual((got, homes), ({"put_down": True}, [1]))
 
 
+class CaptureLimits(unittest.TestCase):
+    """rammp capture warns, by joint, of a captured joint within motion.capture_limit_warn_deg of its limit."""
+
+    LIMITS = {1: 128.9, 3: 147.8, 5: 119.75}                           # (Arm.limits: J2, J4, J6 either way)
+
+    def test_snorlaxs_meal_look_is_warned_about_joint_6(self):
+        from rammp_feeding.setup_steps import limit_warnings
+        meal_look = [0.0, 20.0, 180.0, 90.0, 0.0, -116.997, 90.0]      # (2026-12-10: J6 2.75 deg from 119.75)
+        got = limit_warnings(meal_look, self.LIMITS, 8.0)
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].startswith("joint 6 at -117.0 deg is 2.8 deg from its limit"))
+        self.assertEqual(limit_warnings([0.0, 20.0, 0.0, 90.0, 0.0, -110.0, 0.0], self.LIMITS, 8.0), [])
+        self.assertEqual(len(limit_warnings([0.0, -125.0, 0.0, 145.0, 0.0, 0.0, 0.0], self.LIMITS, 8.0)), 2)
+
+    def test_capture_logs_it_and_still_captures(self):
+        from rammp_feeding import setup_steps
+        q = [0.0, 20.0, 180.0, 90.0, 0.0, -116.997, 90.0]
+        arm = types.SimpleNamespace(q=lambda: list(q), limits=self.LIMITS)
+        self.addCleanup((state_dir() / "unit_capture.json").unlink, missing_ok=True)
+        with mock.patch.object(setup_steps.time, "sleep", lambda s: None), self.assertLogs("rammp", "WARNING") as logs:
+            got = setup_steps.capture(arm, "unit_capture")
+        self.assertAlmostEqual(got[5], -116.997)
+        self.assertTrue((state_dir() / "unit_capture.json").exists())
+        self.assertTrue(any("unit_capture: joint 6" in m for m in logs.output))
+        with setting({"motion.capture_limit_warn_deg": None}), \
+                mock.patch.object(setup_steps.time, "sleep", lambda s: None), \
+                mock.patch.object(setup_steps.log, "warning", side_effect=AssertionError("warned")):
+            setup_steps.capture(arm, "unit_capture")
+
+
 if __name__ == "__main__":
     unittest.main()
