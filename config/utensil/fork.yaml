@@ -43,6 +43,16 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
   quick_way_in: true            # true: the IK search for the way in stops at the first arm shape keeping every joint
                                 # quick_margin_deg from its limit; false: full search over seeds
   quick_margin_deg: 6.0         # ... the first fit's least margin all the way in and up
+  quick_accept_deg: 3.0         # ... or this (min_room_deg + 1): the lift's end sets the margin far more than the arm's
+                                # shape does (Snorlax's model, 2026-12-10's holder: all 30 shapes 5.0-5.4 deg), so 6 was
+                                # never met and every pick ran to way_in_search_s (8 s on the robot, best 3.08 deg).
+                                # null: quick_margin_deg alone, as before
+  way_in_step_m: 0.01           # the search's IK step along the lines in and up (room_in, which gates going in, keeps 5 mm)
+  way_in_reuse: true            # the last pick's way in (state_dir/fork_way_in.json: the arm's joints over the opening
+                                # that room_in passed, and how far it kept) tried first while the opening is within ...
+  way_in_reuse_m: 0.02          # ... this of where it was then ...
+  way_in_reuse_deg: 10.0        # ... and its long side within this; taken at its own margin then less 1 deg (at least
+                                # min_room_deg + 0.5). false: the search as before
   way_in_search_s: 8.0          # the way in's search stops after this with the best it has (0: no limit)
   glass_to_fingertips_m: null   # SITE (with use): a ruler from the wrist camera's front glass straight out to the closed
                                 # fingers' ends (glass_to_tip_m's ruler); they are on the tool's axis
@@ -63,6 +73,30 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # (Snorlax 12-04 06:43, 12-07 20:38 and 20:39: each lift stopped 4-5 mm up). 1.6-2.0 mm
                                 # the arm runs past the floor at 25 mm/s, plus the CAD's 2 mm floor gap. 0: none
   insert_mps: 0.01              # into the opening and out of it (the fork going back into its stand: the same)
+  lower_fast_mps: null          # the fork going back into its stand: this fast (null: lift_mps, the speed it came up this
+                                # same line at), the same guards, any stop on the way a miss, down to ...
+  lower_slow_last_m: 0.04       # ... this over the seat's depth (at least seat_tol_m + 5 mm), then insert_mps for the
+                                # last part where the block meets the holder (Snorlax 2026-12-10: 165 mm all at 0.025,
+                                # 6.76 s). lower_fast_mps 0: insert_mps all the way, as before
+  skip_close_when_closed: true  # the look's finger close skipped where they already read closed (within 0.03: the meal's
+                                # look closed them); false: closed again, as before (settle_s each time)
+  near_look:                    # the meal's pick (meal.pick_direct): from the meal's look straight to a close look over
+                                # the holder the look saw, not up to fork_look -- fork_look as before where no arm shape
+                                # reaches it, the planner refuses it, or no opening is found from there
+    use: true
+    camera_above_rim_m: 0.30    # the wrist camera this far over the holder's top, fork_look's orientation, its axis
+                                # through the holder (Snorlax's model: 28 deg from the joint limits; the opening 0.31 m
+                                # away on the axis, fork_look's 0.42 m and 0.33 off it; a 31 mm miss is 0.10 of the
+                                # image's half-width 0.69)
+    depth_frames: 3             # depth frames for the rim's height from there (depth_frames elsewhere: 6 on Snorlax)
+    holder_near_m: 0.08         # aimed at the last pick's opening (utensil_state.json) where the look's holder is this
+                                # close to it, else at the look's holder (its outline's middle: 19 mm off on Snorlax)
+    max_off_m: 0.08             # an opening found from the close look further than this from where it aims is
+                                # another thing: not picked from (rammp_feeding/aimed_look.py)
+    wider_above_rim_m: 0.45     # no opening from the close look: the same look from this high over the place the
+                                # meal's look gave the holder (more of the table in the picture, about fork_look's own
+                                # distance from it; still aimed at the holder), and only then the captured fork_look,
+                                # which faces where the holder stood at its capture. 0: straight to fork_look
   seat_tol_m: 0.02              # going back down, the guard's stop this close above the seat's depth: seated (the holder
                                 # takes the fork's weight); higher: on something else, stopped
   lift_m: 0.10                  # the fork straight up this far from the opening, off its stand

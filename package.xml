@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>rammp_feeding</name>
-  <version>0.8.71</version>
+  <version>0.8.72</version>
   <description>Robot-assisted feeding on the Kinova Gen3: the bowl from the scene camera, the food and the mouth from the
     wrist camera, every move through kinova-gen3-ros2 and the RAMMP-CuRobo planner.</description>
   <maintainer email="dd752@cornell.edu">Debajyoti Dasgupta</maintainer>
@@ -22,6 +22,7 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>rammp_arm_interfaces</exec_depend>
   <exec_depend>rammp_common_interfaces</exec_depend>
+  <exec_depend>rammp_peripheral_interfaces</exec_depend>
   <exec_depend>rammp_curobo_interfaces</exec_depend>
   <exec_depend>rammp_perception_interfaces</exec_depend>
   <exec_depend>rammp_orchestrator_interfaces</exec_depend>

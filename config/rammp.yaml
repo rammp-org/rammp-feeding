@@ -153,6 +153,9 @@ reach:                          # URDF-derived cushioned pre-start alignment & r
 
 motion:
   joint_speed_cap_dps: 61.7     # every joint, every move: 0.98 x the slowest joint's soft limit the arm ran under (63)
+  capture_limit_warn_deg: 8.0   # rammp capture: a joint this near its limit is warned about by name (the planner keeps
+                                # 5.7 deg; Snorlax's meal_look 2026-12-10 had joint 6 2.8 deg from it, every move
+                                # from there a limit escape). null: no warning
   joint_accel_dps2: 45.0        # every joint's speed changes at most this fast (72, the controller's cap, / 1.6: what the
                                 # arm measured against the plan)
   trajectory_sample_s: 0.02     # a move is sent as its smooth speed profile sampled this often: the arm follows the
@@ -535,7 +538,12 @@ perception:
                                 # about 3 s) skipped where this meal's bowl was read from fork_look (fresh, through the
                                 # limits above; never the laid place's fallback): its rim radius and table taken as
                                 # fork_look read them, the bowl's error perception.wrist_bowl_error_m as after that look
-                                # (Snorlax 2026-12-05: the two 1-4 mm apart). The reach check still runs
+                                # (Snorlax 2026-12-05: the two 1-4 mm apart). The reach check still runs. meal_mode's
+                                # look's bowl (source meal_look, the wrist camera's depth too) the same
+    trust_before_first_move: true   # with skip_wrist_look: the reading taken as the wrist camera's before the move over
+                                # the bowl, not only after it (nothing is measured on the way; Snorlax 2026-12-10: that
+                                # move refused under the floor its top got from bowl_centre_error_m). false: after, as
+                                # before
   bowl_from_selection:          # with no scene camera (scene.use false): the first look's bowl from the food container
                                 # the user tapped, as the stack's tracker (rammp-perception odom3d) placed it in the
                                 # orchestrator's world state at the activate before start_meal (rammp_feeding/selection.py),
@@ -761,9 +769,10 @@ node:                           # the node's feed action (rammp_feeding/engine.p
   reply_retry: true             # the action server's goal and result responses sent again until the client's reply
   reply_retry_s: 10.0           # reader is matched, for up to this long (rammp_feeding/reply_retry.py); false: once, as rclpy
   wrist_view:                   # the wrist camera on the touchscreen while a bite is found and picked up (rammp_feeding/
-    use: true                   # wrist_view.py), in place_container's picker's style: the pieces tinted its green, a
-                                # yellow ring where the fork goes, no words in the picture (the panel says "Looking for
-                                # the food", "Going for this piece", "Over the piece", "Picking it up"); through the UI
+    use: true                   # wrist_view.py), in RAMMS's look: the pieces outlined blue, the one the fork goes for
+                                # gold (a gold ring where it lands once the camera moves), no words in the picture (the
+                                # panel says "Looking for the food", "Going for this piece", "Over the piece", "Picking
+                                # it up"); through the UI
                                 # bridge's engine overlay (RunUI.publish_overlay_image / show_overlay), closed before
                                 # the swing. Its own thread: the bite never waits on it
     rate_hz: 4.0                # frames sent a second (800 x 500 rgb8, place_container's size: ~4.8 MB/s on DDS)
@@ -771,3 +780,105 @@ node:                           # the node's feed action (rammp_feeding/engine.p
     crop: true                  # framed on the bowl (its rim as this meal read it, from the pose now); false: whole frame
     crop_margin: 0.35           # round the rim, this fraction of its radius
     ring_radius_m: 0.012        # the ring on the piece's top (about a 20-25 mm cube's)
+    choose_s: 3.0               # before the fork moves, this long to pick another piece (rammp_feeding/piece_choice.py):
+                                # a tap on a piece, or the stick (< > another, hold ^ go; inside meal_mode only, the
+                                # base held SHARED as meal.stick); a countdown on the picture. 0: the engine's piece at
+                                # once (as before)
+
+meal:                           # meal_mode (rammp_feeding/meal.py): eating and drinking as one action, from the food
+                                # container's menu or a drink's. Every key here is read with the default written here
+  idle_s: 600.0                 # nothing tapped on its menu for this long: the meal ends (the gripper is empty there)
+  look_each_round: false        # true: the arm looks at the table again before every menu (a few seconds a round); false:
+                                # once, and again at Look again or after a part that moved the arm and failed
+  bowl_from_look: true          # the eat leg's bowl: the look's food container (its place and its measured top), with or
+                                # without a scene camera and whatever perception.bowl_from_selection.use says (that key
+                                # is the stack's tracker's). false: as start_meal finds it
+  remeasure:                    # before the first bite of every eat leg the bowl is measured again from over it,
+    use: true                   # whatever perception.fork_look_bowl.skip_wrist_look says (the look's place may be
+                                # minutes old: meal.look_after_leg), the wrist camera aimed at the place the meal's
+                                # look gave it and the look checked (rammp_feeding/aimed_look.py). false: as start_meal
+    max_off_m: 0.10             # a bowl found further than this from the look's place is another thing: not taken
+                                # (only against a place a look measured, never a guessed one, and not at Re-scan
+                                # bowl: there the nearest bowl, however far, as before). 0: no limit
+    recentre_m: 0.03            # found further than this from the look's place, or cut by the picture's edge: the
+                                # camera re-centred over it and the bowl measured once more; still cut: refused
+    edge_px: 6.0                # a find's box within this of the picture's edge is cut by it
+  leg_fail_to_menu: true        # the eat leg failing with the gripper empty (the fork put back first, or never picked:
+                                # bowl_out_of_reach, the bowl not found, the pick failed): straight back to the menu,
+                                # what happened in one line there -- not start_meal's recovery panel, which waited 60 s
+                                # with nothing held (Snorlax 2026-12-10). false: the panel, as start_meal has it
+  pick_direct: true             # the fork's pick aimed from the look's fork holder (utensil.pick.near_look): a close look
+                                # over it from meal_look, fork_look only where that fails. false: via fork_look always
+  end_home: true                # Done: the arm goes home (off the table, out of the way); false: left at meal_look
+  direct_moves: true            # the eat leg starts and ends at meal_look: the pick and the put-back skip the move home
+                                # (feeding_start), the arm going from over the empty holder straight back to meal_look.
+                                # false: home after each, as start_meal has it
+  look_after_leg: false         # false: after a leg that went well the arm goes back to meal_look and the last look's
+                                # items are kept (no SAM3: the chair has not moved, the fork is back, the drink was set
+                                # down where it stood); the look is taken again at Look again, after a failed leg, or
+                                # once the chair was driven. true: the look taken again after every leg
+  look:                         # its look (rammp_feeding/meal_look.py): the wrist camera from a high pose over the table
+                                # finds the food's container, the fork's holder and the drinks -- the scene camera sees
+                                # them in a line and loses the ones behind
+    pose: meal_look             # the captured pose (rammp capture meal_look): high enough to hold all three in the image,
+                                # looking generally at the food's container
+    fallback_pose: fork_look    # not captured: the fork pick's own look (the holder and the bowl beside it; a drink only
+                                # where it stands in that view), said in the log
+    prompts:                    # SAM3's words, one call; a word's detections take its role (several words fire on one
+      food: [bowl, food container, dish]          # object: merged by where they stand, the role the best score's whose
+      fork: [fork holder, utensil holder]         # size fits; whatever stands where the last pick found the holder is
+      drink: [cup, mug, soda can, tumbler]        # the holder)
+    score: 0.3
+    depth_frames: 10            # per-pixel median over this many frames, the arm still
+    depth_wait_s: 3.0
+    min_points: 80              # depth points on an object, over the table, at least; fewer (a can's sheen): placed by its
+                                # mask's foot on the table, the role's nominal_radius from the camera's side
+    above_table_m: 0.012        # points higher than this over the table (workspace.table_height_m; unset: the height
+                                # most of the look's points share) are the object's
+    top_band_m: 0.015           # its centre: the middle of the extent of the points this near its top (or the top
+                                # quarter of its height): a rim or a lid is seen all round from above
+    merge_m: 0.05               # detections whose centres are this near are one object
+    max_range_m: 0.95           # an object further than this from the arm's base (level) is not this meal's: the far
+                                # side of the table, the next table (Snorlax, 2026-12-10: three more drinks and a
+                                # second bowl at 1.15-1.28 m in the look's image; the meal's own at 0.57-0.76 m)
+    holder_near_m: 0.08         # an object this near where the last pick found the fork's opening is the holder
+    food_near_m: 0.15           # two food containers: the one nearest the tapped (else the laid) bowl, within this
+    size_m:                     # what each role's object may measure (height over the table, radius), m; nominal_*:
+                                # what one placed by its foot (no depth on it) is taken to measure
+      food: {height: [0.025, 0.16], radius: [0.03, 0.13], nominal_radius: 0.05, nominal_height: 0.08}
+      fork: {height: [0.02, 0.30], radius: [0.01, 0.12], nominal_radius: 0.04, nominal_height: 0.19}
+      drink: {height: [0.05, 0.30], radius: [0.02, 0.08], nominal_radius: 0.035, nominal_height: 0.12}
+  drink:                        # its drink: the drinking engine's own action, sent to its node with this action's token
+    engine: drinking            # the engine's id (/<id>/execute_action, /<id>/activate); "": meal_mode offers no drink
+    action: drink               # with the gripper empty: its full cycle (the pick, the sips, the put-down)
+    held_action: give_sip       # meal_mode started with the cup in the gripper (drink_state.json): its sips first
+    put_down_action: put_down_drink   # the cup still held after one of those: put down before the fork is picked
+    accept_s: 10.0              # its goal's accept, at most
+    front_bias_frac: 0.5        # the drinking engine's own drinking.gaze_from_selection.front_bias_frac (its
+                                # config/drinking.yaml): what it adds to a record's centre, taken off ours first
+    cancel_s: 30.0              # after our cancel (Stop, the orchestrator's): at most this long for it to stop the arm
+  view:                         # its menu's picture (rammp_feeding/meal_view.py, meal_menu.py): the look's still frame,
+                                # the items outlined (a choice sparkling blue, the fork's holder plain, the chosen one
+                                # glowing gold), 720 x 720 on the overlay feed
+    rate_hz: 4.0                # frames sent a second while the menu is up
+    worker: true                # drawn in a worker process (the glints animate); false or not started: in the engine's
+                                # process, still
+  stick:                        # selecting with the joystick (rammp_feeding/stick.py): only while the base is SHARED and
+                                # ours, as fridge peering holds it (/base/acquire_control, DriveCommand SHARED; the MIB
+                                # then drives on nobody's stick: the chair stays still). One hold per meal, kept across
+                                # its legs and menus; let go at the action's end: Done hands driving back (the stick
+                                # centred, then ENABLE), a failure or a cancel leaves it IDLE (re-enabled at the HMI)
+    use: true                   # false: taps and the panel only
+    topic: /rammp/joystick/xy_twist
+    confirm_hold_s: 0.8         # the stick held forward this long: the chosen item's button (Eat, its drink's)
+    exit_hold_s: 1.5            # held back this long: Done
+    hand_back_wait_s: 10.0      # Done: the stick centred within this, else driving is left off (IDLE, said on the panel)
+    base:
+      owner_id: feeding
+      enter_timeout_s: 3.0      # no SHARED within this: the stick does not select (taps and the panel do)
+  tilt:                         # the camera turned a little toward the chosen item (rammp_feeding/meal_tilt.py, as fridge
+                                # peering's twitch.py): its centre kept, back to the look's exact joints before any leg
+    use: true
+    fraction: 0.3               # of the angle to the item
+    max_deg: 4.0                # at most
+    max_joint_deg: 15.0         # an IK answer turning any joint more than this: no tilt

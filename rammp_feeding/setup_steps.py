@@ -39,8 +39,24 @@ BY_HAND = ("Stop the arm node (sheppy stop arm), move the arm with the Kinova We
            "(sheppy restart arm).")
 
 
+def limit_warnings(q, limits: dict, warn_deg: float) -> list[str]:
+    """For each limited joint (limits: joint index -> its limit, deg, either way: Arm.limits) within warn_deg of its
+    limit at q, what to tell whoever captured it."""
+    out = []
+    for i, lim in sorted(limits.items()):
+        left = float(lim) - abs(float(q[i]))
+        if left < float(warn_deg):
+            out.append("joint %d at %.1f deg is %.1f deg from its limit (+/-%.1f): the planner keeps %.1f deg "
+                       "(planner.joint_limit_margin_rad), so moves to or from this pose start or end inside it -- "
+                       "pose the arm with joint %d further from its limit and capture again"
+                       % (i + 1, float(q[i]), left, float(lim),
+                          np.degrees(float(cfg.get("planner.joint_limit_margin_rad", 0.1) or 0.0)), i + 1))
+    return out
+
+
 def capture(arm, name: str) -> list[float]:
-    """The arm's joints now -> state_dir/<name>.json: the median of 30 readings, folded to (-180, 180]."""
+    """The arm's joints now -> state_dir/<name>.json: the median of 30 readings, folded to (-180, 180]. A joint within
+    motion.capture_limit_warn_deg of its limit is warned about, naming it (still captured: the pose is the user's)."""
     qs = []
     for _ in range(30):
         qs.append(arm.q())
@@ -48,6 +64,10 @@ def capture(arm, name: str) -> list[float]:
     q = [round(float(v), 3) for v in fold(np.asarray(qs[0]) + np.median(fold(np.asarray(qs) - qs[0]), axis=0))]
     (state_dir() / (name + ".json")).write_text(json.dumps(dict(joints_deg=q, captured=time.strftime("%F %T")), indent=1))
     log.info("  %s <- %s", state_dir() / (name + ".json"), q)
+    warn = cfg.motion.get("capture_limit_warn_deg", None)
+    if warn is not None and getattr(arm, "limits", None):
+        for w in limit_warnings(q, arm.limits, float(warn)):
+            log.warning("  %s: %s", name, w)
     return q
 
 

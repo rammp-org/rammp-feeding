@@ -8,12 +8,13 @@ drawing primitives: the outlines and words are drawn into the frame here. Neithe
 RequestUserInput goal (the accept/execute race of 0.8.18's retry), and the orchestrator closes the feed itself when
 the action ends.
 
-Drawn as place_container's picker draws on the same screen (capabilities/place_container/table_view.py, the only
-engine that burns graphics into an overlay frame): no words in the picture -- they go on the panel, as its own do --
-the pieces SAM3 found tinted its green (RGB 40, 220, 90 at 0.45 over the image: "where it can go"), and where the
-fork will go ringed in its yellow (RGB 255, 230, 60, 3 px: "where it will go"), a circle on the piece's top in the
-world, projected, as its container outline is; 800 x 500 rgb8, framed on the bowl (node.wrist_view.crop) as its picker
-is framed on the table. The panel says what is happening:
+Drawn in RAMMS's look (meal_view.Outlines, the demo's UI toolkit): while the camera is where perceive saw them, every
+piece SAM3 found outlined in blue (its texture and colour left as the camera sees them), the one the fork goes for
+outlined in gold with a soft glow; once the camera moves (the masks no longer fit the picture), where the fork lands
+ringed in gold, a circle on the piece's top in the world, projected. No words in the picture -- they go on the panel --
+but for the piece choice's countdown (node.wrist_view.choose_s; piece_choice.py: a slim bar at the picture's foot and
+its pill). 800 x 500 rgb8, framed on the bowl (node.wrist_view.crop) as place_container's picker is framed on the
+table. The panel says what is happening:
   Looking for the food    the live view (the bite's step text)
   Going for this piece    the pieces tinted while the camera is where perceive saw them, the ring on the chosen one
   Over the piece          the tines within over_xy_m of the target, level (the ring re-projected from the arm's pose)
@@ -36,8 +37,8 @@ from rammp_feeding.config import cfg
 
 log = logging.getLogger("rammp")
 
-GREEN = np.array([40.0, 220.0, 90.0])   # place_container table_view.GREEN, blended 0.55 image + 0.45 colour
-RING = (255, 230, 60)                     # place_container table_view.RING, its with_ring width 3
+GREEN = np.array([40.0, 220.0, 90.0])   # (before 0.8.72: the pieces tinted place_container's green)
+RING = (0xF4, 0xB2, 0x31)                 # the toolkit's ROLE_SELECTED (ACCENT_YELLOW): where the fork lands
 RING_W = 3
 SIZE = (800, 500)                         # place_container table_view.fuse's size (w, h)
 # [joints, (centre px, half width px)]: the bowl framed at food_detect_start, from perceive's own bowl mask (kept for
@@ -75,7 +76,10 @@ class WristView:
         self._said = None                                      # (the last caption put on the panel from here)
         self._panel = threading.Lock()                         # (close() waits for a panel text in flight)
         self._lock = threading.Lock()
-        self._state = dict(caption=LOOKING, target=None, q0=None, pieces=None, down=False)
+        self._state = dict(caption=LOOKING, target=None, q0=None, pieces=None, down=False, shapes=None, masks=None,
+                           chosen=None, choose=None, foot=None)
+        self._box = None                                       # (the last frame's source box: piece_at's mapping)
+        self._t0 = time.monotonic()
         self._want_shown, self._is_shown = False, False
         self._quit = threading.Event()
         self._wake = threading.Event()
@@ -90,7 +94,8 @@ class WristView:
     def look(self) -> None:
         """Finding the food: the live view, shown."""
         with self._lock:
-            self._state.update(caption=LOOKING, target=None, pieces=None, q0=None, down=False)
+            self._state.update(caption=LOOKING, target=None, pieces=None, q0=None, down=False, shapes=None, masks=None,
+                               chosen=None, choose=None, foot=None)
             self._said = LOOKING
             self._want_shown = True
         self._wake.set()
@@ -106,6 +111,7 @@ class WristView:
             pt = np.array([g["xy"][0], g["xy"][1], g.get("height_z", g["top_z"])], float)
             masks = list(getattr(v, "masks", None) or [])
             pieces = np.logical_or.reduce(masks) if masks else None
+            shapes = _shapes(v, masks)                         # (each piece's outline, made once a look)
             bowl = getattr(v, "bowl", None)
             if bowl is not None and bowl.any() and getattr(v, "q", None) is not None:
                 vv, uu = np.nonzero(bowl)                      # (the camera at food_detect_start: the same each bite)
@@ -113,12 +119,45 @@ class WristView:
                 _STILL[:] = [list(v.q), (c, half)]
             with self._lock:
                 self._state.update(caption=AIMING if ring else LOOKING, target=pt, q0=getattr(v, "q", None),
-                                   pieces=pieces, down=False, ring=bool(ring))
+                                   pieces=pieces, down=False, ring=bool(ring), shapes=shapes, masks=masks,
+                                   chosen=getattr(v, "chosen", None) if ring else None)
                 self._said = AIMING if ring else LOOKING
                 self._want_shown = True
         except Exception as e:  # noqa: BLE001  (a view that cannot be drawn: never the meal's problem)
             self._fail("aim", e)
         self._wake.set()
+
+    def choosing(self, fraction: float | None, text: str = "") -> None:
+        """The piece choice's countdown on the picture (piece_choice.py): fraction of choose_s gone, its words; None:
+        no countdown."""
+        with self._lock:
+            self._state["choose"] = None if fraction is None else (float(fraction), str(text))
+        self._wake.set()
+
+    def foot(self, hints=(), countdown=None) -> None:
+        """The stick's hints (or a hold's countdown: (text, fraction)) in a band at the picture's foot, while the bite's
+        question takes the stick (bite_choice.py); () and None: none."""
+        with self._lock:
+            self._state["foot"] = (tuple(hints), countdown) if hints or countdown is not None else None
+        self._wake.set()
+
+    def piece_at(self, tap_point, image_size) -> int | None:
+        """The piece (its index in the look's ranked pieces) under a tap on the last frame sent (tap_point in the
+        pixels of image_size, as the bridge sends an image_tapped): the smallest mask holding it, else the nearest
+        within a fingertip; None on nothing, or with no pieces shown."""
+        from rammp_feeding.ramms_ui_tools.taps import TAP_RADIUS_PX, pick_mask
+        with self._lock:
+            masks, box = self._state.get("masks"), self._box
+        if not masks or box is None:
+            return None
+        x0, y0, x1, y1 = box
+        sx = SIZE[0] / float(image_size[0]) if image_size and image_size[0] else 1.0
+        sy = SIZE[1] / float(image_size[1]) if image_size and image_size[1] else 1.0
+        u = x0 + float(tap_point[0]) * sx * (x1 - x0) / SIZE[0]
+        v = y0 + float(tap_point[1]) * sy * (y1 - y0) / SIZE[1]
+        radius = TAP_RADIUS_PX * (SIZE[1] / 720.0) * (x1 - x0) / SIZE[0]
+        got = pick_mask([_M(m) for m in masks], (u, v), radius)
+        return got.index
 
     def hide(self) -> None:
         """The arm leaves the bowl (the swing to the user): the feed closed."""
@@ -206,11 +245,9 @@ class WristView:
         caption = s["caption"]
         tgt = s["target"]
         o, Rc = scene.camera_pose(self.arm, q)
+        still = False
         if tgt is not None:
             still = s["q0"] is not None and np.max(np.abs(np.subtract(q, s["q0"]))) < 0.5
-            m = s.get("pieces")
-            if still and m is not None and m.shape == im.shape[:2]:  # (the camera where perceive saw the pieces)
-                im[m] = (0.55 * im[m] + 0.45 * GREEN).astype(np.uint8)
             if not still:
                 tip = self.arm.tip(q)
                 near = np.hypot(*(tip[:2] - tgt[:2])) < self.over_m
@@ -222,8 +259,16 @@ class WristView:
         self.caption = caption
         box = self._frame_box(q, o, Rc, W, H, tgt) if self.crop else (0.0, 0.0, float(W), float(H))
         x0, y0, x1, y1 = box
+        with self._lock:
+            self._box = box
         out = Image.fromarray(im).resize(SIZE, Image.BILINEAR, box=box)
-        if tgt is not None and s.get("ring", True):            # the ring: a circle on the piece's top, projected
+        shapes = s.get("shapes")
+        drawn = False
+        if still and shapes and s.get("masks") and s["masks"][0].shape == im.shape[:2]:
+            out = np.array(out)                                # (the camera where perceive saw the pieces: outlines)
+            drawn = self._outlines(out, box, (W, H), shapes, s.get("chosen"), s.get("choose"), s.get("foot"))
+            out = Image.fromarray(out)
+        if tgt is not None and s.get("ring", True) and not drawn:   # the ring: a circle on the piece's top, projected
             a = np.linspace(0.0, 2 * np.pi, 72)
             P = np.stack([tgt[0] + self.ring_m * np.cos(a), tgt[1] + self.ring_m * np.sin(a), np.full_like(a, tgt[2])])
             pc = Rc.T @ (P - o[:, None])
@@ -233,6 +278,26 @@ class WristView:
                 pts = [(float((uu - x0) * sx), float((vv - y0) * sy)) for uu, vv in zip(u, v)]
                 ImageDraw.Draw(out).line(pts, fill=RING, width=RING_W, joint="curve")
         return np.asarray(out)
+
+    def _outlines(self, out: np.ndarray, box, src, shapes, chosen, choose, foot=None) -> bool:
+        """The pieces outlined on the frame (meal_view.Outlines: blue, the chosen one gold), the choice's countdown
+        under them. True when drawn."""
+        from rammp_feeding import meal_view
+        from rammp_feeding.ramms_ui_tools.canvas import Canvas
+        from rammp_feeding.ramms_ui_tools.frame import Layout
+        from rammp_feeding.ramms_ui_tools.progress import IMAGE, ProgressBar
+        W, H = SIZE
+        layout = Layout(width=W, height=H, title_h=0, info_h=0, area=(0, 0, W, H), shown=(0, 0, W, H),
+                        region=tuple(float(v) for v in box), src_size=(int(src[0]), int(src[1])))
+        k = chosen if chosen is not None and 0 <= int(chosen) < len(shapes) else None
+        c = Canvas(out, False)
+        meal_view.Outlines(shapes=tuple(shapes), selected=k, t=time.monotonic() - self._t0, width=4.0,
+                           show_labels=False, sparkle=choose is not None or foot is not None).draw(c, layout)
+        if foot is not None:
+            meal_view.FootBand(foot[0], foot[1]).draw(c, layout)
+        elif choose is not None:
+            ProgressBar(float(choose[0]), str(choose[1]), place=IMAGE).draw(c, layout)
+        return True
 
     def _frame_box(self, q, o, Rc, W, H, tgt) -> tuple[float, float, float, float]:
         """The part of the frame shown (SIZE's shape, inside the frame), place_container's picker framed on its table:
@@ -262,3 +327,30 @@ class WristView:
         cx = min(max(float(cx), bw / 2), W - bw / 2)
         cy = min(max(float(cy), bh / 2), H - bh / 2)
         return (cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2)
+
+
+class _M:
+    """A mask as taps.pick_mask reads one."""
+
+    def __init__(self, m):
+        self.mask, self.area = m, int(np.count_nonzero(m))
+
+
+def _shapes(v, masks) -> list | None:
+    """The look's pieces as outlines (taps.Shape), made once per look and kept on its View."""
+    if not masks:
+        return None
+    got = getattr(v, "_shapes", None)
+    if got is not None and len(got) == len(masks):
+        return got
+    from rammp_feeding.meal_view import shape_for
+    got = []
+    for m in masks:
+        vv, uu = np.nonzero(m)
+        box = (float(uu.min()), float(vv.min()), float(uu.max() + 1), float(vv.max() + 1)) if len(uu) else None
+        got.append(shape_for(m, box) if box is not None else shape_for(None, (0, 0, 1, 1)))
+    try:
+        v._shapes = got
+    except AttributeError:
+        pass
+    return got

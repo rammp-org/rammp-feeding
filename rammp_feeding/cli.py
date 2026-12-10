@@ -26,7 +26,7 @@
                                    --board: the sheet to print, runs_dir/charuco_board.pdf)
     rammp calibrate-scene          the scene camera's pose through the same board, where both cameras see it (from
                                    feeding_start, the wrist camera's route over it and back; after calibrate-wrist)
-    rammp capture home|overlook|deliver|fork_look   the arm's joints now as feeding_start / food_detect_start's arm
+    rammp capture home|overlook|deliver|fork_look|meal_look   the arm's joints now as feeding_start / food_detect_start's arm
                                    shape / the delivery look / over the fork's stand (state_dir); also
                                    utensil.pick.back_look.pose where set (the look at the empty top holder). Never moves.
     rammp pick-fork [--start-at S] [--stop-after S]   from feeding_start: the fork picked up from its stand
@@ -88,7 +88,8 @@ STAGES = dict(acquire=(("over", "hover30", "hover10", "plunge"), ("over", "scoop
 STAGES.update({"pick-fork": (PICK_STEPS, PICK_STEPS), "put-fork": (PUT_STEPS, PUT_STEPS)})
 TIP_FREE = ("check", "state", "capture", "calibrate-wrist", "gripper")   # (and home --direct): no tip model, no wrist
                                                                           # camera
-POSES = CAPTURES + ("fork_look",)                   # rammp capture: the site's poses, and over the fork's stand
+POSES = CAPTURES + ("fork_look", "meal_look")       # rammp capture: the site's poses, over the fork's stand, and
+                                                    # meal_mode's high look over the table (rammp_feeding/meal_look.py)
 
 
 def poses() -> tuple:
@@ -122,47 +123,128 @@ def home_tilt_cap(*ends) -> float | None:
     return None if cap is None or not any(max_step(q, home) <= float(cfg.motion.near_pose_deg) for q in ends) else float(cap)
 
 
-def detect(robot, arm, plan: bool = False, reuse: bool = False) -> None:
+def detect(robot, arm, plan: bool = False, reuse: bool = False, remeasure: bool = False, aimed: bool = False) -> None:
     """To food_detect_start, the wrist camera centred on the bowl: on the first look's reading (coarse), then on the
-    bowl as the wrist camera measures it from there (fine)."""
-    from rammp_feeding.scene_camera import refine, skip_wrist_look
+    bowl as the wrist camera measures it from there (fine). remeasure (start_meal's Re-scan bowl): that second look
+    always runs, never skipped for a trusted fork_look / meal look reading (scene_camera.skip_wrist_look).
+
+    aimed (meal_mode, meal.remeasure): the bowl is measured again from over it before it is touched, whatever
+    skip_wrist_look says, and the look is checked (rammp_feeding/aimed_look.py, _aimed_bowl): the camera over the place
+    the far look measured, the bowl found within max_off_m of it, and whole in the picture -- re-centred on it and
+    measured once more where it was off-centre or cut by the picture's edge, refused where it still is."""
+    from rammp_feeding.scene_camera import skip_wrist_look
+    aimed = bool(aimed) and not plan and not reuse
     ws = scene.workspace()
     log.info("  the bowl at (%.3f, %.3f), table z %.3f (the first look: %s, %s)", *ws["bowl_xy"], ws["table_z"],
-             {"site": "where it is laid", "fork_look": "seen from fork_look",
+             {"site": "where it is laid", "fork_look": "seen from fork_look", "meal_look": "seen from the meal's look",
               "selection": "the tapped food container, as the tracker placed it"}.get(ws["source"], ws["source"]),
              ws["when"])
+    # A reading skip_wrist_look takes as the wrist camera's (fork_look's or the meal's look: its own depth on the bowl)
+    # is that before the first move as much as after it -- nothing is measured on the way. Taken after the move (as
+    # before), the move over the bowl was judged with the laid bowl's ruler error on that same measured top: Snorlax
+    # 2026-12-10 16:29, tip floor 0.300 = top 0.255 + 0.015 + bowl_centre_error_m 0.03 against the path's 0.299,
+    # refused five times; the same reading one move later would have had 0.010 (perception.wrist_bowl_error_m).
+    trusted = None
+    if not plan and not reuse and not remeasure and \
+            bool(cfg.get("perception.fork_look_bowl.trust_before_first_move", True)):
+        trusted = skip_wrist_look()
     first = lambda goal: arm.travel(goal, "to look at the bowl", go=not plan, tilt_cap=home_tilt_cap(arm.q()))  # noqa
     over_bowl(arm, first)
     if plan:
         return
-    if not reuse and skip_wrist_look() is None:
-        try:
-            refine(robot, arm)
-        except RuntimeError as e:
-            if "sees no bowl" not in str(e):
-                raise
-            import numpy as np
-            from rammp_feeding.arm import MoveError
-            T, R = arm.tool()
-            last_err = e
-            for shift, lbl in (([-0.06, 0.0, 0.06], "wider look at the bowl"),
-                               ([0.0, 0.0, 0.08], "higher look at the bowl"),
-                               ([-0.08, 0.0, 0.0], "closer look at the bowl")):
-                try:
-                    log.info("  no bowl in wrist view: shifting %s for a wider view", shift)
-                    arm.straight(T + np.array(shift, float), R, float(cfg.acquisition.over_speed_mps), lbl)
-                except MoveError:
-                    continue
-                try:
-                    refine(robot, arm)
-                    break
-                except RuntimeError as e2:
-                    if "sees no bowl" not in str(e2):
-                        raise
-                    last_err = e2
-            else:
-                raise last_err from None
+    if aimed:
+        _aimed_bowl(robot, arm, rescan=remeasure)
+    elif not reuse and trusted is None and (remeasure or skip_wrist_look() is None):
+        _refine_or_shift(robot, arm)
+    elif trusted is not None:                           # (nothing measured since the first move: food_detect_start
+        return                                          # for the same reading is where the arm is -- no second move)
     over_bowl(arm, lambda goal: arm.travel(goal, "to food_detect_start"))
+
+
+def _refine_or_shift(robot, arm, **kw) -> dict:
+    """scene_camera.refine from where the arm is; the wrist camera seeing no bowl: three small shifts of the same look
+    (wider, higher, closer), the bowl measured from the first that sees it. None does: refine's own refusal."""
+    from rammp_feeding.scene_camera import refine
+    try:
+        return refine(robot, arm, **kw)
+    except RuntimeError as e:
+        if "sees no bowl" not in str(e):
+            raise
+        import numpy as np
+        from rammp_feeding.arm import MoveError
+        T, R = arm.tool()
+        last_err = e
+        for shift, lbl in (([-0.06, 0.0, 0.06], "wider look at the bowl"),
+                           ([0.0, 0.0, 0.08], "higher look at the bowl"),
+                           ([-0.08, 0.0, 0.0], "closer look at the bowl")):
+            try:
+                log.info("  no bowl in wrist view: shifting %s for a wider view", shift)
+                arm.straight(T + np.array(shift, float), R, float(cfg.acquisition.over_speed_mps), lbl)
+            except MoveError:
+                continue
+            try:
+                return refine(robot, arm, **kw)
+            except RuntimeError as e2:
+                if "sees no bowl" not in str(e2):
+                    raise
+                last_err = e2
+        raise last_err from None
+
+
+def aimed_settings() -> dict:
+    """meal.remeasure: the bowl measured again from over it before each eat leg's first bite, the look checked."""
+    d = dict(use=True, max_off_m=0.10, recentre_m=0.03, edge_px=6.0)
+    d.update({k: v for k, v in dict(cfg.get("meal.remeasure", None) or {}).items() if v is not None})
+    return d
+
+
+MEASURED = ("meal_look", "fork_look", "selection")       # a first look that measured the bowl's place (not a guess)
+
+
+def _aimed_bowl(robot, arm, rescan: bool = False) -> dict:
+    """The bowl measured from over the place the far look gave it, the arm at the look detect's first move ended in.
+    Before a frame: the place projected into the picture from where the arm is -- its middle outside it is a wrong aim
+    (RuntimeError, nothing measured). Then scene_camera.refine with max_off_m (another bowl is not taken). Found more
+    than recentre_m from the far look's place, or cut by the picture's edge: the camera re-centred over what was
+    found and the bowl measured once more; still cut there: RuntimeError -- a part of a bowl is not measured as one.
+
+    max_off_m holds only against a place a look measured (MEASURED). Where the first look found no bowl and the place
+    is a guess (where it is laid, beside the holder), and at Re-scan bowl (rescan: the user says the bowl is not where
+    it was read), the nearest bowl is taken however far, as before -- re-centred on and measured again all the same."""
+    from rammp_feeding import aimed_look, record
+    from rammp_feeding.scene_camera import refine
+    A = aimed_settings()
+    ws = scene.workspace()
+    top = float(ws.get("bowl_top_z", ws["table_z"]))
+    radius = float(ws["bowl_radius"])
+    view = aimed_look.in_view(arm, robot.camera_model("camera").colour, [ws["bowl_xy"][0], ws["bowl_xy"][1], top], radius)
+    record.event("aimed_look", what="bowl", placed=[round(float(v), 4) for v in ws["bowl_xy"]], **view)
+    log.info("  the look over the bowl: its place (%.3f, %.3f) from %s is %s in the wrist camera's picture (%s px from "
+             "its centre, %.0f%% of its rim inside)", *ws["bowl_xy"], ws.get("source", "the first look"),
+             "whole" if view["whole"] else "in" if view["centre_in"] else "NOT", view["off_px"], 100 * view["frac"])
+    if not view["centre_in"]:
+        raise RuntimeError("the wrist camera is not over the bowl's place (%.3f, %.3f): not measured from here" % (
+            *ws["bowl_xy"],))
+    limit = float(A["max_off_m"] or 0.0)
+    held = ws.get("source") in MEASURED and not rescan and limit > 0       # (0: no limit)
+    if not held:
+        log.info("  the bowl's place is %s: the nearest bowl is taken however far (no max_off_m)",
+                 "asked to be read again (Re-scan bowl)" if rescan else
+                 "a guess (%s), not a look's measurement" % ws.get("source") if limit > 0 else "not limited (max_off_m 0)")
+    kw = dict(max_off_m=limit if held else None, edge_px=float(A["edge_px"]))
+    st = _refine_or_shift(robot, arm, **kw)
+    moved = float(st.get("refine_moved_mm", 0.0) or 0.0) / 1000.0
+    if st.get("refine_clipped") or moved > float(A["recentre_m"]):
+        log.info("  the bowl %s: re-centring the wrist camera over it and measuring it again",
+                 "is cut by the picture's edge" if st.get("refine_clipped") else
+                 "is %.0f mm from where the first look placed it" % (1000 * moved))
+        over_bowl(arm, lambda goal: arm.travel(goal, "re-centring over the bowl"))
+        st = refine(robot, arm, **kw)
+        record.event("aimed_look_again", what="bowl", clipped=bool(st.get("refine_clipped")),
+                     moved_mm=st.get("refine_moved_mm"))
+        if st.get("refine_clipped"):
+            raise RuntimeError("the wrist camera sees only part of the bowl, re-centred over it: not measured")
+    return st
 
 
 def over_bowl(arm, go) -> None:

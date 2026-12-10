@@ -52,7 +52,11 @@ for t in \
   tests/unit_ui_text.py \
   tests/unit_reply_retry.py \
   tests/unit_blue_rim.py \
-  tests/unit_fork_finder.py; do
+  tests/unit_meal.py \
+  tests/unit_meal_ui.py \
+  tests/unit_fork_finder.py \
+  tests/unit_meal_motion.py \
+  tests/unit_aimed_look.py; do
   n=$((n + 1))
   queue "u$n" "$t" "$PY" -W ignore "$t"
 done
@@ -62,6 +66,7 @@ for t in \
   tests/unit_wrist_view.py \
   tests/unit_fresh_bowl.py \
   tests/unit_selection.py \
+  tests/unit_meal_look.py \
   tests/unit_rank.py; do
   n=$((n + 1))
   queue "s$n" "[snorlax] $t" env RAMMP_TEST_SITE=snorlax "$PY" -W ignore "$t"

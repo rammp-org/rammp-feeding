@@ -6,7 +6,9 @@
 
 One node, a capability engine (`rammp-kitchen-capability-engines`' `CapabilityEngine`, engine id `feeding`). It
 registers with the orchestrator and moves the arm only in an action the orchestrator starts, at the user's request:
-a meal (the fork picked up, one bite each time the user taps Feed a bite, the fork put back), or the fork put back. Nothing moves when it starts, and nothing moves between actions.
+a meal (the fork picked up, one bite each time the user taps Feed a bite, the fork put back), the fork put back, or
+`meal_mode` (from 0.8.72): eating and drinking as one action, the drink's part run by the drinking engine at this
+action's request. Nothing moves when it starts, and nothing moves between actions.
 
 ## Publishes
 
@@ -15,6 +17,7 @@ a meal (the fork picked up, one bite each time the user taps Feed a bite, the fo
 | `/feeding/status` | `std_msgs/String` | 1 Hz and on change | Health: JSON `state` (idle, executing, paused), `action`, `instance_id`, `mode`, `registered`, `mock` |
 | `/tf_static` | `tf2_msgs/TFMessage` | latched | `arm_mount -> <scene camera link frame>`, our measured pose, only on a robot whose own `/tf_static` does not place the scene camera |
 | `/reset` | `std_msgs/Empty` | once per action | The planner's own world back, as each action ends |
+| `/rammp/drive_command` | `rammp_base_interfaces/DriveCommand` | every 0.5 s while asking | `meal_mode`'s base hold only (`meal.stick`): REQUEST_SHARED while its menu or a bite's piece choice selects with the stick, REQUEST_DISABLE as it lets go, REQUEST_ENABLE at Done (the stick centred). Fridge peering's base hold, ported (`rammp_feeding/stick.py`) |
 
 ## Subscribes
 
@@ -38,6 +41,14 @@ engine library, which waits its own 10 s (`STATE_WAIT_S`).
 | `/wrist_camera/color/image_raw`, `.../depth/image_rect_raw`, `.../color/camera_info` | `sensor_msgs/Image`, `CameraInfo` | yes | The wrist camera (topics: the selected camera profile) |
 | `/scene_camera/color/image_raw`, `.../depth/image_rect_raw`, `.../color/camera_info` | `sensor_msgs/Image`, `CameraInfo` | `start_meal` | The scene camera |
 
+For the node's life (made once at start, `meal.stick.use`; the stick is only read while the base is SHARED and ours):
+
+| Topic | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `/rammp/joystick/xy_twist` | `rammp_peripheral_interfaces/XYTwist` | no | The joystick, best effort: `meal_mode`'s menu and the bite's piece choice |
+| `/rammp/mib/status` | `rammp_base_interfaces/MibStatus` | no | The base's state (SHARED, IDLE, ENABLED), best effort |
+| `/base/control_status` | `rammp_common_interfaces/ControlStatus` | no | The base's token: still ours |
+
 ## Calls
 
 | Name | Type | Served by | Use |
@@ -48,7 +59,10 @@ engine library, which waits its own 10 s (`STATE_WAIT_S`).
 | `/rammp_curobo/set_world` | `rammp_curobo_interfaces/srv/SetWorld` | `planner` | Our world while an action plans: `planner.world_file`, read by the planner at `planner.world_file_in_planner` (the deployment: the robot's `curobo/task_worlds/feeding_world.yaml`, docs/porting.md section 4). Legacy path with `planner.world_via: file` |
 | `/rammp_curobo/update_scene` | `rammp_curobo_interfaces/srv/UpdateScene` (RAMMP-CuRobo 2.1) | `planner` | The same boxes with `planner.world_via: update_scene`, the default: the whole list each push (`replace`), in `arm_mount`, names prefixed `feeding_` but `pedestal`; no file, no mount. The planner's boot world stays beside them; `/reset` clears them |
 | `/perception/sam3/detect` | `rammp_perception_interfaces/srv/Detect` | `sam3` | Boxes and masks: the bowl and the food |
-| `/setpoint/gripper` | `rammp_arm_interfaces/msg/GripperSetpoint` | `arm` | the fork's pick and put-back only (`start_meal`, `finish_feeding`), through the engine library's `self.arm`, with the action's token |
+| `/setpoint/gripper` | `rammp_arm_interfaces/msg/GripperSetpoint` | `arm` | the fork's pick and put-back only (`start_meal`, `finish_feeding`, `meal_mode`), through the engine library's `self.arm`, with the action's token |
+| `/drinking/activate` | `rammp_orchestrator_interfaces/srv/Activate` | `drinking` | `meal_mode` only (`meal.drink.engine`; `""`: never): the chosen drink and the world state with the look's items in it, before each drink |
+| `/base/acquire_control`, `/base/release_control` | `rammp_common_interfaces/srv/AcquireControl`, `ReleaseControl` | the MIB's bridge | `meal_mode`'s base hold only (owner `feeding`): the base's token, not the arm's. Never `/acquire_control` or `/estop` |
+| `/drinking/execute_action` | `rammp_orchestrator_interfaces/action/ExecuteAction` | `drinking` | `meal_mode` only: the drink (`drink`; `give_sip` and `put_down_drink` where the cup is already held), with this action's token and `params_json` `{"meal": true}`, and for `drink` the look's measure of the chosen drink, `"drink": {xyz, frame, t, height_m, radius_m, label, how, instance_id}` (centre x, y and the top's z in `arm.base_frame`, z `null` for an item placed by its foot; `t` the look's time, epoch s): the drinking engine goes from the look's pose straight to it (its `drinking.meal_direct`) and searches as before where it refuses the measure; cancelled with ours |
 
 ## Force switches
 
@@ -146,14 +160,16 @@ default, and with both off every planned move is planned and timed as before. Ne
 Served under `/feeding/`, types from `rammp_orchestrator_interfaces`: `activate`, `execute_action`, `control`,
 `hibernate`; and `acquire_control`, `release_control` (`rammp_common_interfaces/srv/AcquireControl`,
 `ReleaseControl`). It registers through `/rammp_orchestrator/register_engine`. Activated by the perception classes
-`food container`, `food` and `fork` (the fork object it creates itself, below). Locks the `arm` and the `gripper`.
+`food container`, `food` and `fork` (the fork object it creates itself, below), and from 0.8.72 by `drink cup`, `cup`
+and `mug` (for `meal_mode` only: on a drink it offers nothing else). Locks the `arm` and the `gripper`.
 
 | Action | Label | Params | Result payload |
 | --- | --- | --- | --- |
 | `start_meal` | Start the meal | — | `bowl_xy_m`, `fork_instance_id`, `bites`, `bowl_empty` (the bowl ran out), `put_down`; `stopped_after` when the pick stopped part way |
 | `finish_feeding` | Put the fork back | — | `put_down`; `already_on_stand` when the fork's state says it is in its holder (nothing moved) |
+| `meal_mode` | Meal: eat and drink | — | `rounds`, `bites`, `drinks`, `sips`, `bowl_empty`, `put_down`, `items` (the last look's: role, label, score, xyz, radius, height, how it was placed) |
 
-Both need a stand to pick the fork from (`utensil.pick.use`). The orchestrator's current build labels each button
+`start_meal` and `finish_feeding` need a stand to pick the fork from (`utensil.pick.use`). The orchestrator's current build labels each button
 with the action id, not the label.
 
 **`start_meal`** is the whole meal as one action: the fork picked up, the bowl found (the scene camera, then the wrist
@@ -166,6 +182,113 @@ rather than scooping another. Done eating, or an empty bowl, puts the fork back.
 While the question waits, the node sends the orchestrator a progress item every `node.feed_wait_poll_s` (60 s),
 under its 120 s silence limit. With no UI to ask (standalone), the meal ends at the first question: the fork picked
 up, the bowl found, the fork put back.
+
+**`meal_mode`** (`rammp_feeding/meal.py`, `meal_look.py`, `meal.*` in `config/rammp.yaml`, from 0.8.72) is eating and
+drinking as one action, offered on a food container and on a drink (`drink cup`, `cup`, `mug`) alike. Not yet run on
+a robot.
+
+1. **The look.** The scene camera sees the bowl, the fork's holder and the drink in a line along the table and loses
+   the ones behind, so the meal's items come from the wrist camera instead. The empty gripper, fingers closed, travels
+   to the captured pose `meal_look` (`rammp capture meal_look`: high over the table, looking generally at the food's
+   container, all three in the image; not captured: `fork_look`, said in the log). There: one colour frame, the
+   per-pixel median of `meal.look.depth_frames` depth frames, and one SAM3 call with `meal.look.prompts` (the words
+   for the food's container, the fork's holder and a drink). Each detection is measured in `arm_mount` from the depth
+   on its mask above the table: its top, the middle of its top's extent, its radius. A mask with too little depth on
+   it (a can's sheen) is placed by where its foot meets the table. Detections within `meal.look.merge_m` are one
+   object, whose role is the best-scoring word's that its size fits (`meal.look.size_m`); whatever stands where the
+   last pick found the holder is the holder. An object further than `meal.look.max_range_m` (0.95 m) from the arm's
+   base is dropped: the far side of the table is not this meal's. The event `meal_look` and `meal_look.jpg` are in the run record.
+1. **The menu.** The look's picture (`meal_view.py`: each food and drink outlined in sparkling blue, the fork's holder
+   outlined plainly, the selected one glowing gold, labels and a title band; 720 x 720 on the overlay feed, drawn in a
+   worker process at `meal.view.rate_hz`) with **Eat**, **Have a drink** (one
+   button per drink where there are several: "Drink: the left soda can", left to right as in the picture), **Look again**, **Done** and Stop. A tap on a
+   drink or the food in the picture selects it (gold) and makes its button the default; a tap on the selected one is its
+   button. With the base held (below) the joystick selects too: left / right steps through the food and drinks in
+   picture order, held forward (`meal.stick.confirm_hold_s`, 0.8 s) presses the selected one's button, held back
+   (`exit_hold_s`, 1.5 s) is Done. The camera turns toward each new selection (`meal.tilt`, `meal_tilt.py`, as fridge
+   peering's twitch: 0.3 of the way, at most 4 deg, about the camera's centre, by feeding's IK; refused over 15 deg on
+   any joint; latest wins) and is back at the look's exact joints before any leg starts or the look is retaken. The default
+   alternates: Eat first, the drink after eating. Nothing tapped for `meal.idle_s` (10 min) ends the meal, the gripper empty.
+1. **Eat** is `start_meal`'s own sequence (the fork picked up, the bowl found, the bites one per tap, the fork put
+   back), with these differences. The bowl's first look is aimed from the meal's look, with a scene camera of our own
+   or without (`perception.scene.use`): its items stand in the world state the eat leg reads, as tracked objects
+   would (`meal_food_1`, `meal_fork_1`, `meal_drink_<n>`, in `arm_mount`). The bowl is the look's own measurement
+   (`meal.bowl_from_look`): its place and its measured top, which the bowl look trusts before its first move
+   (`perception.fork_look_bowl.trust_before_first_move`), so the tip floor over it uses the wrist camera's error.
+   **Both the bowl and the holder are measured again from close by before they are touched, from a look aimed at
+   the place the meal's look gave them** (`rammp_feeding/aimed_look.py`), never from a pose that only faces where
+   they once stood. The bowl (`meal.remeasure`, every eat leg, whatever `skip_wrist_look` says): the place is
+   projected into the wrist camera's picture from where the arm is before a frame is taken (its middle outside the
+   picture: refused, nothing measured); a bowl found more than `max_off_m` (10 cm) from the look's place is another
+   thing and not taken (against a place a look measured; a guessed place, or **Re-scan bowl**, takes the
+   nearest bowl however far, as before); one found more than `recentre_m` (3 cm) off, or cut by the picture's edge, has the camera
+   re-centred over it and is measured once more, and one still cut is refused. A refusal is the bowl look's
+   failure, as "sees no bowl" is.
+   The fork's pick goes from `meal_look` straight to a close look over the holder the look saw (`meal.pick_direct`,
+   `utensil.pick.near_look`), not up to `fork_look`. The opening is read there with the fork-holder model; an
+   opening more than `near_look.max_off_m` (8 cm) from where the look aims is not the holder. No opening from there:
+   a wider look from `wider_above_rim_m` (0.45 m) over the same place, and only then the captured `fork_look`, as
+   before (also when the close look's pose is out of reach or refused). The pick and
+   the put-back go nowhere near `feeding_start` (`meal.direct_moves`): after the put-back the arm goes from over the
+   empty holder straight back to `meal_look`, and the last look's items are kept: no SAM 3 again after a leg that
+  went well (the chair has not moved, the fork is back, the drink was set down where it stood). The look is taken
+  again at **Look again**, after a leg that failed, or once the chair was driven (`meal.look_after_leg: true`: after
+  every leg). An eat leg that fails with the gripper empty goes straight back to the menu with one line
+   saying what happened (`meal.leg_fail_to_menu`), not `start_meal`'s recovery panel. And, with a drink to give, the
+   between-bites question has **Have a drink** beside Done eating, which puts the fork back and goes straight to the
+   drink (several drinks: to the menu).
+1. **Drink** is the drinking engine's own action on its own node. Feeding ends its panel's goal (the UI holds one),
+   closes its arm client (the planner's own world back), calls `/drinking/activate` with the chosen drink and the
+   look's world state, and sends `/drinking/execute_action` (`drink`: the pick, the sips, the put-down) with this
+   action's token: the arm and the UI check the token, so the drinking engine moves the arm and asks its own questions
+   inside feeding's action. Its feedback is relayed as this action's progress (`drink_<phase>`); a cancel of ours
+   cancels it and waits up to `meal.drink.cancel_s` for it to stop. Stop on its panel stops the meal. Then the menu
+   again, Eat the default.
+
+**The chair stays put.** The point of the meal is that the food, the fork and the drink are all within the arm's reach
+from where the chair stands, so nothing in `meal_mode` asks for the chair to be moved once a leg has begun: none of
+`start_meal`'s chair line-ups opens inside it (the reach check before the pick, the wrist check at `fork_look`, Back to
+align on a failed pick). The food's reach is checked at the look instead (`start_meal`'s own reach map, the event
+`meal_reach`): out of reach, the menu has no Eat and says which way to move ("Move closer, about 5 cm, then tap Look
+again."), before anything is picked. Found out of reach later, the eat leg ends `bowl_out_of_reach` with the gripper
+empty (the fork put back first where it was held) and the menu says to move the food. Where the MIB's ground speed
+says the chair was driven since the look anyway (`utensil.pick.base_moved`, the put-back's own check), the next Eat or
+drink first looks at the table again: the look's places are in the arm's frame. Only the food's reach is checked at
+the look; the fork's pick and the drinking engine refuse an unreachable holder or cup with their own checks.
+
+**The joystick does not drive while it selects** (`rammp_feeding/stick.py`, fridge peering's `base_shared.SharedBase`
+ported): the menu takes the base's token (`/base/acquire_control`, owner `feeding`) and repeats DriveCommand
+REQUEST_SHARED until `/rammp/mib/status` says SHARED. In SHARED the MIB drives only on the token holder's setpoint (we
+send none) and broadcasts the stick on `/rammp/joystick/xy_twist`; the stick is read only while the base is SHARED,
+its status fresh and the token still ours, else the menu is taps and the panel only. One hold per meal: taken at the
+first menu where the stick may select (not before the meal's first leg with the food out of reach: the user must
+drive; found out of reach later before the first leg, driving is handed back), kept across the Eat and drink legs and
+the menus after, used by the bite's piece choice while it is ours, taken again at the next menu if it was lost. Let go
+once, at the action's end (`stick.end_meal` from `Feeding._execute`'s `finally`): Done waits for a centred stick (at
+most `meal.stick.hand_back_wait_s`, 10 s; Stop ends the wait), releases the token and ENABLEs (driving handed back;
+not centred in time: left IDLE and the Done notice says to turn driving on at the joystick's screen); a failure or a
+cancel releases it and DISABLEs (IDLE), as fridge peering exits. No MIB answering within
+`meal.stick.base.enter_timeout_s`: taps and the panel only, logged.
+
+**The bite's piece choice** (`piece_choice.py`, `node.wrist_view.choose_s`, 3 s; 0: none): after perceive, before the
+fork moves, the wrist view shows the pieces outlined blue, the engine's choice gold, a countdown at the picture's foot.
+A tap on a piece (or the stick left / right, in `meal_mode`) picks another and restarts the countdown; a tap on the
+gold one, the stick held forward or **This one** goes at once; nothing: the gold one when the countdown ends. Another
+piece is perceive's own candidate for it (no new look); acquire refuses one it cannot reach as it would the first.
+Classic acquisition only (`acquisition.sequence: poke` has its own planning and is unchanged).
+
+Started with the fork in the gripper, it goes on with the bites; with the cup in the gripper (drinking's
+`drink_state.json`), with `give_sip` then `put_down_drink`. A part that fails with the gripper empty (the fork not
+picked, the drink refused or not found) returns to the menu with what happened in its sentence; where the arm moved,
+the table is looked at again. A part that fails holding the fork or the cup fails the action as `start_meal` or
+drinking would, with the same way out (`finish_feeding`, `put_down_drink`); so does a drink the drinking engine will
+not take while the cup is in the gripper (`cup_held`, nothing moved): the fingers never open for the fork on a cup.
+A goal the drinking engine has not answered in `meal.drink.accept_s` is cancelled if it is accepted later. With no drinking engine answering, the menu says so and
+offers no drink. Mock: the menu once, nothing sent to drinking.
+
+Why the drink is not run in feeding's process: `rammp_drinking` rewrites the shared config when it loads
+(`drinking.delivery` over `delivery`, the planner's scene prefix) and keeps module state of its own, which in one
+process would change how the fork is delivered to the face. Its node stays in the manifest; `meal_mode` drives it.
 
 **Food on the fork** (`rammp_feeding/food_check.py`, `food_check.*` in `config/rammp.yaml`, **on by default**, from
 0.8.12). After an approach stop near the mouth, a refused presentation or no bite felt, with the arm back at
@@ -623,7 +746,7 @@ goals.
 | Path | Contents |
 | --- | --- |
 | `/config/local.yaml` | The site's settings |
-| `/config/{home,overlook,deliver,fork_look}.json` | Captured poses (and `utensil.pick.back_look.pose`'s, where set) |
+| `/config/{home,overlook,deliver,fork_look,meal_look}.json` | Captured poses (and `utensil.pick.back_look.pose`'s, where set); `meal_look`: `meal_mode`'s look, optional |
 | `/config/utensil_state.json` | Whether the gripper holds the fork, its seat on the stand, (`retrace_put_back`) the pick's path home, (`back_look`) the opening in the empty holder's lip's frame, where the firm hold put the fingers (`held_meal_at`) and (`held_check`) a fork found gone (`lost`) |
 | `/config/wrist_mount.json`, `/config/scene_extrinsic.json` | The calibrations (the scene camera's only where the robot does not place it) |
 | `/config/scene_state.json` | This meal's bowl and table |
