@@ -167,6 +167,12 @@ overlay feed, the same feed place_container shows its picker on. It is drawn in 
 - no words in the picture but the piece choice's countdown;
 - 800 x 500, framed on the bowl.
 
+**At the question between bites** (`acquisition.sequence: poke`, Snorlax's): the wrist view shows the pieces outlined
+in blue and the one the next bite goes for in gold. Tap another piece to make it the next (the panel says "Piece i of n
+outlined in gold"; one the arm cannot reach is refused and the old one stays), tap the gold one to feed. In meal mode
+the joystick works too: left or right steps through the pieces, hold forward to feed, hold back for Done eating (hints
+at the picture's foot). The buttons work as before.
+
 **Choosing another piece** (`node.wrist_view.choose_s`, 3 s; 0 turns it off): before the fork moves, a bar counts down
 at the picture's foot. Tap another piece to go for it (the countdown restarts), tap the gold one or **This one** to go
 at once, or wait. In meal mode the joystick works too: left or right steps, hold forward to go; the chair does not

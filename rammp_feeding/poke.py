@@ -399,6 +399,31 @@ class Prepared:
                  new_idx + 1, n, *chosen["piece"]["xy"])
         return (new_idx + 1, n)
 
+    def select_piece(self, k: int, target: dict | None = None) -> tuple[int, int]:
+        """The user's piece (a tap on it, the stick; bite_choice.py): candidate k of the current scan (its rank index;
+        zero extra SAM3 calls) planned and pre-checked exactly as next_piece plans one, then the target, its ring on
+        the wrist view. target: the scan k was read from (another since: refused). -> (1-based index, total).
+        MoveError (the plan refused, or no such piece): nothing changed -- the previous target stays."""
+        with self._lock:
+            tgt = self.target
+        if tgt is None or (target is not None and target is not tgt):
+            raise MoveError("the pieces were looked at again meanwhile")
+        cands = tgt.get("_candidates") or [tgt]
+        n = len(cands)
+        if not 0 <= int(k) < n:
+            raise MoveError("no piece %d of %d" % (int(k) + 1, n))
+        cand = cands[int(k)]
+        p = plan(self.robot, self.arm, cand, list(self.arm.q()))      # (MoveError: refused, nothing kept)
+        with self._lock:
+            if self._quit.is_set() or self.target is not tgt:
+                raise MoveError("the question was answered, or the pieces looked at again, meanwhile")
+            self.plan, self.cand_idx, self.rc, self.why, self.error = p, int(k), 0, None, None
+            self.plans += 1
+            if self.view is not None:
+                self.view.aim(cand, ring=True)
+        log.info("  poke: user chose piece %d of %d at (%.3f, %.3f)", int(k) + 1, n, *cand["piece"]["xy"])
+        return int(k) + 1, n
+
     def _loop(self) -> None:
         self.once()
         every = float(K("redetect_s", 2.0))

@@ -55,6 +55,12 @@ DEFAULTS = dict(use=True, topic="/rammp/joystick/xy_twist", timeout_s=0.25, fire
 SELECT, CONFIRM, EXIT = "select", "confirm", "exit"
 
 
+def is_cancel(e: BaseException) -> bool:
+    """capability_engine's Cancelled (an Exception subclass: a bare `except Exception` swallows a Stop) -- by name, so
+    the tests' stand-in counts too."""
+    return any(c.__name__ == "Cancelled" for c in type(e).__mro__)
+
+
 def S() -> dict:
     """meal.stick, read afresh, over DEFAULTS."""
     from rammp_feeding.config import cfg

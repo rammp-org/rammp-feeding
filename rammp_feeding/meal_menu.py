@@ -180,7 +180,8 @@ class Menu:
     @staticmethod
     def usable(ui) -> bool:
         """Whether this UI can be polled one event at a time (capability_ui's RunUI: _wait, send)."""
-        return callable(getattr(ui, "_wait", None)) and callable(getattr(ui, "send", None))
+        return callable(getattr(type(ui), "_wait", None)) and callable(getattr(ui, "send", None))   # (a class's
+        # own: never a MagicMock's made-up attribute)
 
     # ---- the picture (the view's thread: _Still's draw)
     def frame(self):

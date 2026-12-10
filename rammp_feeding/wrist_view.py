@@ -77,7 +77,7 @@ class WristView:
         self._panel = threading.Lock()                         # (close() waits for a panel text in flight)
         self._lock = threading.Lock()
         self._state = dict(caption=LOOKING, target=None, q0=None, pieces=None, down=False, shapes=None, masks=None,
-                           chosen=None, choose=None)
+                           chosen=None, choose=None, foot=None)
         self._box = None                                       # (the last frame's source box: piece_at's mapping)
         self._t0 = time.monotonic()
         self._want_shown, self._is_shown = False, False
@@ -95,7 +95,7 @@ class WristView:
         """Finding the food: the live view, shown."""
         with self._lock:
             self._state.update(caption=LOOKING, target=None, pieces=None, q0=None, down=False, shapes=None, masks=None,
-                               chosen=None, choose=None)
+                               chosen=None, choose=None, foot=None)
             self._said = LOOKING
             self._want_shown = True
         self._wake.set()
@@ -132,6 +132,13 @@ class WristView:
         no countdown."""
         with self._lock:
             self._state["choose"] = None if fraction is None else (float(fraction), str(text))
+        self._wake.set()
+
+    def foot(self, hints=(), countdown=None) -> None:
+        """The stick's hints (or a hold's countdown: (text, fraction)) in a band at the picture's foot, while the bite's
+        question takes the stick (bite_choice.py); () and None: none."""
+        with self._lock:
+            self._state["foot"] = (tuple(hints), countdown) if hints or countdown is not None else None
         self._wake.set()
 
     def piece_at(self, tap_point, image_size) -> int | None:
@@ -259,7 +266,7 @@ class WristView:
         drawn = False
         if still and shapes and s.get("masks") and s["masks"][0].shape == im.shape[:2]:
             out = np.array(out)                                # (the camera where perceive saw the pieces: outlines)
-            drawn = self._outlines(out, box, (W, H), shapes, s.get("chosen"), s.get("choose"))
+            drawn = self._outlines(out, box, (W, H), shapes, s.get("chosen"), s.get("choose"), s.get("foot"))
             out = Image.fromarray(out)
         if tgt is not None and s.get("ring", True) and not drawn:   # the ring: a circle on the piece's top, projected
             a = np.linspace(0.0, 2 * np.pi, 72)
@@ -272,7 +279,7 @@ class WristView:
                 ImageDraw.Draw(out).line(pts, fill=RING, width=RING_W, joint="curve")
         return np.asarray(out)
 
-    def _outlines(self, out: np.ndarray, box, src, shapes, chosen, choose) -> bool:
+    def _outlines(self, out: np.ndarray, box, src, shapes, chosen, choose, foot=None) -> bool:
         """The pieces outlined on the frame (meal_view.Outlines: blue, the chosen one gold), the choice's countdown
         under them. True when drawn."""
         from rammp_feeding import meal_view
@@ -285,8 +292,10 @@ class WristView:
         k = chosen if chosen is not None and 0 <= int(chosen) < len(shapes) else None
         c = Canvas(out, False)
         meal_view.Outlines(shapes=tuple(shapes), selected=k, t=time.monotonic() - self._t0, width=4.0,
-                           show_labels=False, sparkle=choose is not None).draw(c, layout)
-        if choose is not None:
+                           show_labels=False, sparkle=choose is not None or foot is not None).draw(c, layout)
+        if foot is not None:
+            meal_view.FootBand(foot[0], foot[1]).draw(c, layout)
+        elif choose is not None:
             ProgressBar(float(choose[0]), str(choose[1]), place=IMAGE).draw(c, layout)
         return True
 

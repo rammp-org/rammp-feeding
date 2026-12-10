@@ -420,6 +420,8 @@ class Meal:
                     if not tilter.start():
                         tilter = None
                 except Exception as e:  # noqa: BLE001
+                    if stick.is_cancel(e):
+                        raise
                     log.info("  [meal_mode] no tilt toward the items (%s: %s)", type(e).__name__, e)
                     if tilter is not None:
                         tilter.stop()
@@ -434,6 +436,8 @@ class Meal:
         except Exception as e:  # noqa: BLE001
             if tilter is not None:
                 tilter.stop()
+            if stick.is_cancel(e):
+                raise
             log.warning("  [meal_mode] the menu's picture and joystick are off (%s: %s): today's menu",
                         type(e).__name__, e)
             return None

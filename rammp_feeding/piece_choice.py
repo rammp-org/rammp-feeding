@@ -149,15 +149,17 @@ def run(engine, view, target: dict) -> dict:
         return target
     ui, ctx = run_ui
     cands = target.get("_candidates") or []
-    if len(cands) < 2 or not (callable(getattr(ui, "_wait", None)) and callable(getattr(ui, "send", None))):
+    if len(cands) < 2 or not (callable(getattr(type(ui), "_wait", None)) and callable(getattr(ui, "send", None))):
         return target
     if not callable(getattr(view, "piece_at", None)):
         return target
     from rammp_feeding import record
     hold = getattr(engine, "_meal_hold", None) if getattr(engine, "_in_meal", False) else None
-    try:                                                     # (capability_engine's Cancelled: a BaseException)
+    try:
         return Window(ui, view, target, seconds, hold=hold, P=stick.S(), record_event=record.event).run()
     except Exception as e:  # noqa: BLE001        (the engine's own choice: the bite goes on)
+        if stick.is_cancel(e):                               # (Cancelled is an Exception: Stop goes through)
+            raise
         log.warning("  piece choice: skipped (%s: %s); the engine's piece", type(e).__name__, e)
         return target
     finally:

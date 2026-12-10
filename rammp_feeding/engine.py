@@ -1131,7 +1131,7 @@ class Feeding(CapabilityEngine):
                 buttons = buttons[:-1] + [MEAL_DRINK_BUTTON, buttons[-1]]
             buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
             self._prepare(robot, arm)                            # (acquisition.sequence poke: planned meanwhile)
-            tapped = ui.ask(text, buttons, timeout_s=poll_s)
+            tapped, chose_note = self._bite_question(ui, text, buttons, poll_s)   # (taps on the pieces, the stick)
             if tapped == OTHER_PIECE_BUTTON["button_id"]:
                 record.event("bite_choice", button=tapped, default=default, ended=ended, food_check=food,
                              holding=getattr(self, "_holding", None), bites=bites)
@@ -1148,7 +1148,7 @@ class Feeding(CapabilityEngine):
                 else:
                     piece_note = "No other piece in view right now. Tap Re-scan bowl or try feeding."
                 continue
-            piece_note = None
+            piece_note = chose_note if tapped is None and chose_note else None   # (a piece chosen: its sentence kept)
             if tapped in (FINISH_BUTTON["button_id"], SAME_BUTTON["button_id"], RESCAN_BOWL_BUTTON["button_id"],
                           MEAL_DRINK_BUTTON["button_id"]):
                 self._unprepare()                                # (no new piece: the plan and its view dropped)
@@ -1717,6 +1717,15 @@ class Feeding(CapabilityEngine):
             return True
         tries.stabbed()
         return False
+
+    def _bite_question(self, ui, text: str, buttons: list, timeout_s: float):
+        """The question between bites, asked -> (the button id or None, the panel's sentence after a piece chosen on
+        the picture, "" none): bite_choice.py (a tap on a piece, the stick in meal_mode); without a pollable UI, as
+        RunUI.ask always asked it."""
+        from rammp_feeding import bite_choice
+        if not bite_choice.Question.usable(ui):
+            return ui.ask(text, buttons, timeout_s=timeout_s), ""
+        return bite_choice.ask(self, ui, text, buttons, timeout_s)
 
     def _prepare(self, robot, arm) -> None:
         """acquisition.sequence poke: while the question is on the screen, the next piece found and its poke planned

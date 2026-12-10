@@ -873,5 +873,138 @@ class ThePieceWindowsBase(unittest.TestCase):
         self.assertEqual(ns.base.calls, ["enter"])                # (nothing taken or let go by the window)
 
 
+# ------------------------------------------------------------------ the question between bites (bite_choice.py)
+class Cancelled(Exception):
+    """capability_engine's (an Exception subclass), as the tests stand it in."""
+
+
+class FakePrep:
+    """poke.Prepared's surface for the question: target (its _candidates), cand_idx, select_piece."""
+
+    def __init__(self, n=3, refuse=()):
+        self.target, self.cand_idx, self.refuse, self.asked = target_with(n), 0, set(refuse), []
+
+    def select_piece(self, k, target=None):
+        self.asked.append(k)
+        if target is not None and target is not self.target:
+            raise RuntimeError("looked at again")
+        if k in self.refuse:
+            from rammp_feeding.arm import MoveError
+            raise MoveError("no IK solution at the piece")
+        self.cand_idx = k
+        return k + 1, len(self.target["_candidates"])
+
+
+class FootView(FakeView):
+    def __init__(self, n):
+        super().__init__(n)
+        self.feet = []
+
+    def foot(self, hints=(), countdown=None):
+        self.feet.append((tuple(hints), countdown))
+
+
+QBUTTONS = [{"button_id": "feed", "label": "Feed a bite"}, {"button_id": "other_piece", "label": "Different piece"},
+            {"button_id": "rescan_bowl", "label": "Re-scan bowl"}, {"button_id": "finish", "label": "Done eating"}]
+
+
+class TheBiteQuestion(unittest.TestCase):
+    def q(self, hold=None, prep=None, view=None):
+        from rammp_feeding import bite_choice
+        clk = Clock()
+        ui = FakeUI()
+        prep = prep or FakePrep()
+        view = view or FootView(3)
+        return bite_choice.Question(ui, prep=prep, view=view, hold=hold, P=P, clock=clk, sleep=clk.sleep), ui, \
+            prep, view
+
+    def tap(self, view, at, k):
+        view.tap_hits[at] = k
+        return {"tap_point": list(at), "image_size": [800, 500]}
+
+    def test_a_tap_on_a_piece_makes_it_the_target_a_tap_on_the_gold_one_feeds(self):
+        q, ui, prep, view = self.q()
+        ui.events = [None, self.tap(view, (10.0, 10.0), 2), None, self.tap(view, (10.0, 10.0), 2)]
+        self.assertEqual(q.ask("Feed?", QBUTTONS, 60.0), "feed")
+        self.assertEqual((prep.asked, prep.cand_idx), ([2], 2))
+        self.assertIn("Piece 3 of 3 outlined in gold", ui.sent[-1][0])        # (the panel follows the selection)
+        self.assertEqual(ui.sent[-1][1], ["feed", "other_piece", "rescan_bowl", "finish", "stop"])
+        self.assertIn("Piece 3 of 3", q.note)
+
+    def test_a_tap_on_nothing_does_nothing(self):
+        q, ui, prep, view = self.q()
+        ui.events = [None, {"tap_point": [1.0, 1.0], "image_size": [800, 500]}]
+        self.assertIsNone(q.ask("Feed?", QBUTTONS, 2.0))
+        self.assertEqual((prep.asked, prep.cand_idx, len(ui.sent)), ([], 0, 1))
+
+    def test_buttons_unchanged(self):
+        for b in ("feed", "other_piece", "rescan_bowl", "finish"):
+            q, ui, prep, view = self.q()
+            ui.events = [None, b]
+            self.assertEqual(q.ask("Feed?", QBUTTONS, 60.0), b)
+
+    def test_a_refused_piece_keeps_the_old_target_and_says_so(self):
+        q, ui, prep, view = self.q(prep=FakePrep(refuse={1}))
+        ui.events = [self.tap(view, (5.0, 5.0), 1)]
+        self.assertIsNone(q.ask("Feed?", QBUTTONS, 1.0))
+        self.assertEqual((prep.asked, prep.cand_idx), ([1], 0))
+        self.assertIn("can't be reached", ui.sent[-1][0])
+        self.assertIn("Still piece 1 of 3", ui.sent[-1][0])
+        self.assertEqual(q.choice.selected, 0)
+
+    def test_the_stick_steps_feeds_and_ends_only_while_the_hold_is_ours(self):
+        centred = [(0.0, 0.0)] * 20
+        flick = [(-0.9, 0.0)] * 3 + [(0.0, 0.0)] * 10                # (target 0 is the rightmost: left is piece 1)
+        q, ui, prep, view = self.q(hold=FakeHold(centred + flick + [(0.0, 0.95)] * 30))
+        self.assertEqual(q.ask("Feed?", QBUTTONS, 60.0), "feed")
+        self.assertEqual((prep.asked, prep.cand_idx), ([1], 1))
+        self.assertIn("Joystick", ui.sent[0][0])
+        self.assertIn(("< > piece", "hold ^ feed", "hold v done"), [h for h, _ in view.feet])
+        self.assertTrue(any(c is not None and c[0] == "Hold ^ to feed" for _, c in view.feet))
+        self.assertEqual(view.feet[-1], ((), None))                  # (cleared as the question ends)
+        q, ui, prep, view = self.q(hold=FakeHold(centred + [(0.0, -0.95)] * 60))
+        self.assertEqual(q.ask("Feed?", QBUTTONS, 60.0), "finish")
+        for hold in (None, FakeHold(centred + [(0.0, 0.95)] * 60, ours=False)):   # (no hold: plain start_meal)
+            q, ui, prep, view = self.q(hold=hold)
+            self.assertIsNone(q.ask("Feed?", QBUTTONS, 4.0))
+            self.assertEqual(prep.asked, [])
+            self.assertIn("Tap a piece", ui.sent[0][0])
+
+    def test_a_stick_held_as_the_question_opens_never_fires(self):
+        q, ui, prep, view = self.q(hold=FakeHold([(0.0, 0.95)] * 80 + [(0.9, 0.0)] * 40))
+        self.assertIsNone(q.ask("Feed?", QBUTTONS, 5.0))
+        self.assertEqual(prep.asked, [])
+
+    def test_cancelled_passes_through(self):
+        q, ui, prep, view = self.q()
+        ui.events = [lambda: (_ for _ in ()).throw(Cancelled())]       # (Stop on the question)
+        with self.assertRaises(Cancelled):
+            q.ask("Feed?", QBUTTONS, 60.0)
+        prep = FakePrep()
+        prep.select_piece = mock.MagicMock(side_effect=Cancelled())
+        q, ui, prep, view = self.q(prep=prep)
+        ui.events = [self.tap(view, (3.0, 3.0), 2)]
+        with self.assertRaises(Cancelled):
+            q.ask("Feed?", QBUTTONS, 60.0)
+
+    def test_the_classic_window_lets_a_stop_through(self):
+        class E:
+            _in_meal = False
+            _meal_hold = None
+            _run_ui = (FakeUI(), Ctx())
+        with mock.patch.object(piece_choice.Window, "run", side_effect=Cancelled()):
+            with self.assertRaises(Cancelled):
+                piece_choice.run(E(), FakeView(3), target_with())
+
+    def test_asked_as_before_without_a_pollable_ui(self):
+        from rammp_feeding import bite_choice
+        ui = mock.MagicMock()                                         # (a made-up _wait is not RunUI's)
+        ui.ask.return_value = "feed"
+        self.assertFalse(bite_choice.Question.usable(ui))
+        self.assertTrue(bite_choice.Question.usable(FakeUI()))
+        self.assertEqual(bite_choice.Question(ui, prep=FakePrep()).ask("Feed?", QBUTTONS, 60.0), "feed")
+        ui.ask.assert_called_once()
+        ui._wait.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

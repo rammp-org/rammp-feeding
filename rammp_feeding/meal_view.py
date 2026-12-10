@@ -213,6 +213,27 @@ class Outlines:
             canvas.pill(self.labels[idx[k]], x0, y0, px, fill, ink)
 
 
+@dataclass(frozen=True)
+class FootBand:
+    """A slate band along the image's foot (the wrist view: no info band of its own) with the stick's hints, or a
+    hold's countdown filling it yellow: (text, fraction), as the menu's info band draws them."""
+
+    hints: tuple = ()
+    countdown: tuple | None = None
+    z: float = Z_LAYER + 1
+
+    def draw(self, canvas, layout) -> None:
+        if not self.hints and self.countdown is None:
+            return
+        x0, y0, x1, y1 = layout.area
+        h = canvas.px(60)
+        canvas.fill(x0, y1 - h, x1, y1, style.BAND)
+        if self.countdown is not None:
+            canvas.countdown(str(self.countdown[0]), float(self.countdown[1]), y1 - h, y1, px=30)
+        else:
+            canvas.hints(tuple(self.hints), y1 - h, y1, px=30)
+
+
 def crop_round(boxes, w: int, h: int, margin: float = 0.15, min_px: float = 40.0):
     """The source region round every box, grown by margin of its size (at least min_px each way): the picture zoomed
     onto the meal's items (render() widens it to the panel's shape)."""

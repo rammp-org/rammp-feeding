@@ -254,6 +254,62 @@ class Contract(unittest.TestCase):
         bv, bu = np.nonzero(bowl)
         self.assertGreater(((bu >= x0) & (bu <= x1) & (bv >= y0) & (bv <= y1)).mean(), 0.97)
 
+    def test_the_bite_question_a_tap_on_a_piece_makes_it_the_target(self):
+        from rammp_feeding import bite_choice
+        from rammp_feeding.ramms_ui_tools import style
+        masks = [r["d"].mask for r in self.ranked]
+        bowl = U.load(NAME)[4]
+        cands = [dict(piece=dict(r["g"], box=r["d"].box), _view=perception.View(self.q, masks, k, bowl))
+                 for k, r in enumerate(self.ranked)]
+        tgt = dict(cands[0], _candidates=cands)
+
+        class Prep:                                                  # (poke.Prepared's surface)
+            target, cand_idx, asked = tgt, 0, []
+
+            def select_piece(self, k, target=None):
+                self.asked.append(k)
+                self.cand_idx = k
+                v.aim(cands[k], ring=True)
+                return k + 1, len(cands)
+        v = wrist_view.WristView(FakeRunUI(), Bot(self.rgb, self.q), self.arm, start=False)
+        self.addCleanup(v.close)
+        v.aim(cands[0], ring=True)
+        with v._lock:
+            s = dict(v._state)
+        v.draw(self.rgb, self.q, s)                                  # (the frame the user sees: its box kept)
+        x0, y0, x1, y1 = v._box
+        k = len(masks) - 1                                           # (a piece no other mask covers, at a pixel)
+        others = np.logical_or.reduce([m for i, m in enumerate(masks) if i != k])
+        vv, uu = np.nonzero(masks[k] & ~others)
+        j = len(uu) // 2
+        tap = [(uu[j] - x0) * 800 / (x1 - x0), (vv[j] - y0) * 500 / (y1 - y0)]
+
+        class UI:
+            def __init__(self):
+                self.events, self.sent = [{"tap_point": tap, "image_size": [800, 500]}, None,
+                                          {"tap_point": tap, "image_size": [800, 500]}], []
+
+            def send(self, message, buttons, **kw):
+                self.sent.append(message)
+
+            def _wait(self, wanted, timeout_s, on_tap=None, raise_on_cancel=True, on_image_tap=None):
+                e = self.events.pop(0) if self.events else None
+                if isinstance(e, dict):
+                    on_image_tap(e)
+                    return None
+                return e
+        prep = Prep()
+        buttons = [{"button_id": "new", "label": "New bite"}, {"button_id": "finish", "label": "Done eating"}]
+        got = bite_choice.Question(UI(), prep=prep, view=v, sleep=lambda s: None).ask("Again?", buttons, 30.0)
+        self.assertEqual((prep.asked, got), ([k], "new"))            # (the tap chose it; a second tap fed)
+        with v._lock:
+            s = dict(v._state)
+        out = v.draw(self.rgb, self.q, s)
+        sh = np.asarray(Image.fromarray(masks[k]).resize((800, 500), Image.NEAREST, box=v._box))
+        ys, xs = np.nonzero(sh)
+        roi = out[max(0, ys.min() - 8):ys.max() + 8, max(0, xs.min() - 8):xs.max() + 8].astype(int)
+        self.assertGreater((np.abs(roi - np.array(style.ROLE_SELECTED)).max(-1) < 40).sum(), 30)   # (now gold)
+
     def test_over_then_down(self):
         v = wrist_view.WristView(FakeRunUI(), Bot(self.rgb, self.q), self.arm, start=False)
         self.addCleanup(v.close)
