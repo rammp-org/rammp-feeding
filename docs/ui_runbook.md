@@ -52,7 +52,7 @@ action. The orchestrator's current build labels buttons with the action id, not 
 | `start_meal` | Start the meal | The whole meal: picks up the fork (about 30 s), finds the bowl, then asks between bites. Offered only when the gripper holds nothing. |
 | `finish_feeding` | Put the fork back | Hangs the fork back in its holder. This is the way out after a Stop or a failure that left the fork in the gripper. With the fork already in its holder, nothing moves. From near the user it first moves back over the bowl the way it came; the failure panel says so ("The fork is still in the gripper, near you. Put the fork back: the arm moves back over the bowl, then returns the fork to its holder."). |
 | `open_box` | Open the container | Box opening's. Hidden while the gripper holds the fork. |
-| `meal_mode` | Meal: eat and drink | Eating and drinking in one go (below). Also the one button feeding adds to a drink's panel (`drink cup`, `cup`, `mug`), beside drinking's own. |
+| `meal_mode` | Eat and drink | Eating and drinking in one go (below). Also the one button feeding adds to a drink's panel (`drink cup`, `cup`, `mug`), beside drinking's own. |
 
 During `start_meal` the panel shows the step ("Picking up the fork", "Finding the bowl", "Picking up the food",
 "Waiting for an open mouth", ...) with **Stop**. Between bites it asks:

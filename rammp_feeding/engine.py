@@ -2131,7 +2131,7 @@ class Feeding(CapabilityEngine):
                 return {"bowl_xy_m": [0.45, 0.0], "fork_instance_id": fork_id, "bites": bites, "put_down": True}
             if action_id == "meal_mode":                     # (the menu once, then done: nothing moves, no drink sent)
                 from rammp_feeding import meal
-                ui.ask("Eat or drink, or done? (mock)", [meal.EAT_BUTTON, meal.DRINK_BUTTON, meal.DONE_BUTTON],
+                ui.ask("Eat, drink, or done? (mock)", [meal.EAT_BUTTON, meal.DRINK_BUTTON, meal.DONE_BUTTON],
                        timeout_s=5.0)
                 return {"bites": 0, "drinks": 0, "sips": 0, "rounds": 0, "put_down": True}
             self._meal = False

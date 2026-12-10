@@ -381,7 +381,7 @@ acquisition:
   poke:                         # acquisition.sequence poke
     fast_mps: 0.12              # down at this ...
     slow_mps: 0.08              # ... to slow_zone_m above the floor bound, this from there: crisp pierce into firm food
-    slow_zone_m: 0.025          # stops it within ~2.5 mm at 0.03 (the observer's 25-40 ms and trip_samples' 40 ms),
+    slow_zone_m: 0.025          # stops within ~5-6 mm at 0.08 m/s (speed x 25-40 ms observer + 40 ms trip_samples),
                                 # ~10 mm at 0.12 -- a table 15 mm higher than the site's still met slowly
     ease_m: 0.010               # the change of speed, a smoothstep this long
     ramp_m: 0.030               # from ramp_start_frac of the speed up to it (and the rise's in and out)
