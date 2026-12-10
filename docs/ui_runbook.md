@@ -96,7 +96,11 @@ bowl, the fork's holder and the drink all in its image (without it the look is t
 only where it stands in that view).
 
 Tap the food container or the drink, then `meal_mode`. The arm rises to its look (a few seconds) and the panel shows
-what the wrist camera found, tinted, with:
+what the wrist camera found: the food and each drink outlined in sparkling blue, the fork's holder outlined plainly,
+the selected one glowing gold. Choose by tapping the picture (a tap selects, a tap on the gold one goes), by the panel's
+buttons, or by the joystick once the panel says "Joystick: ...": left or right to step, hold forward to go, hold back
+for Done. While the joystick selects, the chair does not drive. The camera turns slightly toward each selection.
+The buttons:
 
 - **Eat**: the meal as `start_meal` runs it. Between bites, **Have a drink** puts the fork back and fetches the drink.
 - **Have a drink** (several drinks: one button each, or tap one in the picture): the drinking engine's panels take
@@ -107,7 +111,12 @@ what the wrist camera found, tinted, with:
 - The chair is positioned before the meal, with the food, the fork and the drink all within the arm's reach, and
   stays there. With the food out of reach the menu has no **Eat** and says which way to move; nothing asks for the
   chair to be moved once eating has begun.
-- **Done**: ends the meal. The gripper is empty at the menu, so nothing is left to put back.
+- **Done**: ends the meal. The gripper is empty at the menu, so nothing is left to put back. "Let go of the joystick
+  to drive." means driving comes back once the stick is centred.
+- After **Eat** or a drink the chair stays still (the base is left IDLE): re-enable driving at the HMI after the meal
+  if Done did not hand it back.
+- With the food out of reach before the first leg, the joystick still drives (the menu is taps only) so the user can
+  move closer.
 
 The sentence says what was found ("I can see the food, the fork and a drink."). "I can't see a drink." or "No drink
 for now: the drinking engine is not running." means the drink button is missing for that reason. A part that ends
@@ -151,15 +160,20 @@ From 0.8.18 the engine also no longer loses its panel when the bridge refuses th
 ## What the fork is going for (the wrist view)
 
 From 0.8.21, while a bite is found and picked up, the screen opens the wrist camera's view. It uses the bridge's engine
-overlay feed, the same feed place_container shows its picker on. From 0.8.22 it is drawn the way that picker is drawn:
-- the pieces SAM3 found tinted its green (RGB 40, 220, 90 at 0.45);
-- where the fork goes ringed in its yellow (RGB 255, 230, 60, 3 px);
-- no words in the picture;
+overlay feed, the same feed place_container shows its picker on. It is drawn in RAMMS's look:
+- the pieces SAM3 found outlined in blue, the one the fork goes for in gold;
+- once the camera moves, a gold ring on the landing point;
+- no words in the picture but the piece choice's countdown;
 - 800 x 500, framed on the bowl.
+
+**Choosing another piece** (`node.wrist_view.choose_s`, 3 s; 0 turns it off): before the fork moves, a bar counts down
+at the picture's foot. Tap another piece to go for it (the countdown restarts), tap the gold one or **This one** to go
+at once, or wait. In meal mode the joystick works too: left or right steps, hold forward to go; the chair does not
+drive meanwhile and stays still after.
 
 The words are on the panel, as the step text:
 - **Looking for the food**: the live view.
-- **Going for this piece**: the pieces tinted, the yellow ring on the chosen one.
+- **Going for this piece**: the pieces outlined, the chosen one gold (and the choice's countdown).
 - **Over the piece**, then **Picking it up**: the ring stays on the landing point as the arm moves, framed round it.
 
 The feed closes before the arm swings to the user. Switches (`node.wrist_view`): `use: false` turns the view off and
