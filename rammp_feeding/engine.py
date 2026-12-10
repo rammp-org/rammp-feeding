@@ -677,10 +677,17 @@ class Feeding(CapabilityEngine):
         start_meal (both ends) and finish_feeding (put-down only)."""
         from rammp_feeding import fork
         if action_id == "pick_up_fork":
-            near = getattr(self, "_meal_holder", None) if getattr(self, "_in_meal", False) else None
+            in_meal = getattr(self, "_in_meal", False)
+            near = getattr(self, "_meal_holder", None) if in_meal else None
             return fork.pick_up(robot, arm, self._gripper(), step, fork.record_dir("pick_fork"),
-                                home=fork.then_home(), check_bowl=check_bowl, near=near)
-        return fork.put_down(robot, arm, self._gripper(), step, visual=visual)
+                                home=fork.then_home() and not self._meal_direct(), check_bowl=check_bowl, near=near)
+        return fork.put_down(robot, arm, self._gripper(), step, visual=visual, home=not self._meal_direct())
+
+    def _meal_direct(self) -> bool:
+        """meal_mode with meal.direct_moves (on): the fork's pick and put-back go to and from the meal's look's side
+        of the table without the move home (the arm returns to meal_look after the leg, Meal.run)."""
+        from rammp_feeding.config import cfg
+        return bool(getattr(self, "_in_meal", False)) and bool(cfg.get("meal.direct_moves", True))
 
     def _gripper(self):
         """The gripper through self.arm (its commands carry the action's token): fork.Gripper."""

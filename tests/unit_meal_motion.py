@@ -334,5 +334,23 @@ class NearLook(unittest.TestCase):
             self.assertEqual(len(moved), want, (at, key))
 
 
+class PutDownHome(unittest.TestCase):
+    def run_put(self, home):
+        homes = []
+        with mock.patch.object(fork, "need", lambda: None), mock.patch.object(fork, "holding", lambda: True), \
+                mock.patch.object(fork, "check_held", lambda *a, **k: None), \
+                mock.patch.object(fork, "recover", lambda *a: None), \
+                mock.patch.object(fork, "_steps", lambda *a: "up"), \
+                mock.patch.object(fork, "_home", lambda *a: homes.append(1)):
+            got = fork.put_down(None, None, fork.Gripper(lambda *a: None, lambda: None), home=home)
+        return got, homes
+
+    def test_the_meals_put_back_ends_over_the_holder(self):
+        got, homes = self.run_put(False)
+        self.assertEqual((got, homes), ({"put_down": True, "home": False}, []))
+        got, homes = self.run_put(True)
+        self.assertEqual((got, homes), ({"put_down": True}, [1]))
+
+
 if __name__ == "__main__":
     unittest.main()

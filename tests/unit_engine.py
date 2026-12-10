@@ -1785,6 +1785,39 @@ class CupHeld(unittest.TestCase):
         self.assertFalse(engine.cup_held())
 
 
+class MealDirectMoves(unittest.TestCase):
+    """meal_mode (meal.direct_moves, meal.pick_direct): the pick gets the look's holder (fork.pick_up near=) and neither
+    the pick nor the put-back goes home; outside a meal, or with the keys off, as before."""
+
+    def call(self, action, in_meal=True, holder=(0.59, -0.016, 0.278), keys=None):
+        from rammp_feeding import fork
+        from unit_motion import setting
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._in_meal, e._meal_holder = in_meal, list(holder) if holder else None
+        e._gripper = lambda: None
+        got = {}
+        with setting(dict({"meal.direct_moves": True, "utensil.pick.then_home": True}, **(keys or {}))), \
+                mock.patch.object(fork, "pick_up", lambda *a, **k: got.update(k) or {}), \
+                mock.patch.object(fork, "put_down", lambda *a, **k: got.update(k) or {}), \
+                mock.patch.object(fork, "record_dir", lambda n: None):
+            e._fork(None, None, action, None, None)
+        return got
+
+    def test_the_meals_pick_aims_at_the_looks_holder_and_skips_home(self):
+        got = self.call("pick_up_fork")
+        self.assertEqual((got["near"], got["home"]), ([0.59, -0.016, 0.278], False))
+        self.assertIs(self.call("put_down_fork")["home"], False)
+
+    def test_outside_a_meal_or_off_as_before(self):
+        got = self.call("pick_up_fork", in_meal=False)
+        self.assertEqual((got["near"], got["home"]), (None, True))
+        self.assertIs(self.call("put_down_fork", in_meal=False)["home"], True)
+        got = self.call("pick_up_fork", keys={"meal.direct_moves": False})
+        self.assertIs(got["home"], True)
+        self.assertIs(self.call("put_down_fork", keys={"meal.direct_moves": False})["home"], True)
+        self.assertIsNone(self.call("pick_up_fork", holder=None)["near"])
+
+
 class MealLegToMenu(unittest.TestCase):
     """meal_mode (meal.leg_fail_to_menu, on): an eat leg whose state fails with the gripper empty -- the bowl out of
     reach after the fork was put back first (Snorlax 2026-12-10 16:29: 60 s on "Find bowl: failed" with the fork in its

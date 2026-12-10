@@ -44,7 +44,7 @@ DRINK_BUTTON = {"button_id": "drink", "label": "Have a drink"}
 LOOK_BUTTON = {"button_id": "look", "label": "Look again"}
 DONE_BUTTON = {"button_id": "done_meal", "label": "Done"}
 STOP_BUTTON = {"button_id": "stop", "label": "Stop"}            # capability_ui's (RunUI.ask adds it; send() does not)
-DEFAULTS = dict(idle_s=600.0, look_each_round=False, pick_direct=True,
+DEFAULTS = dict(idle_s=600.0, look_each_round=False, pick_direct=True, look_after_leg=True, direct_moves=True,
                 drink=dict(engine="drinking", action="drink", held_action="give_sip", put_down_action="put_down_drink",
                            accept_s=10.0, cancel_s=30.0, front_bias_frac=0.5,
                            classes=["drink cup", "cup", "mug"]))
@@ -370,6 +370,12 @@ class Meal:
         return meal_look.world(self.items, str(cfg.arm.base_frame), live=live, tz=self.table_z,
                                front_bias_frac=front_bias_frac)
 
+    @staticmethod
+    def _look_after_leg(P: dict) -> bool:
+        """The look again after a leg that ended well: meal.look_after_leg, or meal.direct_moves (the eat leg then ends
+        over the fork's holder, not at feeding_start: the arm back to meal_look before the menu)."""
+        return bool(P.get("look_after_leg")) or bool(cfg.get("meal.direct_moves", True))
+
     # ------------------------------------------------------------------ the menu
     def _menu_session(self, began: bool):
         """The menu's picture and inputs (meal_menu.Menu: outlines, taps, the joystick, the camera's tilt), or None
@@ -608,6 +614,7 @@ class Meal:
                 elif r.get("bowl_empty"):
                     note = "The bowl is empty."
                 default = "drink"
+                relook = relook or self._look_after_leg(P)           # (meal.direct_moves: the arm over the holder)
                 drinks = [i for i in self.items if i.role == "drink"]
                 nxt = ("drink:%s" % drinks[0].instance_id
                        if r.get("drink") and len(drinks) == 1 and self.drinks is not None and not self.drinks.why_not()
@@ -644,6 +651,7 @@ class Meal:
                 note = "The drink ended early (%s)." % (got["error_code"] or "failed")
                 record.event("meal_leg_failed", leg="drink", error_code=got["error_code"], payload=pay)
                 relook = True
+            relook = relook or self._look_after_leg(P)
             nxt, default = "", "eat"
         return dict(self.out, put_down=True)
 

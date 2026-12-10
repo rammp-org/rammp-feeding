@@ -46,6 +46,7 @@ for name, attrs in (("capability_engine", dict(Action=lambda *a, **k: types.Simp
     sys.modules.setdefault(name, types.ModuleType(name)).__dict__.update(attrs)
 
 from rammp_feeding import meal, meal_look, selection  # noqa: E402
+from unit_motion import setting  # noqa: E402
 
 P = meal_look.L()
 TZ = 0.145
@@ -494,7 +495,8 @@ class Run(unittest.TestCase):
                          self.drinks)
 
     def test_eat_then_drink_then_eat_again_in_one_action(self):
-        out = self.meal(["eat", "drink:meal_drink_1", "eat", "done_meal"]).run()
+        with setting({"meal.look_after_leg": False, "meal.direct_moves": False}):
+            out = self.meal(["eat", "drink:meal_drink_1", "eat", "done_meal"]).run()
         self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "eat", "eat"])    # (one look a meal)
         self.assertEqual(out, dict(bites=4, drinks=1, sips=2, rounds=3, bowl_empty=False, put_down=True))
         self.assertTrue(self.in_meal_seen)                   # (the chair stays put: no line-up in the eat leg)
@@ -649,9 +651,20 @@ class Run(unittest.TestCase):
                     self.engine.chair = 1.30                 # (driven 30 cm while the first menu was up)
                 return got
             m.choose = choose
-            m.run()
+            with setting({"meal.look_after_leg": False, "meal.direct_moves": False}):
+                m.run()
         self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "look", "eat"])
         self.assertIn("The chair moved, so I looked at the table again.", self.ui.asked[1][0])
+
+    def test_the_look_is_taken_again_after_every_leg(self):
+        # meal.direct_moves (on): the eat leg ends over the fork's holder (no feeding_start): the arm back to meal_look
+        # and the look retaken there before the menu, after a drink too (meal.look_after_leg)
+        self.meal(["eat", "drink:meal_drink_1", "done_meal"]).run()
+        self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "eat", "look", "look"])
+        self.log.clear()
+        with setting({"meal.look_after_leg": False}):         # (direct_moves alone: still back to the look)
+            self.meal(["eat", "done_meal"]).run()
+        self.assertEqual([x for x in self.log if x in ("look", "eat")], ["look", "eat", "look"])
 
     def test_the_activates_selection_is_back_after_the_eat_leg(self):
         selection.keep("bowl_7", {"objects": {"bowl_7": {"perception_class": "food container"}}})

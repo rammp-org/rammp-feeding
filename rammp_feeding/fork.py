@@ -2124,8 +2124,10 @@ def pick_up(robot, arm: Arm, g: Gripper, step: Step = _no_step, out: Path | None
 
 
 def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str = "", start_at: str = "",
-             visual: bool = False) -> dict:
-    """The fork hung back on its stand: PUT_STEPS from start_at to stop_after (the whole routine: then home)."""
+             visual: bool = False, home: bool = True) -> dict:
+    """The fork hung back on its stand: PUT_STEPS from start_at to stop_after (the whole routine: then home). home
+    False (the meal's, meal.direct_moves): it ends above_m over the empty opening, the fingers open; the caller's next
+    planned move (Meal.look: to meal_look) leaves the stand as the move home does."""
     need()
     r = Run(robot, arm, g, None, _recorded(step), visual=visual)
     if start_at in ("", "back"):
@@ -2140,6 +2142,9 @@ def put_down(robot, arm: Arm, g: Gripper, step: Step = _no_step, stop_after: str
     last = _steps(r, PUT, PUT_STEPS, start_at, stop_after)
     if stop_after:
         return dict(stopped_after=last, opening_m=[round(float(v), 4) for v in r.h.centre])
+    if not home:
+        log.info("    the fork back on its stand: on from here, not home (the meal's look next)")
+        return dict(put_down=True, home=False)
     step("home", 0.8, "Going home")
     _home(robot, arm)
     return dict(put_down=True)
