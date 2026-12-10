@@ -73,6 +73,11 @@ pick:                           # a stand to pick the fork from (rammp_feeding/f
                                 # (Snorlax 12-04 06:43, 12-07 20:38 and 20:39: each lift stopped 4-5 mm up). 1.6-2.0 mm
                                 # the arm runs past the floor at 25 mm/s, plus the CAD's 2 mm floor gap. 0: none
   insert_mps: 0.01              # into the opening and out of it (the fork going back into its stand: the same)
+  lower_fast_mps: null          # the fork going back into its stand: this fast (null: lift_mps, the speed it came up this
+                                # same line at), the same guards, any stop on the way a miss, down to ...
+  lower_slow_last_m: 0.04       # ... this over the seat's depth (at least seat_tol_m + 5 mm), then insert_mps for the
+                                # last part where the block meets the holder (Snorlax 2026-12-10: 165 mm all at 0.025,
+                                # 6.76 s). lower_fast_mps 0: insert_mps all the way, as before
   seat_tol_m: 0.02              # going back down, the guard's stop this close above the seat's depth: seated (the holder
                                 # takes the fork's weight); higher: on something else, stopped
   lift_m: 0.10                  # the fork straight up this far from the opening, off its stand

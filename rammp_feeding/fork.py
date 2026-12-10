@@ -1285,10 +1285,11 @@ def hover_step(r: Run) -> None:
     save_state(dict(holding=False, in_holder=False, hole=r.h.to_json(), R=r.R.round(6).tolist(), stand=r.h.to_json()))
 
 
-def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) -> bool:
-    """Straight down to T at insert_mps (the moves into the opening and onto the seat), with force.stand: the force
-    back up the way in, within_m of T, is `done` (bottomed out, seated: it ends there, True); higher, or across the
-    way in (against a wall), a miss -- stopped there and reported, never pushed. False: it ran to T."""
+def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str, mps: float | None = None) -> bool:
+    """Straight down to T at insert_mps (mps: another speed; the moves into the opening and onto the seat), with
+    force.stand: the force back up the way in, within_m of T, is `done` (bottomed out, seated: it ends there, True);
+    higher, or across the way in (against a wall), a miss -- stopped there and reported, never pushed (within_m < 0:
+    every stop a miss). False: it ran to T."""
     p = P()
     g = None
     if force.on("force.stand.use"):
@@ -1296,7 +1297,8 @@ def _into(arm: Arm, T, R, label: str, check: str, within_m: float, done: str) ->
                              along_n=float(cfg.force.stand.along_n), across_n=float(cfg.force.stand.across_n),
                              settle=False).start()                 # (table-side: the holder, the stand)
     try:
-        _straight(arm, T, R, float(p.insert_mps), label, check, impedance=p.get("impedance", None), guard=g)
+        _straight(arm, T, R, float(p.insert_mps if mps is None else mps), label, check,
+                  impedance=p.get("impedance", None), guard=g)
         return False
     except MoveError as e:
         if g is None or g.hit is None:
@@ -1773,13 +1775,34 @@ def back_step(r: Run) -> None:
     r.save(lifted_joints=[float(v) for v in r.arm.q()])
 
 
+def lowering(start_z: float, seat_z: float, insert_mps: float, fast_mps: float | None, slow_last_m: float,
+             seat_tol_m: float) -> list[tuple[float, float]]:
+    """The put-back's way down as [(tool z it ends at, m/s)]: fast_mps down to slow_last_m over the seat's depth, then
+    insert_mps for that last part (never shorter than seat_tol_m + 5 mm: a stop in the fast part is always higher
+    than "seated"). One part at insert_mps, as before, where fast_mps is not faster or the way is that short."""
+    slow = max(float(slow_last_m), float(seat_tol_m) + 0.005)
+    if fast_mps is None or float(fast_mps) <= float(insert_mps) or float(start_z) - float(seat_z) <= slow + 0.005:
+        return [(float(seat_z), float(insert_mps))]
+    return [(float(seat_z) + slow, float(fast_mps)), (float(seat_z), float(insert_mps))]
+
+
 def lower_step(r: Run) -> None:
     """Straight down onto the seat: the guard's stop within seat_tol_m of the seat's depth is the holder taking the
-    fork's weight (seated); higher, the block is on something else."""
+    fork's weight (seated); higher, the block is on something else. utensil.pick.lower_fast_mps (null: lift_mps, the
+    speed the fork came up this same line at): down to lower_slow_last_m over the seat's depth at that speed, the same
+    guards, any stop there a miss; then insert_mps for the last part, where the block meets the holder (Snorlax
+    2026-12-10: 165 mm at 0.025 m/s, 6.76 s). 0: insert_mps all the way, as before."""
     p = P()
     r.save(in_holder=True)
     seat = tool_at(r.h, r.R, -float(p.insert_m))
+    fast = p.get("lower_fast_mps", None)
+    fast = float(p.lift_mps) if fast is None else float(fast)
+    parts = lowering(float(r.arm.tool()[0][2]), float(seat[2]), float(p.insert_mps), fast,
+                     float(p.get("lower_slow_last_m", 0.04) or 0.0), float(p.seat_tol_m))
     try:
+        for z, mps in parts[:-1]:                      # (fast: no "seated" up here -- a stop is a miss)
+            _into(r.arm, np.array([seat[0], seat[1], z]), r.R, "down to the stand",
+                  "the block met something above the stand: check the stand", -1.0, "seated", mps=mps)
         _into(r.arm, seat, r.R, "into the stand", "the block met the stand: off its place? check the stand",
               float(p.seat_tol_m), "seated")
     except MoveError as e:

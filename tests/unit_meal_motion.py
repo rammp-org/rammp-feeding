@@ -116,5 +116,66 @@ class WayIn(unittest.TestCase):
         self.assertIsNone(fork.way_in_seed(HOLE))
 
 
+class Lowering(unittest.TestCase):
+    """The put-back's way down: fast to lower_slow_last_m over the seat's depth, insert_mps for the last part."""
+
+    def test_the_split(self):
+        # Snorlax 2026-12-10: lifted 0.165 over the seat's depth, insert_mps 0.025, lift_mps 0.06
+        parts = fork.lowering(0.50, 0.335, 0.025, 0.06, 0.04, 0.02)
+        self.assertEqual(len(parts), 2)
+        self.assertAlmostEqual(parts[0][0], 0.375)
+        self.assertEqual(parts[0][1], 0.06)
+        self.assertEqual(parts[1], (0.335, 0.025))
+        before = 0.165 / 0.025
+        after = 0.125 / 0.06 + 0.04 / 0.025
+        self.assertLess(after, before - 2.5)                           # (6.6 s -> 3.7 s at cruise)
+
+    def test_the_slow_part_never_shorter_than_seated_plus_5_mm(self):
+        parts = fork.lowering(0.50, 0.335, 0.025, 0.06, 0.0, 0.02)
+        self.assertAlmostEqual(parts[0][0], 0.335 + 0.025)
+
+    def test_off_or_short_is_one_slow_part_as_before(self):
+        self.assertEqual(fork.lowering(0.50, 0.335, 0.025, 0.0, 0.04, 0.02), [(0.335, 0.025)])
+        self.assertEqual(fork.lowering(0.50, 0.335, 0.025, None, 0.04, 0.02), [(0.335, 0.025)])
+        self.assertEqual(fork.lowering(0.50, 0.335, 0.025, 0.02, 0.04, 0.02), [(0.335, 0.025)])
+        self.assertEqual(fork.lowering(0.37, 0.335, 0.025, 0.06, 0.04, 0.02), [(0.335, 0.025)])
+
+    def run_lower(self, stop_in_fast=False, **keys):
+        """lower_step on a fake arm: each straight move recorded (its target z, speed, whether "seated" may end it)."""
+        moves, T = [], [np.array([0.61, -0.016, 0.50])]
+        arm = types.SimpleNamespace(tool=lambda: (T[0], np.eye(3)))
+        r = types.SimpleNamespace(arm=arm, h=HOLE, R=fork._down(HOLE.long_axis, 0), save=lambda **k: None)
+
+        def into(arm_, Tg, R, label, check, within_m, done, mps=None):
+            moves.append((round(float(Tg[2]), 4), mps, within_m >= 0))
+            if stop_in_fast and within_m < 0:
+                raise fork.MoveError("%s STOPPED: joint 4 torque stepped 9.0 -> 5.0 N.m" % label)
+            T[0] = np.array(Tg, float)
+            return False
+        with setting(dict({"utensil.pick.insert_mps": 0.025, "utensil.pick.lift_mps": 0.06,
+                           "utensil.pick.insert_m": 0.04, "utensil.pick.seat_tol_m": 0.02}, **keys)), \
+                mock.patch.object(fork, "_into", side_effect=into), \
+                mock.patch.object(fork, "fingertips_in_tool", lambda: np.array([0.0, 0.0, 0.2])):
+            fork.lower_step(r)
+        return moves
+
+    def test_lower_step_fast_then_slow_with_the_seat_rule_only_in_the_slow_part(self):
+        moves = self.run_lower()
+        seat_z = HOLE.centre[2] - 0.04 + 0.2
+        self.assertEqual(len(moves), 2)
+        self.assertAlmostEqual(moves[0][0], seat_z + 0.04, places=4)
+        self.assertEqual(moves[0][1:], (0.06, False))                  # (fast: a stop up here is a miss)
+        self.assertAlmostEqual(moves[1][0], seat_z, places=4)
+        self.assertEqual(moves[1][1:], (None, True))                   # (insert_mps, seated within seat_tol_m)
+
+    def test_a_stop_in_the_fast_part_is_a_failure_not_seated(self):
+        with self.assertRaisesRegex(fork.MoveError, "STOPPED"):
+            self.run_lower(stop_in_fast=True)
+
+    def test_off_as_before(self):
+        moves = self.run_lower(**{"utensil.pick.lower_fast_mps": 0.0})
+        self.assertEqual([m[1:] for m in moves], [(None, True)])
+
+
 if __name__ == "__main__":
     unittest.main()
