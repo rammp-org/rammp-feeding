@@ -186,9 +186,10 @@ a robot.
    on its mask above the table: its top, the middle of its top's extent, its radius. A mask with too little depth on
    it (a can's sheen) is placed by where its foot meets the table. Detections within `meal.look.merge_m` are one
    object, whose role is the best-scoring word's that its size fits (`meal.look.size_m`); whatever stands where the
-   last pick found the holder is the holder. The event `meal_look` and `meal_look.jpg` are in the run record.
+   last pick found the holder is the holder. An object further than `meal.look.max_range_m` (0.95 m) from the arm's
+   base is dropped: the far side of the table is not this meal's. The event `meal_look` and `meal_look.jpg` are in the run record.
 1. **The menu.** The look's picture (feeding's wrist-view tint, no words in it) with **Eat**, **Have a drink** (one
-   button per drink where there are several: "Drink: the cup (1)"), **Look again**, **Done** and Stop. A tap on a
+   button per drink where there are several: "Drink: the left soda can", left to right as in the picture), **Look again**, **Done** and Stop. A tap on a
    drink or the food in the picture rings it and makes its button the default; the button chooses. The default
    alternates: Eat first, the drink after eating. Nothing tapped for `meal.idle_s` (10 min) ends the meal, the gripper empty.
 1. **Eat** is `start_meal`'s own sequence, unchanged (the fork picked up from `fork_look`, the bowl found, the bites

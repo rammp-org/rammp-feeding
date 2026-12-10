@@ -798,6 +798,9 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
     top_band_m: 0.015           # its centre: the middle of the extent of the points this near its top (or the top
                                 # quarter of its height): a rim or a lid is seen all round from above
     merge_m: 0.05               # detections whose centres are this near are one object
+    max_range_m: 0.95           # an object further than this from the arm's base (level) is not this meal's: the far
+                                # side of the table, the next table (Snorlax, 2026-12-10: three more drinks and a
+                                # second bowl at 1.15-1.28 m in the look's image; the meal's own at 0.57-0.76 m)
     holder_near_m: 0.08         # an object this near where the last pick found the fork's opening is the holder
     food_near_m: 0.15           # two food containers: the one nearest the tapped (else the laid) bowl, within this
     size_m:                     # what each role's object may measure (height over the table, radius), m; nominal_*:

@@ -47,7 +47,7 @@ DEFAULTS = dict(
     prompts=dict(food=["bowl", "food container", "dish"], fork=["fork holder", "utensil holder"],
                  drink=["cup", "mug", "soda can", "tumbler"]),
     score=0.3, depth_frames=10, depth_wait_s=3.0, min_points=80, above_table_m=0.012, top_band_m=0.015,
-    merge_m=0.05, holder_near_m=0.08, food_near_m=0.15,
+    merge_m=0.05, holder_near_m=0.08, food_near_m=0.15, max_range_m=0.95,
     size_m=dict(food=dict(height=[0.025, 0.16], radius=[0.03, 0.13], nominal_radius=0.05, nominal_height=0.08),
                 fork=dict(height=[0.02, 0.30], radius=[0.01, 0.12], nominal_radius=0.04, nominal_height=0.19),
                 drink=dict(height=[0.05, 0.30], radius=[0.02, 0.08], nominal_radius=0.035, nominal_height=0.12)),
@@ -180,6 +180,10 @@ def items(measured: list, P: dict, holder_xy=None, food_xy=None) -> tuple[list, 
     for g in groups:
         g = sorted(g, key=lambda c: (c[1]["points"] == 0, -c[0].score))     # (a depth reading before a foot's)
         xy = g[0][1]["xy"]
+        if float(np.linalg.norm(xy)) > float(P["max_range_m"]):              # (the far side of the table, the next
+            dropped.append("%r at (%.3f, %.3f): %.2f m from the arm's base, beyond its reach (at most %.2f)" % (
+                g[0][0].label, *xy, float(np.linalg.norm(xy)), float(P["max_range_m"])))   # table: not this meal's)
+            continue
         at_holder = holder_xy is not None and np.linalg.norm(np.subtract(xy, holder_xy)) <= float(P["holder_near_m"])
         # where the last pick found the holder: the holder, whatever word fired; else the first whose own role's size fits
         pick = next(((c[0], c[1], "fork" if at_holder else c[2]) for c in g
@@ -212,7 +216,8 @@ def items(measured: list, P: dict, holder_xy=None, food_xy=None) -> tuple[list, 
             if i is not keep:
                 dropped.append("%r at (%.3f, %.3f): a second fork holder" % (i.label, *i.xyz[:2]))
                 out.remove(i)
-    out.sort(key=lambda i: (ROLES.index(i.role), -i.score))
+    # (the drinks left to right in the picture: the menu's "the left can", "the right can")
+    out.sort(key=lambda i: (ROLES.index(i.role), 0.5 * (i.box[0] + i.box[2]) if i.role == "drink" else -i.score))
     n = {r: 0 for r in ROLES}
     for i in out:
         n[i.role] += 1

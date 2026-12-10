@@ -312,6 +312,38 @@ class FakeUI:
         return True
 
 
+class Table(unittest.TestCase):
+    """Snorlax, 2026-12-10, the first look from meal_look: the meal's own bowl, holder and two cans at 0.57-0.76 m, and
+    three more drinks and a second bowl across the table at 1.15-1.28 m."""
+
+    def found(self):
+        def at(label, score, xy, r, h, u):
+            d = det(label, score)
+            d.box = [u - 20.0, 100.0, u + 20.0, 200.0]
+            return d, m_of(xy, r, h)
+        return meal_look.items([at("bowl", 0.95, (0.565, -0.233), 0.072, 0.094, 560),
+                                at("utensil holder", 0.40, (0.594, -0.015), 0.039, 0.126, 400),
+                                at("soda can", 0.96, (0.662, 0.363), 0.026, 0.169, 95),
+                                at("soda can", 0.96, (0.555, 0.152), 0.027, 0.137, 250),
+                                at("cup", 0.94, (1.233, 0.331), 0.027, 0.090, 220),
+                                at("soda can", 0.82, (1.144, 0.144), 0.028, 0.111, 300),
+                                at("bowl", 0.90, (1.145, 0.029), 0.070, 0.080, 365)], P)
+
+    def test_what_stands_beyond_the_arms_reach_is_not_the_meals(self):
+        items, dropped = self.found()
+        self.assertEqual([(i.role, i.instance_id) for i in items],
+                         [("food", "meal_food_1"), ("fork", "meal_fork_1"), ("drink", "meal_drink_1"), ("drink", "meal_drink_2")])
+        self.assertEqual(sum("beyond its reach" in d for d in dropped), 3)
+        np.testing.assert_allclose(items[0].xyz[:2], [0.565, -0.233])        # (the near bowl, with no second one left)
+
+    def test_two_drinks_are_named_left_and_right_as_in_the_picture(self):
+        items, _ = self.found()
+        np.testing.assert_allclose([i.xyz[1] for i in items if i.role == "drink"], [0.363, 0.152])   # (left, then right)
+        _, buttons = meal.menu(items, "", "eat")
+        self.assertEqual([(b["button_id"], b["label"]) for b in buttons if b["button_id"].startswith("drink")],
+                         [("drink:meal_drink_1", "Drink: the left soda can"), ("drink:meal_drink_2", "Drink: the right soda can")])
+
+
 class Reach(unittest.TestCase):
     """The food's reach is said on the menu, before anything is picked: the chair is moved then, or not at all."""
 

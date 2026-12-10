@@ -213,9 +213,11 @@ def menu(found: list, drink_why: str, default: str, note: str = "", chosen: str 
     told where the arm does not reach the food from here ("": it does) -- no Eat then."""
     drinks = [i for i in found if i.role == "drink"]
     buttons = [] if eat_why else [dict(EAT_BUTTON)]
-    for k, i in enumerate(drinks):
-        label = DRINK_BUTTON["label"] if len(drinks) == 1 else "Drink: the %s%s" % (
-            i.label, "" if sum(1 for j in drinks if j.label == i.label) == 1 else " (%d)" % (k + 1))
+    for i in drinks:                                        # (meal_look.items: left to right in the picture)
+        same = [j for j in drinks if j.label == i.label]
+        which = ("" if len(same) == 1 else ("left ", "right ")[same.index(i)] if len(same) == 2 else
+                 "%s " % ("first", "second", "third", "fourth", "fifth")[min(same.index(i), 4)])
+        label = DRINK_BUTTON["label"] if len(drinks) == 1 else "Drink: the %s%s" % (which, i.label)
         buttons.append({"button_id": "drink:%s" % i.instance_id, "label": label})
     if drink_why:
         buttons = [b for b in buttons if not b["button_id"].startswith("drink")]
