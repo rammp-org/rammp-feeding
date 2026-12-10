@@ -27,7 +27,7 @@ from unittest import mock
 import fixture  # noqa: F401  (the test site: before rammp_feeding is imported)
 import numpy as np
 
-from rammp_feeding import meal_menu, meal_tilt, piece_choice, stick
+from rammp_feeding import meal_menu, meal_tilt, piece_choice, record, stick
 from rammp_feeding.meal_look import Item
 from rammp_feeding.ramms_ui_tools import style
 
@@ -1005,6 +1005,56 @@ class TheBiteQuestion(unittest.TestCase):
         self.assertEqual(bite_choice.Question(ui, prep=FakePrep()).ask("Feed?", QBUTTONS, 60.0), "feed")
         ui.ask.assert_called_once()
         ui._wait.assert_not_called()
+
+class TheEventsOfASelection(unittest.TestCase):
+    """A stick gesture's event reaches the real record.event: on the robot `kind=g.kind` met its own first argument
+    and the TypeError ended meal_mode at the first flick in the menu."""
+
+    FLICK_THEN_HOLD = [(0.0, 0.0)] * 20 + [(-0.9, 0.0)] * 3 + [(0.0, 0.0)] * 10 + [(0.0, 0.95)] * 30
+
+    def strict(self, seen):
+        def event(*a, **k):
+            self.assertEqual(len(a), 1)
+            self.assertFalse({"kind", "t"} & set(k), "an event's data may not be named kind or t: %s" % (k,))
+            record.event(*a, **k)                                    # (the real signature binds)
+            seen.append((a[0], k))
+        return event
+
+    def test_the_menus_stick_selection(self):
+        t = TheMenu("test_the_stick_steps_confirms_and_is_done")
+        m, ui, tilt, _ = t.menu(FakeHold(self.FLICK_THEN_HOLD))
+        seen = []
+        m.event = self.strict(seen)
+        self.assertEqual(m.ask("menu", BUTTONS, 60.0, t.remake(m), selected="bowl_1"), "drink:cup_1")
+        got = [k for kind, k in seen if kind == "meal_select"]
+        self.assertTrue(got and all("gesture" in g for g in got))
+
+    def test_the_piece_windows_stick_selection(self):
+        t = ThePieceWindow("test_the_stick_steps_and_confirms")
+        w, ui, view, clk, tgt = t.window(FakeHold(self.FLICK_THEN_HOLD))
+        seen = []
+        w.event = self.strict(seen)
+        self.assertEqual(w.run()["piece"]["id"], 1)
+        self.assertTrue([k for kind, k in seen if kind == "piece_choice" and "gesture" in k])
+
+    def test_the_bite_questions_stick_selection(self):
+        t = TheBiteQuestion("test_the_stick_steps_feeds_and_ends_only_while_the_hold_is_ours")
+        q, ui, prep, view = t.q(hold=FakeHold(self.FLICK_THEN_HOLD))
+        seen = []
+        q.event = self.strict(seen)
+        self.assertEqual(q.ask("Feed?", QBUTTONS, 60.0), "feed")
+        self.assertTrue([k for kind, k in seen if kind == "bite_input" and "gesture" in k])
+
+    def test_no_call_site_names_its_data_kind(self):
+        import ast
+        from pathlib import Path
+        bad = []
+        for f in sorted(Path(record.__file__).parent.rglob("*.py")):
+            for n in ast.walk(ast.parse(f.read_text())):
+                if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("event", "record_event"):
+                    bad += ["%s:%d" % (f.name, n.lineno) for k in n.keywords if k.arg in ("kind", "t")]
+        self.assertEqual(bad, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -157,7 +157,7 @@ class Question:
                     g = self.choice.stick(self.hold.sample(now), now)
                 self._foot(ours, now)
                 if g is not None:
-                    self.event("bite_input", kind=g.kind, piece=g.key, by=g.by)
+                    self.event("bite_input", gesture=g.kind, piece=g.key, by=g.by)
                     if g.kind == stick.EXIT and FINISH_ID in wanted:
                         log.info("  [start_meal] the stick held back: %s", FINISH_ID)
                         return FINISH_ID
