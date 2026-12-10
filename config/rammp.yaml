@@ -798,6 +798,8 @@ meal:                           # meal_mode (rammp_feeding/meal.py): eating and 
                                 # minutes old: meal.look_after_leg), the wrist camera aimed at the place the meal's
                                 # look gave it and the look checked (rammp_feeding/aimed_look.py). false: as start_meal
     max_off_m: 0.10             # a bowl found further than this from the look's place is another thing: not taken
+                                # (only against a place a look measured, never a guessed one, and not at Re-scan
+                                # bowl: there the nearest bowl, however far, as before). 0: no limit
     recentre_m: 0.03            # found further than this from the look's place, or cut by the picture's edge: the
                                 # camera re-centred over it and the bowl measured once more; still cut: refused
     edge_px: 6.0                # a find's box within this of the picture's edge is cut by it

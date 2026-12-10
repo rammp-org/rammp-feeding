@@ -220,7 +220,8 @@ a robot.
    they once stood. The bowl (`meal.remeasure`, every eat leg, whatever `skip_wrist_look` says): the place is
    projected into the wrist camera's picture from where the arm is before a frame is taken (its middle outside the
    picture: refused, nothing measured); a bowl found more than `max_off_m` (10 cm) from the look's place is another
-   thing and not taken; one found more than `recentre_m` (3 cm) off, or cut by the picture's edge, has the camera
+   thing and not taken (against a place a look measured; a guessed place, or **Re-scan bowl**, takes the
+   nearest bowl however far, as before); one found more than `recentre_m` (3 cm) off, or cut by the picture's edge, has the camera
    re-centred over it and is measured once more, and one still cut is refused. A refusal is the bowl look's
    failure, as "sees no bowl" is.
    The fork's pick goes from `meal_look` straight to a close look over the holder the look saw (`meal.pick_direct`,

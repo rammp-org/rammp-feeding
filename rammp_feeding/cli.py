@@ -153,7 +153,7 @@ def detect(robot, arm, plan: bool = False, reuse: bool = False, remeasure: bool 
     if plan:
         return
     if aimed:
-        _aimed_bowl(robot, arm)
+        _aimed_bowl(robot, arm, rescan=remeasure)
     elif not reuse and trusted is None and (remeasure or skip_wrist_look() is None):
         _refine_or_shift(robot, arm)
     elif trusted is not None:                           # (nothing measured since the first move: food_detect_start
@@ -198,12 +198,19 @@ def aimed_settings() -> dict:
     return d
 
 
-def _aimed_bowl(robot, arm) -> dict:
+MEASURED = ("meal_look", "fork_look", "selection")       # a first look that measured the bowl's place (not a guess)
+
+
+def _aimed_bowl(robot, arm, rescan: bool = False) -> dict:
     """The bowl measured from over the place the far look gave it, the arm at the look detect's first move ended in.
     Before a frame: the place projected into the picture from where the arm is -- its middle outside it is a wrong aim
     (RuntimeError, nothing measured). Then scene_camera.refine with max_off_m (another bowl is not taken). Found more
     than recentre_m from the far look's place, or cut by the picture's edge: the camera re-centred over what was
-    found and the bowl measured once more; still cut there: RuntimeError -- a part of a bowl is not measured as one."""
+    found and the bowl measured once more; still cut there: RuntimeError -- a part of a bowl is not measured as one.
+
+    max_off_m holds only against a place a look measured (MEASURED). Where the first look found no bowl and the place
+    is a guess (where it is laid, beside the holder), and at Re-scan bowl (rescan: the user says the bowl is not where
+    it was read), the nearest bowl is taken however far, as before -- re-centred on and measured again all the same."""
     from rammp_feeding import aimed_look, record
     from rammp_feeding.scene_camera import refine
     A = aimed_settings()
@@ -218,7 +225,13 @@ def _aimed_bowl(robot, arm) -> dict:
     if not view["centre_in"]:
         raise RuntimeError("the wrist camera is not over the bowl's place (%.3f, %.3f): not measured from here" % (
             *ws["bowl_xy"],))
-    kw = dict(max_off_m=float(A["max_off_m"]), edge_px=float(A["edge_px"]))
+    limit = float(A["max_off_m"] or 0.0)
+    held = ws.get("source") in MEASURED and not rescan and limit > 0       # (0: no limit)
+    if not held:
+        log.info("  the bowl's place is %s: the nearest bowl is taken however far (no max_off_m)",
+                 "asked to be read again (Re-scan bowl)" if rescan else
+                 "a guess (%s), not a look's measurement" % ws.get("source") if limit > 0 else "not limited (max_off_m 0)")
+    kw = dict(max_off_m=limit if held else None, edge_px=float(A["edge_px"]))
     st = _refine_or_shift(robot, arm, **kw)
     moved = float(st.get("refine_moved_mm", 0.0) or 0.0) / 1000.0
     if st.get("refine_clipped") or moved > float(A["recentre_m"]):

@@ -61,7 +61,8 @@ class InView(unittest.TestCase):
 class AimedBowl(unittest.TestCase):
     """cli.detect(aimed=True): the bowl measured again from over the look's place, the look checked."""
 
-    def detect(self, refined: list, view=None, trusted="meal_look (wrist look skipped)", aimed=True, **keys):
+    def detect(self, refined: list, view=None, trusted="meal_look (wrist look skipped)", aimed=True,
+               source="meal_look", remeasure=False, **keys):
         travels, calls = [], []
         it = iter(refined)
 
@@ -76,7 +77,7 @@ class AimedBowl(unittest.TestCase):
         view = dict(centre_in=True, whole=True, frac=1.0, centre_px=[320, 240], off_px=0.0) if view is None else view
         with setting(dict({"meal.remeasure.max_off_m": 0.10, "meal.remeasure.recentre_m": 0.03}, **keys)), \
                 mock.patch.object(cli.scene, "workspace", lambda: dict(
-                    bowl_xy=[0.5, -0.2], table_z=0.155, bowl_top_z=0.235, bowl_radius=0.045, source="meal_look",
+                    bowl_xy=[0.5, -0.2], table_z=0.155, bowl_top_z=0.235, bowl_radius=0.045, source=source,
                     when="now")), \
                 mock.patch.object(cli.scene, "overlook_joints", lambda arm: [0.0] * 7), \
                 mock.patch.object(cli, "home_tilt_cap", lambda *a: None), \
@@ -84,8 +85,18 @@ class AimedBowl(unittest.TestCase):
                 mock.patch("rammp_feeding.record.event", lambda *a, **k: None), \
                 mock.patch.object(scene_camera, "skip_wrist_look", lambda: trusted), \
                 mock.patch.object(scene_camera, "refine", refine):
-            cli.detect(robot, arm, aimed=aimed)
+            cli.detect(robot, arm, aimed=aimed, remeasure=remeasure)
         return travels, calls
+
+    def test_a_guessed_place_or_a_rescan_takes_the_nearest_bowl_however_far(self):
+        far = [dict(refine_moved_mm=111.0, refine_clipped=False), dict(refine_moved_mm=111.0, refine_clipped=False)]
+        for kw in (dict(source="site"), dict(source="scene_fallback"), dict(remeasure=True),
+                   {"meal.remeasure.max_off_m": 0.0}):
+            travels, calls = self.detect(list(far), trusted=None, **kw)
+            self.assertEqual([c["max_off_m"] for c in calls], [None, None], kw)        # (no limit: as before)
+            self.assertEqual(travels, ["to look at the bowl", "re-centring over the bowl", "to food_detect_start"], kw)
+        _, calls = self.detect(list(far), source="fork_look")                          # (a look measured it: held)
+        self.assertEqual(calls[0]["max_off_m"], 0.10)
 
     def test_measured_again_though_the_reading_is_trusted(self):
         travels, calls = self.detect([dict(refine_moved_mm=4.0, refine_clipped=False)])
