@@ -26,7 +26,7 @@
                                    --board: the sheet to print, runs_dir/charuco_board.pdf)
     rammp calibrate-scene          the scene camera's pose through the same board, where both cameras see it (from
                                    feeding_start, the wrist camera's route over it and back; after calibrate-wrist)
-    rammp capture home|overlook|deliver|fork_look   the arm's joints now as feeding_start / food_detect_start's arm
+    rammp capture home|overlook|deliver|fork_look|meal_look   the arm's joints now as feeding_start / food_detect_start's arm
                                    shape / the delivery look / over the fork's stand (state_dir); also
                                    utensil.pick.back_look.pose where set (the look at the empty top holder). Never moves.
     rammp pick-fork [--start-at S] [--stop-after S]   from feeding_start: the fork picked up from its stand
@@ -88,7 +88,8 @@ STAGES = dict(acquire=(("over", "hover30", "hover10", "plunge"), ("over", "scoop
 STAGES.update({"pick-fork": (PICK_STEPS, PICK_STEPS), "put-fork": (PUT_STEPS, PUT_STEPS)})
 TIP_FREE = ("check", "state", "capture", "calibrate-wrist", "gripper")   # (and home --direct): no tip model, no wrist
                                                                           # camera
-POSES = CAPTURES + ("fork_look",)                   # rammp capture: the site's poses, and over the fork's stand
+POSES = CAPTURES + ("fork_look", "meal_look")       # rammp capture: the site's poses, over the fork's stand, and
+                                                    # meal_mode's high look over the table (rammp_feeding/meal_look.py)
 
 
 def poses() -> tuple:

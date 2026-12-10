@@ -175,17 +175,18 @@ def _load_feeding():
     rammp_orchestrator_interfaces at module level -- ROS packages not installed in this offline-CI environment)."""
     import uuid
     tree = ast.parse(ENGINE_PY.read_text())
-    const = next(n for n in tree.body
-                if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "FORK_PERCEPTION_CLASS")
+    consts = [n for n in tree.body if isinstance(n, ast.Assign)
+              and getattr(n.targets[0], "id", "") in ("FORK_PERCEPTION_CLASS", "FOOD_CLASSES", "DRINK_CLASSES")]
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Feeding")
     cls.bases = []
     methods = {"availability", "_write_fork_holding"}
-    keep_assigns = {"actions", "display_name", "required_resources"}
+    keep_assigns = {"actions", "display_name", "required_resources", "perception_classes"}
     cls.body = [n for n in cls.body
                 if (isinstance(n, ast.FunctionDef) and n.name in methods)
                 or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in keep_assigns)]
-    scope = {"Action": _Action, "ActionAvailability": _ActionAvailability, "uuid": uuid}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[const, cls], type_ignores=[])), str(ENGINE_PY), "exec"),
+    scope = {"Action": _Action, "ActionAvailability": _ActionAvailability, "uuid": uuid,
+             "cup_held": lambda: False}                      # (drinking's drink_state.json: no cup, unless a test says)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=consts + [cls], type_ignores=[])), str(ENGINE_PY), "exec"),
         scope)
     return scope["Feeding"]
 
@@ -202,8 +203,41 @@ class Availability(unittest.TestCase):
     def test_bypass_defaults_true_and_reports_everything_available_with_a_stand(self):
         with mock.patch("rammp_feeding.fork.used", return_value=True):
             got = self.node.availability("x", {})
-        self.assertEqual({a.action_id for a in got}, {"start_meal", "finish_feeding"})
+        self.assertEqual({a.action_id for a in got}, {"start_meal", "finish_feeding", "meal_mode"})
         self.assertTrue(all(a.available for a in got))
+
+    def test_a_tapped_drink_is_offered_meal_mode_alone(self):
+        """A drink's own actions are the drinking engine's: on a cup this engine offers the meal and nothing else;
+        on a food container, its own two and the meal."""
+        cls = type(self.node)
+        self.assertTrue({"food container", "drink cup", "cup", "mug"} <= set(cls.perception_classes))
+        by_id = {a.action_id: a for a in cls.actions}
+        self.assertEqual(by_id["meal_mode"].perception_classes, [])              # (every class of the engine's)
+        self.assertNotIn("drink cup", by_id["start_meal"].perception_classes)
+        for bypass in (True, False):
+            world = {"world_state_checking_bypass": bypass, "gripper": {},
+                     "objects": {"cup_1": {"perception_class": "drink cup"}, "bowl_1": {"perception_class": "food container"}}}
+            with mock.patch("rammp_feeding.fork.used", return_value=True):
+                cup = self.node.availability("cup_1", world)
+                bowl = self.node.availability("bowl_1", world)
+            self.assertEqual([(a.action_id, a.available) for a in cup], [("meal_mode", True)])
+            self.assertEqual({a.action_id for a in bowl}, {"start_meal", "finish_feeding", "meal_mode"})
+
+    def test_meal_mode_goes_on_with_the_fork_or_a_drink_held_and_refuses_another_engines_object(self):
+        # (None: an id the world has no record of -- the cup a meal's drink picked, if drinking's state says so;
+        # else something of another engine's whose track was dropped)
+        for held, cup, ok in (("fork", False, True), ("drink cup", False, True), ("plate", False, False),
+                              (None, True, True), (None, False, False)):
+            world = {"gripper": {"holding": "h_1"}, "objects": {"h_1": {"perception_class": held},
+                                                                "bowl_1": {"perception_class": "food container"}}}
+            if held is None:
+                del world["objects"]["h_1"]
+            with mock.patch("rammp_feeding.fork.used", return_value=True), \
+                    mock.patch.dict(type(self.node).availability.__globals__, {"cup_held": lambda cup=cup: cup}):
+                got = {a.action_id: a for a in self.node.availability("bowl_1", world)}
+            self.assertEqual(got["meal_mode"].available, ok, held)
+            if not ok:
+                self.assertIn("empty it", got["meal_mode"].reason)
 
     def test_no_stand_refuses_both_regardless_of_bypass(self):
         with mock.patch("rammp_feeding.fork.used", return_value=False):

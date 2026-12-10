@@ -771,3 +771,46 @@ node:                           # the node's feed action (rammp_feeding/engine.p
     crop: true                  # framed on the bowl (its rim as this meal read it, from the pose now); false: whole frame
     crop_margin: 0.35           # round the rim, this fraction of its radius
     ring_radius_m: 0.012        # the ring on the piece's top (about a 20-25 mm cube's)
+
+meal:                           # meal_mode (rammp_feeding/meal.py): eating and drinking as one action, from the food
+                                # container's menu or a drink's. Every key here is read with the default written here
+  idle_s: 600.0                 # nothing tapped on its menu for this long: the meal ends (the gripper is empty there)
+  look_each_round: false        # true: the arm looks at the table again before every menu (a few seconds a round); false:
+                                # once, and again at Look again or after a part that moved the arm and failed
+  look:                         # its look (rammp_feeding/meal_look.py): the wrist camera from a high pose over the table
+                                # finds the food's container, the fork's holder and the drinks -- the scene camera sees
+                                # them in a line and loses the ones behind
+    pose: meal_look             # the captured pose (rammp capture meal_look): high enough to hold all three in the image,
+                                # looking generally at the food's container
+    fallback_pose: fork_look    # not captured: the fork pick's own look (the holder and the bowl beside it; a drink only
+                                # where it stands in that view), said in the log
+    prompts:                    # SAM3's words, one call; a word's detections take its role (several words fire on one
+      food: [bowl, food container, dish]          # object: merged by where they stand, the role the best score's whose
+      fork: [fork holder, utensil holder]         # size fits; whatever stands where the last pick found the holder is
+      drink: [cup, mug, soda can, tumbler]        # the holder)
+    score: 0.3
+    depth_frames: 10            # per-pixel median over this many frames, the arm still
+    depth_wait_s: 3.0
+    min_points: 80              # depth points on an object, over the table, at least; fewer (a can's sheen): placed by its
+                                # mask's foot on the table, the role's nominal_radius from the camera's side
+    above_table_m: 0.012        # points higher than this over the table (workspace.table_height_m; unset: the height
+                                # most of the look's points share) are the object's
+    top_band_m: 0.015           # its centre: the middle of the extent of the points this near its top (or the top
+                                # quarter of its height): a rim or a lid is seen all round from above
+    merge_m: 0.05               # detections whose centres are this near are one object
+    holder_near_m: 0.08         # an object this near where the last pick found the fork's opening is the holder
+    food_near_m: 0.15           # two food containers: the one nearest the tapped (else the laid) bowl, within this
+    size_m:                     # what each role's object may measure (height over the table, radius), m; nominal_*:
+                                # what one placed by its foot (no depth on it) is taken to measure
+      food: {height: [0.025, 0.16], radius: [0.03, 0.13], nominal_radius: 0.05, nominal_height: 0.08}
+      fork: {height: [0.02, 0.30], radius: [0.01, 0.12], nominal_radius: 0.04, nominal_height: 0.19}
+      drink: {height: [0.05, 0.30], radius: [0.02, 0.08], nominal_radius: 0.035, nominal_height: 0.12}
+  drink:                        # its drink: the drinking engine's own action, sent to its node with this action's token
+    engine: drinking            # the engine's id (/<id>/execute_action, /<id>/activate); "": meal_mode offers no drink
+    action: drink               # with the gripper empty: its full cycle (the pick, the sips, the put-down)
+    held_action: give_sip       # meal_mode started with the cup in the gripper (drink_state.json): its sips first
+    put_down_action: put_down_drink   # the cup still held after one of those: put down before the fork is picked
+    accept_s: 10.0              # its goal's accept, at most
+    front_bias_frac: 0.5        # the drinking engine's own drinking.gaze_from_selection.front_bias_frac (its
+                                # config/drinking.yaml): what it adds to a record's centre, taken off ours first
+    cancel_s: 30.0              # after our cancel (Stop, the orchestrator's): at most this long for it to stop the arm

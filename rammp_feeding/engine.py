@@ -9,6 +9,10 @@ orchestrator, it runs an action only when the orchestrator starts one -- nothing
                   presented again by the next bite, not scooped anew
   finish_feeding  the fork put back (a recovery/escape-hatch action for when start_meal ended early, e.g. the user
                   Stopped it, leaving the fork in the gripper)
+  meal_mode       eating and drinking as one action (rammp_feeding/meal.py), offered on a food container and on a
+                  drink: the wrist camera looks at the table from a high pose and finds the food, the fork's holder and
+                  the drinks; the user picks Eat (start_meal's own run, its bowl aimed from that look) or Have a drink
+                  (the drinking engine's `drink`, run on its own node with this action's token), and again, until Done
 
   Both actions need a stand to pick the fork from (utensil.pick.use, rammp_feeding/fork.py); start_meal needs the
   gripper empty, finish_feeding needs it holding this engine's own fork (world state: gripper.holding, objects[...]
@@ -74,6 +78,10 @@ RETRY_BOWL_BUTTON = {"button_id": "retry_bowl", "label": "Retry bowl"}
 BACK_PUT_FORK_BUTTON = {"button_id": "back_put_fork", "label": "Back: Put fork back"}
 BACK_BOWL_BUTTON = {"button_id": "back_bowl", "label": "Back to bowl"}
 RETRY_PUT_BUTTON = {"button_id": "retry_put", "label": "Retry put-back"}
+# between bites in meal_mode only (Feeding._feed_loop): the fork put back, then the drink (rammp_feeding/meal.py)
+MEAL_DRINK_BUTTON = {"button_id": "meal_drink", "label": "Have a drink"}
+FOOD_CLASSES = ["food container", "food", FORK_PERCEPTION_CLASS]
+DRINK_CLASSES = ["drink cup", "cup", "mug"]      # rammp_drinking's own (perception's label for a cup or mug first)
 STATE_ASK_WAIT_S = 60.0
 RELEASE_WAIT_S = 60.0                    # that panel waits this long for the tap (capability_ui's NOTICE_TIMEOUT_S)
 NO_SESSION_TOKEN = "no session token in the goal: the screen would not show this meal; press Start again"
@@ -289,11 +297,12 @@ def error_code(stage: str, e: Exception, robot_error=()) -> tuple[str, bool]:
 
 class Feeding(CapabilityEngine):
     display_name = "Eating"
-    perception_classes = ["food container", "food", FORK_PERCEPTION_CLASS]
+    perception_classes = FOOD_CLASSES + DRINK_CLASSES      # (a drink: meal_mode only -- its own actions are drinking's)
     required_resources = ["arm", "gripper"]                  # the gripper: the fork's pick and put-back, self.arm
     actions = [
-        Action("start_meal", "Start the meal"),
-        Action("finish_feeding", "Put the fork back"),
+        Action("start_meal", "Start the meal", perception_classes=list(FOOD_CLASSES)),
+        Action("finish_feeding", "Put the fork back", perception_classes=list(FOOD_CLASSES)),
+        Action("meal_mode", "Meal: eat and drink"),
     ]
 
     def __init__(self, engine_id: str = "feeding"):
@@ -319,6 +328,10 @@ class Feeding(CapabilityEngine):
         self._chair_at_pick = None                           # its total() as the fork was picked
         self._user_forced_start = False                      # user tapped "Start anyway" on alignment overlay this run
         self._world_client = None                            # live /rammp_orchestrator/get_world_state for alignment
+        self._in_meal = False                                # meal_mode's eat leg: the chair stays put (no line-up)
+        self._meal_drink = False                             # ... and Have a drink is on the bite question
+        self._meal_world = None                              # meal_mode: the world state with its look's items in it
+        self._drinks = None                                  # meal.DrinkEngine: the drinking engine's action server
         try:
             from rclpy.callback_groups import ReentrantCallbackGroup
             from rammp_orchestrator_interfaces.srv import GetWorldState
@@ -337,6 +350,14 @@ class Feeding(CapabilityEngine):
             except Exception as e:  # noqa: BLE001
                 log.debug("  feeding reachability live topic publisher skipped: %s", e)
             threading.Thread(target=self._warm_vision_models, name="warm_vision_models", daemon=True).start()
+            try:
+                from rammp_feeding import meal
+                drink_engine = str(meal.M()["drink"].get("engine") or "")
+                if drink_engine:                             # (meal_mode's drink: sent only inside that action)
+                    self._drinks = meal.DrinkEngine(self, self._group, drink_engine)
+            except Exception as e:  # noqa: BLE001
+                log.warning("  meal_mode will offer no drink: no client for the drinking engine (%s: %s)",
+                            type(e).__name__, e)
 
     @staticmethod
     def _warm_vision_models() -> None:
@@ -367,14 +388,24 @@ class Feeding(CapabilityEngine):
         holding_fork = held_class == FORK_PERCEPTION_CLASS
         start_why = stand_why or ("" if (not holding or holding_fork) else
                                   "the gripper holds %s: empty it before a meal" % holding)
+        # meal_mode: on a food container and on a drink alike; with the fork or a drink held it goes on from there
+        # (a drink picked inside a meal is held under the look's id, which the world has no record of: the drinking
+        # engine's own state says it is the cup)
+        meal_why = "" if (not holding or holding_fork or held_class in DRINK_CLASSES
+                          or (held_class is None and cup_held())) else \
+            "the gripper holds %s: empty it before a meal" % holding
+        meal = [ActionAvailability(action_id="meal_mode", available=not meal_why, reason=meal_why)]
+        tapped_class = ((world_state.get("objects") or {}).get(instance_id) or {}).get("perception_class")
+        if tapped_class in DRINK_CLASSES:                    # (a drink tapped: its own actions are the drinking engine's)
+            return meal
         if world_state.get("world_state_checking_bypass", True):
             return [ActionAvailability(action_id="start_meal", available=not start_why, reason=start_why),
-                    ActionAvailability(action_id="finish_feeding", available=stand, reason=stand_why)]
+                    ActionAvailability(action_id="finish_feeding", available=stand, reason=stand_why)] + meal
         finish_why = stand_why or ("" if holding_fork else
                                    "the gripper holds nothing" if not holding else
                                    "the gripper holds something else, not the fork")
         return [ActionAvailability(action_id="start_meal", available=not start_why, reason=start_why),
-                ActionAvailability(action_id="finish_feeding", available=stand and holding_fork, reason=finish_why)]
+                ActionAvailability(action_id="finish_feeding", available=stand and holding_fork, reason=finish_why)] + meal
 
     def hibernate(self):
         from rammp_feeding import selection
@@ -448,20 +479,10 @@ class Feeding(CapabilityEngine):
         if config.UNREADABLE:                                # a state file that cannot be read: as if it were missing
             self._refuse(ctx, action_id, EngineError("not_set_up", "unreadable: %s" % "; ".join(config.UNREADABLE),
                                                      recoverable=False))
-        if action_id == "start_meal" and cup_held():         # (one gripper: the fork's pick would open it on the cup)
-            g_pos = self._gripper().position()
-            if g_pos is not None and (g_pos < 0.15 or g_pos > 0.88):
-                log.info("  [start_meal] stale drink_state.json holding=True (live gripper=%.3f, empty): clearing", g_pos)
-                try:
-                    p = config.state_dir() / "drink_state.json"
-                    d = json.loads(p.read_text()) if p.exists() else {}
-                    d["holding"] = False
-                    p.write_text(json.dumps(d, indent=1))
-                except OSError:
-                    pass
-            else:
-                self._refuse(ctx, action_id, EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json%s) "
-                                  "-- put it down first" % cup_held_since(), recoverable=True))
+        cup = action_id in ("start_meal", "meal_mode") and self._cup_really_held(action_id)
+        if cup and action_id == "start_meal":                # (one gripper: the fork's pick would open it on the cup)
+            self._refuse(ctx, action_id, EngineError("cup_held", "REFUSED, nothing moved: the gripper holds the drink's cup (drink_state.json%s) "
+                              "-- put it down first" % cup_held_since(), recoverable=True))
 
         def check():                                         # polled by every wait and every move in flight
             if ctx.cancelled():
@@ -484,9 +505,22 @@ class Feeding(CapabilityEngine):
             from rammp_feeding import food_check
             food_check.note_phase(name, message)              # (the tines' crops' lines: food_check.log_crops)
         roles = (("camera", "scene_camera")
-                 if action_id == "start_meal" and (in_use() or bool(config.cfg.get("scene_camera.streams", None)))
+                 if action_id in ("start_meal", "meal_mode") and (in_use() or bool(config.cfg.get("scene_camera.streams", None)))
                  else ("camera",))
         robot = arm = None
+
+        def reopen(close_only: bool = False):
+            """meal_mode, round the drinking engine's turn with the arm: this action's Robot closed (the planner's own
+            world back first: the drink pushes its own), and made again after."""
+            nonlocal robot, arm
+            if robot is not None:
+                if getattr(robot, "world_pushed", False):
+                    scene.restore_world(robot)
+                robot.close()
+            robot = arm = None
+            if not close_only:
+                robot = self._robot(roles, check)
+                arm = Arm(robot)
 
         def do_work():
             nonlocal robot, arm
@@ -496,6 +530,10 @@ class Feeding(CapabilityEngine):
             self._user_boxes(arm)
             if action_id == "start_meal":
                 return self._start_meal(robot, arm, ctx, step, ui)
+            if action_id == "meal_mode":
+                from rammp_feeding import fork, meal
+                start = "drink" if cup else "eat" if fork.used() and fork.holding() else ""
+                return meal.Meal(self, ctx, step, ui, lambda: (robot, arm), reopen, self._drinks).run(start)
             return self._finish_feeding(robot, arm, ctx, step)
 
         from rammp_feeding import ui_text
@@ -546,6 +584,7 @@ class Feeding(CapabilityEngine):
         finally:
             from rammp_feeding import food_check
             food_check.crops.stop()                           # (the meal's tines' crops end with its action)
+            self._in_meal, self._meal_drink, self._meal_world = False, False, None
             if robot is not None:
                 if getattr(robot, "world_pushed", False):     # the shared planner's own world back, for its other users
                     try:
@@ -555,6 +594,24 @@ class Feeding(CapabilityEngine):
                 robot.close()
         ui.done(ui_text.done(action_id, result))
         return result
+
+    def _cup_really_held(self, action_id: str) -> bool:
+        """rammp_drinking's cup in the gripper (cup_held: drink_state.json), checked against the fingers: said held
+        with the fingers reading empty (shut, or wide open) is a stale file, cleared and logged."""
+        if not cup_held():
+            return False
+        g_pos = self._gripper().position()
+        if g_pos is None or not (g_pos < 0.15 or g_pos > 0.88):
+            return True
+        log.info("  [%s] stale drink_state.json holding=True (live gripper=%.3f, empty): clearing", action_id, g_pos)
+        try:
+            p = config.state_dir() / "drink_state.json"
+            d = json.loads(p.read_text()) if p.exists() else {}
+            d["holding"] = False
+            p.write_text(json.dumps(d, indent=1))
+        except OSError:
+            pass
+        return False
 
     @staticmethod
     def _near_user(arm) -> bool | None:
@@ -715,6 +772,7 @@ class Feeding(CapabilityEngine):
                     picked = self._fork(robot, arm, "pick_up_fork", ctx, step,
                                         check_bowl=lambda b: self._check_fork_look_bowl(arm, b, step=step))
                 except align.BowlPrePickOutOfReach as e:
+                    self._meal_stays_put(e.xy, getattr(e, "told", "") or "")
                     log.warning("  [start_meal] wrist-measured bowl at (%.3f, %.3f) is out of reach (empty gripper) "
                                 "-- opening live alignment overlay", *e.xy)
                     tapped = self._guide_align(robot, arm, ctx, ui, initial_xy=e.xy)
@@ -724,10 +782,13 @@ class Feeding(CapabilityEngine):
                 except Exception as e:
                     if isinstance(e, Cancelled):
                         raise
+                    in_meal = getattr(self, "_in_meal", False)   # (meal_mode: the chair stays put, no Back to align)
                     tapped = self._ask_recovery(
                         ui, "Pick up fork: failed",
+                        "Couldn't pick up the fork. Retry, or continue if the fork is held." if in_meal else
                         "Couldn't pick up the fork. Move the chair to align, retry, or continue if the fork is held.",
-                        e, [RETRY_FORK_BUTTON, BACK_ALIGN_BUTTON, SKIP_FORK_BUTTON],
+                        e, [RETRY_FORK_BUTTON, SKIP_FORK_BUTTON] if in_meal else
+                        [RETRY_FORK_BUTTON, BACK_ALIGN_BUTTON, SKIP_FORK_BUTTON],
                     )
                     if tapped == "retry_fork":
                         continue
@@ -873,18 +934,24 @@ class Feeding(CapabilityEngine):
 
     def _world_now(self, ctx, timeout_s: float = 1.5) -> dict | None:
         """Live orchestrator world snapshot (/rammp_orchestrator/get_world_state), or None if unavailable."""
+        import copy
         import json
         from capability_engine.arm import wait_until
-        client = getattr(self, "_world_client", None)
+        meal = copy.deepcopy(getattr(self, "_meal_world", None))   # meal_mode's eat leg: its look's items, as
+        client = getattr(self, "_world_client", None)              # tracked ones, beside the live world's own
         if client is None or not getattr(self, "orchestrated", True):
-            return None
+            return meal
         if not wait_until(client.service_is_ready, timeout_s, ctx):
-            return None
+            return meal
         from rammp_orchestrator_interfaces.srv import GetWorldState
         future = client.call_async(GetWorldState.Request())
         if not wait_until(future.done, timeout_s, ctx) or future.result() is None:
-            return None
-        return json.loads(future.result().snapshot_json or "{}")
+            return meal
+        live = json.loads(future.result().snapshot_json or "{}")
+        if meal is not None:
+            live["objects"] = dict(live.get("objects") or {}, **{
+                k: v for k, v in (meal.get("objects") or {}).items() if (v or {}).get("source") == "meal_look"})
+        return live
 
     def _live_tracked_xy(self, robot, ctx, classes, max_age_s: float = 15.0) -> tuple[float, float] | None:
         """Freshest tracked object XY in arm_mount frame from live orchestrator world state (or kept snapshot)."""
@@ -904,7 +971,21 @@ class Feeding(CapabilityEngine):
             return (float(any_got["xy"][0]), float(any_got["xy"][1]))
         return None
 
+    def _meal_stays_put(self, xy, told: str) -> None:
+        """meal_mode: the chair does not move once the meal has begun -- its look measured the food, the fork's holder
+        and the drink from where it stands, all within the arm's reach or said on its menu before anything was picked.
+        So no line-up opens inside it: with the bowl out of reach the eat leg ends bowl_out_of_reach, the gripper
+        empty, and the meal's menu says so. Outside meal_mode: nothing."""
+        if not getattr(self, "_in_meal", False):
+            return
+        at = "" if xy is None else " at (%.3f, %.3f)" % (float(xy[0]), float(xy[1]))
+        e = EngineError("bowl_out_of_reach", "the food%s is out of the arm's reach from here%s" % (
+            at, ": %s" % told if told else ""), recoverable=True)
+        e.told = told
+        raise e
+
     def _guide_align(self, robot, arm, ctx, ui, initial_xy) -> str:
+        self._meal_stays_put(initial_xy, "")                 # (never inside meal_mode: raises there)
         from rammp_feeding import align
         from rammp_feeding.config import cfg
         bowl_classes = ["food container", "food"]
@@ -969,9 +1050,9 @@ class Feeding(CapabilityEngine):
         st, margin = rmap.check_point(xy)
         log.info("  align (fork_look wrist): bowl at (%.3f, %.3f) -> %s (margin %.1f deg)", *xy, st, margin)
         if st == "red":
-            if step is not None:
-                step("align", 0.08, "Bowl is out of reach -- lining up the chair")
             msg, _, _ = rmap.direction_for(xy)
+            if step is not None and not getattr(self, "_in_meal", False):   # (meal_mode: no line-up, _meal_stays_put)
+                step("align", 0.08, "Bowl is out of reach -- lining up the chair")
             raise align.BowlPrePickOutOfReach(xy, msg)
 
     def _feed_loop(self, robot, arm, ctx, step, ui, first: bool = True) -> dict:
@@ -1002,6 +1083,8 @@ class Feeding(CapabilityEngine):
                 text = piece_note
             buttons = ([FEED_BUTTON, OTHER_PIECE_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON] if first else
                        [NEW_BUTTON, OTHER_PIECE_BUTTON, SAME_BUTTON, RESCAN_BOWL_BUTTON, FINISH_BUTTON])
+            if getattr(self, "_meal_drink", False):          # (meal_mode: the fork put back, then the drink)
+                buttons = buttons[:-1] + [MEAL_DRINK_BUTTON, buttons[-1]]
             buttons = [dict(b, default=True) if b["button_id"] == default else b for b in buttons]
             self._prepare(robot, arm)                            # (acquisition.sequence poke: planned meanwhile)
             tapped = ui.ask(text, buttons, timeout_s=poll_s)
@@ -1022,7 +1105,8 @@ class Feeding(CapabilityEngine):
                     piece_note = "No other piece in view right now. Tap Re-scan bowl or try feeding."
                 continue
             piece_note = None
-            if tapped in (FINISH_BUTTON["button_id"], SAME_BUTTON["button_id"], RESCAN_BOWL_BUTTON["button_id"]):
+            if tapped in (FINISH_BUTTON["button_id"], SAME_BUTTON["button_id"], RESCAN_BOWL_BUTTON["button_id"],
+                          MEAL_DRINK_BUTTON["button_id"]):
                 self._unprepare()                                # (no new piece: the plan and its view dropped)
             if tapped == RESCAN_BOWL_BUTTON["button_id"]:
                 return {"bites": bites, "rescan_bowl": True}
@@ -1083,6 +1167,8 @@ class Feeding(CapabilityEngine):
                 continue
             if tapped == FINISH_BUTTON["button_id"]:
                 return {"bites": bites}
+            if tapped == MEAL_DRINK_BUTTON["button_id"]:
+                return {"bites": bites, "drink": True}
             if ui.connected is False:                 # no UI session at all: nothing left to wait on
                 return {"bites": bites}
             if time.monotonic() - t0 < 1.0:           # the question not sent (the bridge not ready): no busy loop
@@ -1856,6 +1942,11 @@ class Feeding(CapabilityEngine):
                                     [FEED_BUTTON, FINISH_BUTTON], timeout_s=5.0)
                 ctx.write_world_state(gripper={"holding": None})
                 return {"bowl_xy_m": [0.45, 0.0], "fork_instance_id": fork_id, "bites": bites, "put_down": True}
+            if action_id == "meal_mode":                     # (the menu once, then done: nothing moves, no drink sent)
+                from rammp_feeding import meal
+                ui.ask("Eat or drink, or done? (mock)", [meal.EAT_BUTTON, meal.DRINK_BUTTON, meal.DONE_BUTTON],
+                       timeout_s=5.0)
+                return {"bites": 0, "drinks": 0, "sips": 0, "rounds": 0, "put_down": True}
             self._meal = False
             ctx.write_world_state(gripper={"holding": None})
             return {"put_down": True}

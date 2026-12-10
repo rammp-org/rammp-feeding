@@ -502,4 +502,10 @@ def done(action_id, result):
         bites = "no bites" if n == 0 else "1 bite" if n == 1 else f"{n} bites"
         empty = "The bowl is empty. " if result.get("bowl_empty") else ""
         return f"{empty}The meal is finished ({bites}). The fork is back in its holder."
+    if action_id == "meal_mode":
+        n, d = int(result.get("bites", 0)), int(result.get("drinks", 0))
+        bites = "no bites" if n == 0 else "1 bite" if n == 1 else f"{n} bites"
+        drinks = "no drinks" if d == 0 else "1 drink" if d == 1 else f"{d} drinks"
+        empty = "The bowl is empty. " if result.get("bowl_empty") else ""
+        return f"{empty}The meal is finished ({bites}, {drinks}). The fork is in its holder and the gripper is empty."
     return "Done."

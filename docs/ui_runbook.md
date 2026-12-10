@@ -52,6 +52,7 @@ action. The orchestrator's current build labels buttons with the action id, not 
 | `start_meal` | Start the meal | The whole meal: picks up the fork (about 30 s), finds the bowl, then asks between bites. Offered only when the gripper holds nothing. |
 | `finish_feeding` | Put the fork back | Hangs the fork back in its holder. This is the way out after a Stop or a failure that left the fork in the gripper. With the fork already in its holder, nothing moves. From near the user it first moves back over the bowl the way it came; the failure panel says so ("The fork is still in the gripper, near you. Put the fork back: the arm moves back over the bowl, then returns the fork to its holder."). |
 | `open_box` | Open the container | Box opening's. Hidden while the gripper holds the fork. |
+| `meal_mode` | Meal: eat and drink | Eating and drinking in one go (below). Also the one button feeding adds to a drink's panel (`drink cup`, `cup`, `mug`), beside drinking's own. |
 
 During `start_meal` the panel shows the step ("Picking up the fork", "Finding the bowl", "Picking up the food",
 "Waiting for an open mouth", ...) with **Stop**. Between bites it asks:
@@ -87,6 +88,30 @@ panels ask what really happened and whether food is on the fork (10 s each, `del
 The question stays up for as long as nobody answers. Feeding sends the orchestrator a progress update every 60 s
 (`node.feed_wait_poll_s`) while it waits, so the orchestrator's 120 s silence limit never cancels a meal. Every step of
 a bite also sends one.
+
+## Meal mode (eat and drink)
+
+Not yet run on the robot. Once per site: `rammp capture meal_look` with the wrist camera high over the table, the
+bowl, the fork's holder and the drink all in its image (without it the look is the fork pick's, and a drink is found
+only where it stands in that view).
+
+Tap the food container or the drink, then `meal_mode`. The arm rises to its look (a few seconds) and the panel shows
+what the wrist camera found, tinted, with:
+
+- **Eat**: the meal as `start_meal` runs it. Between bites, **Have a drink** puts the fork back and fetches the drink.
+- **Have a drink** (several drinks: one button each, or tap one in the picture): the drinking engine's panels take
+  over (the pick, "Ready for a sip?", the put-down) and its **Stop** stops the meal. Then the menu is back. A drinking
+  image that does not yet read the goal's `"meal": true` shows its own Done notice first: tap **Done** (or wait up
+  to 60 s for it to close).
+- **Look again**: after something on the table was moved.
+- The chair is positioned before the meal, with the food, the fork and the drink all within the arm's reach, and
+  stays there. With the food out of reach the menu has no **Eat** and says which way to move; nothing asks for the
+  chair to be moved once eating has begun.
+- **Done**: ends the meal. The gripper is empty at the menu, so nothing is left to put back.
+
+The sentence says what was found ("I can see the food, the fork and a drink."). "I can't see a drink." or "No drink
+for now: the drinking engine is not running." means the drink button is missing for that reason. A part that ends
+early with nothing in the gripper comes back to this menu with why.
 
 ## When the chair is too far from the bowl
 
@@ -218,6 +243,9 @@ After a Stop with the fork in the gripper, check the arm is clear of the user an
 ## Known gaps
 
 - Not yet run from the touchscreen on the robot.
+- `meal_mode`: not yet run on a robot or in the twin. The drinking engine prefers a tracked cup within 10 cm of the
+  look's reading over the look's; it writes `gripper.holding` with the look's id (`meal_drink_<n>`); a can has no
+  perception class, so it starts a meal only from the food's panel (the look still finds it).
 - The buttons show action ids (`start_meal`, `finish_feeding`), not the labels feeding registers. The fix is in the
   orchestrator (`_build_selected_panel` uses `av.action_id`).
 - The orchestrator's `world_state_checking_bypass` is on by default. `finish_feeding` is then offered even when the

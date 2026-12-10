@@ -283,10 +283,18 @@ def _sel(key: str, default):
     return default if v is None else v
 
 
+def meal_selected() -> bool:
+    """The kept selection is meal_mode's own look's (rammp_feeding.meal_look: an item the wrist camera measured from
+    over the table, id meal_<role>_<n>), not the stack's tracker's."""
+    from rammp_feeding import selection
+    return str(selection.kept().get("instance_id", "")).startswith("meal_")
+
+
 def selection_on() -> bool:
     """Whether the first look's bowl may come from the food container the user tapped, as the stack's tracker placed it
-    (perception.bowl_from_selection.use); only with no scene camera of our own (perception.scene.use false)."""
-    return not in_use() and bool(_sel("use", True))
+    (perception.bowl_from_selection.use); only with no scene camera of our own (perception.scene.use false) -- or
+    where the selection is meal_mode's own look's (meal_selected): the wrist camera's, in place of the scene camera's."""
+    return bool(_sel("use", True)) and (not in_use() or meal_selected())
 
 
 def _holder_xy():
@@ -520,8 +528,9 @@ def locate(robot, out: Path | None, fresh: dict | None = None) -> dict:
     from rammp_feeding import fakes
     if fakes.on("food"):                                # (a new meal: every fake piece back in the bowl)
         fakes.refill()
-    if not in_use():
-        tracked = from_selection(robot) if selection_on() else None
+    meal = from_selection(robot) if in_use() and selection_on() else None   # (meal_mode's look, a scene camera or not)
+    if not in_use() or (meal and "bowl_xy" in meal):
+        tracked = meal if meal is not None else from_selection(robot) if selection_on() else None
         bxy = tracked.get("bowl_xy") if isinstance(tracked, dict) else None
         tracked_cup = cup_from_selection(robot, bowl_xy=bxy)
         fresh_ok = bool(fresh and "bowl_xy" in fresh
