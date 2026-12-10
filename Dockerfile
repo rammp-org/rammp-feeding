@@ -57,7 +57,7 @@ ENV YOLO_AUTOINSTALL=false YOLO_OFFLINE=true YOLO_CONFIG_DIR=/tmp/ultralytics TO
 # v2.1.0 for UpdateScene (planner.world_via update_scene). Its SetWorld is 2.0.1's, and PlanToJoints/PlanToPose only gain
 # fields appended at the end whose defaults are 2.0.1's behaviour (hold 0, preferred_joints empty), which we never set.
 ARG CUROBO_REF=v2.1.0
-ARG ENGINES_SHA=6bf729f4f2db281a85d793208079aee9386b6c9b
+ARG ENGINES_SHA=4a0ecfaf2c78c191342dfcd6ffad9e9d2d7ae8b9
 ADD https://github.com/rammp-org/RAMMP-CuRobo/archive/refs/tags/${CUROBO_REF}.tar.gz /tmp/curobo.tar.gz
 ADD https://github.com/rammp-org/rammp-kitchen-capability-engines/archive/${ENGINES_SHA}.tar.gz /tmp/engines.tar.gz
 RUN mkdir -p src \

@@ -1347,7 +1347,7 @@ class Feeding(CapabilityEngine):
     # never shown). Here a refusal of that kind against the goal still held is sent again (UI_UPDATE_RETRY_S) before
     # the library's own reopen; and every rejected goal is counted on the run (ui_rejected) for the line-up.
 
-    def _ui_on_update_response(self, run, token, goal_handle, future) -> None:
+    def _ui_on_update_response(self, run, token, goal_handle, future, *args, **kwargs) -> None:
         try:
             response = future.result()
         except Exception:  # noqa: BLE001  (the library logs it)
@@ -1366,7 +1366,7 @@ class Feeding(CapabilityEngine):
                 timer.daemon = True
                 timer.start()
                 return
-        super()._ui_on_update_response(run, token, goal_handle, future)
+        super()._ui_on_update_response(run, token, goal_handle, future, *args, **kwargs)
 
     def _ui_update_again(self, run, goal_handle) -> None:
         """The run's whole panel sent again by the library's own update (_ui_update_panel): to the goal it holds, its
@@ -1375,7 +1375,8 @@ class Feeding(CapabilityEngine):
         import json
         import types
         with run.ui_lock:
-            if run.ui_closed or run.ui_goal_handle not in (goal_handle, None):
+            # Identity checks only: rclpy Humble's ClientGoalHandle.__eq__(None) raises AttributeError on None.goal_id.
+            if run.ui_closed or (run.ui_goal_handle is not None and run.ui_goal_handle is not goal_handle):
                 return                                       # (the run over, or a newer goal already holds the panel)
             state = dict(run.ui_desired_state)
         panel = json.loads(state["panel_json"]) if "panel_json" in state else None
