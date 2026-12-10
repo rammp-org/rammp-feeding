@@ -2048,10 +2048,13 @@ def driven_why(at_pick: float | None, now: float | None) -> str | None:
 def release_by_hand(g: Gripper) -> Optional[float]:
     """The screen's Release the fork (a put-back that cannot go where the pick was): the fingers to the closed position
     (closed(), as the put-back's own release) at the stand's low force (utensil.pick.gripper_force, never more), and
-    nothing else moves; the fork's state cleared (not held, no stand kept: the next pick finds the holder anew). The
-    person holds the fork and puts it in its holder by hand. Where the fingers stopped (None: not served)."""
+    nothing else moves; the fork's state cleared (not held, no stand kept: the next pick finds the holder anew) -- but
+    for in_holder and its opening where the fingers are still in the block, for the next recover. The person holds the
+    fork and puts it in its holder by hand. Where the fingers stopped (None: not served)."""
     at = _grip(g, closed())
-    save_state(dict(holding=False))
+    s = state()
+    keep = {k: s[k] for k in ("in_holder", "hole", "R") if s.get("in_holder") and k in s}
+    save_state(dict(holding=False, **keep))           # (the fingers still in the block: the next recover lifts them)
     record.event("fork_released_by_hand", at=at, closed=closed(), force=float(P().gripper_force))
     log.info("    the fingers closed to %s at force %.2f: the fork let go, to be put back by hand",
              "?" if at is None else "%.2f" % at, float(P().gripper_force))

@@ -1818,6 +1818,140 @@ class MealDirectMoves(unittest.TestCase):
         self.assertIsNone(self.call("pick_up_fork", holder=None)["near"])
 
 
+class EatLegRecovery(unittest.TestCase):
+    """The eat leg's recovery paths (meal-states/eat.json notes 1-5, 24-26): a put-back that fails with the gripper
+    empty goes to the meal's menu; outside it, or with the fork lost, only Release the fork is offered; every way out
+    of a failure that leaves the fingers in the holder's block takes them straight up first (fork.recover); a pick
+    that failed with the fork held offers only Next; _put_back_first's failure gets the put-back's panel."""
+
+    def run_meal(self, pick=None, put=None, find=None, held=lambda: True, taps=(), in_meal=True, state=None,
+                 resuming=False, feeds=None):
+        from rammp_feeding import fork, sensing
+        e = engine.Feeding.__new__(engine.Feeding)
+        e._fork_id, e._held_seen, e._meal, e._in_meal = None, None, False, in_meal
+        e._run_ui = (None, None)
+        log, asked, taps = [], [], list(taps)
+
+        def ask(text, buttons, **k):
+            asked.append((text, [b["button_id"] for b in buttons], k.get("title")))
+            return taps.pop(0) if taps else None
+        ui = types.SimpleNamespace(connected=True, ask=ask, moving=lambda *a: None)
+
+        def fork_fn(robot, arm, action_id, ctx, step, **k):
+            log.append(action_id)
+            f = pick if action_id == "pick_up_fork" else put
+            if isinstance(f, Exception):
+                raise f
+            return f() if callable(f) else (f or {"holding": True, "home": False})
+
+        def find_bowl(*a, **k):
+            log.append(("find_bowl", k.get("over"), bool(k.get("remeasure"))))
+            if find:
+                f = find.pop(0) if isinstance(find, list) else find
+                if isinstance(f, Exception):
+                    raise f
+            return {"bowl_xy": [0.5, -0.2]}
+        holds = []
+        arm = types.SimpleNamespace(hold=lambda h: holds.append(h) or log.append(("hold", h)))
+        st = dict(state or {})
+        feeds = list(feeds or [{"bites": 1}])
+        import contextlib
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(fork, "holding", return_value=resuming))
+            stack.enter_context(mock.patch.object(fork, "used", return_value=True))
+            stack.enter_context(mock.patch.object(fork, "state", lambda: st))
+            stack.enter_context(mock.patch.object(fork, "check_held", lambda *a, **k: None))
+            stack.enter_context(mock.patch.object(fork, "recover", lambda *a: log.append("recover")))
+            stack.enter_context(mock.patch.object(fork, "release_by_hand", lambda g: log.append("release")))
+            stack.enter_context(mock.patch.object(fork, "driven_why", lambda *a: None))
+            stack.enter_context(mock.patch.object(sensing, "warm_face", lambda: None))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_align_before_pick", lambda *a, **k: None))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_fork", side_effect=fork_fn))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_sync_fork", lambda *a, **k: None))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_gripper",
+                                                  lambda *a: types.SimpleNamespace(position=lambda: 0.5)))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_chair_total", lambda *a: None))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_find_bowl", side_effect=find_bowl))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_resume_bowl",
+                                                  lambda *a, **k: log.append("resume_bowl") or {}))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_feed_loop",
+                                                  lambda *a, **k: dict(feeds.pop(0)) if feeds else {}))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_away_from_user", lambda *a, **k: None))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_out_of_bowl", staticmethod(lambda arm: None)))
+            stack.enter_context(mock.patch.object(engine.Feeding, "_fork_held", staticmethod(held)))
+            try:
+                got = e._start_meal(None, arm, None, lambda *a: None, ui)
+            except Exception as exc:  # noqa: BLE001
+                got = exc
+        return got, asked, log, e
+
+    def test_a_put_back_failing_with_the_gripper_empty_goes_to_the_menu_in_a_meal(self):
+        err = engine.EngineError("put_down_failed", "out of the opening STOPPED")
+        got, asked, _, _ = self.run_meal(put=err, held=lambda: False)
+        self.assertIs(got, err)
+        self.assertEqual(asked, [])                                    # (no 60 s panel; Meal.run: the menu)
+
+    def test_outside_a_meal_the_empty_gripper_is_offered_only_release(self):
+        err = engine.EngineError("put_down_failed", "out of the opening STOPPED")
+        got, asked, log, _ = self.run_meal(put=err, held=lambda: False, in_meal=False, taps=["release_fork"])
+        self.assertEqual(asked[0][1], ["release_fork"])
+        self.assertTrue(got["released_by_hand"])
+
+    def test_a_lost_fork_is_offered_only_release(self):
+        from rammp_feeding import fork
+        got, asked, _, _ = self.run_meal(put=fork.ForkLost("the fingers closed"), taps=["release_fork"])
+        self.assertEqual(asked[0][1], ["release_fork"])
+        self.assertNotIn("Retry", asked[0][0])
+
+    def test_back_to_bowl_from_a_failed_put_back_lifts_out_of_the_block_first(self):
+        puts = [engine.EngineError("put_down_failed", "lowering STOPPED"), {"put_down": True}]
+
+        def put():
+            r = puts.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        got, asked, log, _ = self.run_meal(put=put, taps=["back_bowl"])
+        self.assertEqual(asked[0][1], ["retry_put", "back_bowl", "release_fork"])
+        i = log.index("recover", log.index("put_down_fork"))
+        self.assertLess(i, log.index("resume_bowl"))
+        self.assertTrue(got["put_down"])
+
+    def test_a_pick_failed_with_the_fork_held_offers_only_next_and_lifts_out_first(self):
+        err = engine.EngineError("pickup_failed", "lift the fork STOPPED")
+        got, asked, log, e = self.run_meal(pick=err, taps=["skip_fork"], state={"in_holder": True})
+        self.assertEqual(asked[0][1], ["skip_fork"])                   # (Retry fork: "already holds the fork")
+        self.assertNotIn("Retry", asked[0][0])
+        self.assertLess(log.index("recover"), log.index(("find_bowl", True, False)))   # (over the holder: over)
+        self.assertTrue(e._meal_picked)
+
+    def test_a_pick_failed_with_the_fork_not_held_keeps_its_panel(self):
+        err = engine.EngineError("pickup_failed", "no opening")
+        held = iter([False, False])
+        got, asked, _, _ = self.run_meal(pick=err, held=lambda: next(held, False), in_meal=False)
+        self.assertEqual(asked[0][1], ["retry_fork", "back_align", "skip_fork"])
+
+    def test_put_back_first_failing_shows_the_put_back_panel_not_find_bowl(self):
+        err = engine.EngineError("put_down_failed", "lowering STOPPED")
+        err.put_back_failed = True
+        got, asked, _, _ = self.run_meal(find=[err], taps=["release_fork"])
+        self.assertEqual(asked[0][2], "Put fork back: failed")
+        self.assertEqual(asked[0][1], ["retry_put", "back_bowl", "release_fork"])
+
+    def test_a_resume_lifted_out_of_the_holder_keeps_its_hold_until_over_the_bowl(self):
+        got, _, log, _ = self.run_meal(resuming=True, state={"in_holder": True})
+        self.assertLess(log.index("recover"), log.index("resume_bowl"))
+        self.assertNotIn(("hold", None), log[:log.index("resume_bowl")])
+        self.assertIn(("hold", None), log[log.index("resume_bowl"):])
+        got, _, log, _ = self.run_meal(resuming=True, state={})          # (not in the holder: as before)
+        self.assertLess(log.index(("hold", None)), log.index("resume_bowl"))
+
+    def test_a_fresh_leg_starts_with_no_piece_believed_on_the_fork(self):
+        with mock.patch.object(engine.Feeding, "_holding", True, create=True):
+            got, _, _, e = self.run_meal()
+        self.assertIs(e._holding, False)                               # (note 16: an earlier leg's loaded fork)
+
+
 class MealLegToMenu(unittest.TestCase):
     """meal_mode (meal.leg_fail_to_menu, on): an eat leg whose state fails with the gripper empty -- the bowl out of
     reach after the fork was put back first (Snorlax 2026-12-10 16:29: 60 s on "Find bowl: failed" with the fork in its

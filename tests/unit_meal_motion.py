@@ -382,5 +382,22 @@ class CaptureLimits(unittest.TestCase):
             setup_steps.capture(arm, "unit_capture")
 
 
+class HandRelease(unittest.TestCase):
+    def test_release_by_hand_keeps_the_fingers_in_the_block_for_recover(self):
+        # eat.json note 5: a release with the fingers still in the block's opening kept nothing, so the meal look's
+        # fork.recover did nothing and the planned move to meal_look started inside the block
+        saved = []
+        g = fork.Gripper(lambda *a: None, lambda: fork.closed())
+        st = {"holding": True, "in_holder": True, "hole": HOLE.to_json(), "R": np.eye(3).tolist(), "stand": {}}
+        with setting({"utensil.pick.settle_s": 0.0}), mock.patch.object(fork, "state", lambda: dict(st)), \
+                mock.patch.object(fork, "save_state", saved.append), \
+                mock.patch.object(fork.record, "event", lambda *a, **k: None):
+            fork.release_by_hand(g)
+            st["in_holder"] = False
+            fork.release_by_hand(g)
+        self.assertEqual(saved[0], {"holding": False, "in_holder": True, "hole": st["hole"], "R": st["R"]})
+        self.assertEqual(saved[1], {"holding": False})                 # (out of the holder: cleared, as before)
+
+
 if __name__ == "__main__":
     unittest.main()
