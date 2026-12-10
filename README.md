@@ -6,7 +6,7 @@ select a piece on the touchscreen), delivers it to the user's open mouth, and re
 
 - **Latest release (`0.8.71`):** `ghcr.io/rammp-org/rammp-feeding:0.8.71` (GHCR, `arm64`; also `:latest` and `:sha-<commit>`).
 - **GPU-accelerated perception (`--runtime nvidia`):** Built on `rammp-cuda:2.4.0-jp6` with TensorRT 10.3 FP16 local detectors for the fork holder and bowl (`~26 MiB` VRAM total), keeping `SAM3` focused on food-piece segmentation.
-- **Shared state & platform services:** Runs on `kinova-gen3-ros2 2.3.1` + `RAMMP-CuRobo 2.1.0` (`/rammp_curobo/update_scene` + `/reset`), sharing `/srv/rammp_feeding/{config,runs}` with `rammp-drinking`.
+- **Shared state & platform services:** Runs on `kinova-gen3-ros2 2.3.2` + `RAMMP-CuRobo 2.2.0` (`/rammp_curobo/update_scene` + `/reset`), sharing `/srv/rammp_feeding/{config,runs}` with `rammp-drinking`.
 
 > See [cheatsheet.md](cheatsheet.md) for the quick operator command reference, [docs/interface.md](docs/interface.md) for the ROS 2 contract, [docs/porting.md](docs/porting.md) for site setup, and [docs/ui_runbook.md](docs/ui_runbook.md) for touchscreen operation.
 
