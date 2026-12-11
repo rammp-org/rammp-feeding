@@ -301,9 +301,10 @@ class Feeding(CapabilityEngine):
     perception_classes = FOOD_CLASSES + DRINK_CLASSES      # (a drink: meal_mode only -- its own actions are drinking's)
     required_resources = ["arm", "gripper"]                  # the gripper: the fork's pick and put-back, self.arm
     actions = [
+        Action("meal_mode", "Eat and drink"),
+        Action("reset_meal", "Reset meal"),
         Action("start_meal", "Start the meal", perception_classes=list(FOOD_CLASSES)),
         Action("finish_feeding", "Put the fork back", perception_classes=list(FOOD_CLASSES)),
-        Action("meal_mode", "Eat and drink"),
     ]
 
     def __init__(self, engine_id: str = "feeding"):
@@ -401,18 +402,19 @@ class Feeding(CapabilityEngine):
         meal_why = "" if (not holding or holding_fork or held_class in DRINK_CLASSES
                           or (held_class is None and cup_held())) else \
             "the gripper holds %s: empty it before a meal" % holding
-        meal = [ActionAvailability(action_id="meal_mode", available=not meal_why, reason=meal_why)]
+        meal = [
+            ActionAvailability(action_id="meal_mode", available=not meal_why, reason=meal_why),
+            ActionAvailability(action_id="reset_meal", available=True, reason=""),
+        ]
         tapped_class = ((world_state.get("objects") or {}).get(instance_id) or {}).get("perception_class")
         if tapped_class in DRINK_CLASSES:                    # (a drink tapped: its own actions are the drinking engine's)
             return meal
-        if world_state.get("world_state_checking_bypass", True):
-            return [ActionAvailability(action_id="start_meal", available=not start_why, reason=start_why),
-                    ActionAvailability(action_id="finish_feeding", available=stand, reason=stand_why)] + meal
-        finish_why = stand_why or ("" if holding_fork else
-                                   "the gripper holds nothing" if not holding else
-                                   "the gripper holds something else, not the fork")
-        return [ActionAvailability(action_id="start_meal", available=not start_why, reason=start_why),
-                ActionAvailability(action_id="finish_feeding", available=stand and holding_fork, reason=finish_why)] + meal
+        fork_now = holding_fork or (stand and fork.holding())
+        finish_why = stand_why or ("" if fork_now else "the gripper holds no fork")
+        return meal + [
+            ActionAvailability(action_id="finish_feeding", available=stand and fork_now, reason=finish_why),
+            ActionAvailability(action_id="start_meal", available=False, reason="use meal_mode"),
+        ]
 
     def hibernate(self):
         from rammp_feeding import selection
@@ -475,9 +477,62 @@ class Feeding(CapabilityEngine):
         except Exception:  # noqa: BLE001  (never in the way of the result)
             pass
 
+    def _reset_meal(self, ctx) -> dict:
+        """Clear stale meal state (drink_state.json, fork holding flag, last_mouth.json, orchestrator gripper.holding)
+        without moving the arm or gripper, preserving the saved fork stand location."""
+        from rammp_feeding import fork, record, scene
+        cleared = []
+        sdir = config.state_dir()
+        for fname in ("drink_state.json", "last_mouth.json"):
+            p = sdir / fname
+            try:
+                if p.exists():
+                    p.unlink()
+                    cleared.append(fname)
+            except OSError as e:
+                log.warning("  [reset_meal] could not remove %s: %s", fname, e)
+        try:
+            st = fork.state()
+            if st.get("holding") or st.get("in_holder"):
+                keep = {"stand": st["stand"]} if st.get("stand") else ({"stand": st["hole"]} if st.get("hole") else {})
+                fork.save_state(dict(holding=False, in_holder=False, **keep))
+                cleared.append("utensil_state.json")
+        except Exception as e:  # noqa: BLE001
+            log.warning("  [reset_meal] could not reset utensil_state.json: %s", e)
+        try:
+            scene.measured_mouth(None)
+        except Exception:  # noqa: BLE001
+            pass
+        self._meal = False
+        self._holding = None
+        self._fork_id = None
+        self._chair_at_pick = None
+        if ctx is not None and hasattr(ctx, "write_world_state"):
+            try:
+                ctx.write_world_state(gripper={"holding": None})
+                cleared.append("world_state.gripper")
+            except Exception as e:  # noqa: BLE001
+                log.warning("  [reset_meal] could not clear world state gripper: %s", e)
+        log.info("  [reset_meal] cleared %s", cleared or ["nothing stale"])
+        try:
+            record.event("reset_meal", cleared=cleared)
+        except Exception:  # noqa: BLE001
+            pass
+        if ctx is not None:
+            try:
+                ctx.progress("reset_meal", 1.0, "Meal state reset", pausable=False)
+                RunUI(ctx, self._label("reset_meal"), cancel=lambda: cancel_own_run(self), logger=log).done(
+                    "Meal state reset. Make sure the gripper is empty before starting."
+                )
+            except Exception as e:  # noqa: BLE001
+                log.warning("  [reset_meal] panel notice skipped: %s", e)
+        return {"reset": True, "cleared": cleared}
+
     def _execute(self, action_id, params, ctx):
         if self.mock:                                        # (no hardware: the actions' results, nothing moves)
             return self._mock(action_id, ctx)
+        if action_id == "reset_meal":
+            return self._reset_meal(ctx)
         self._require_session(action_id)                     # (orchestrated, no token in the goal: no panel would show)
         from rammp_feeding import scene
         from rammp_feeding.arm import Arm, MoveError
