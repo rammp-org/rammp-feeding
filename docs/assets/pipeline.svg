@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 466" width="1040" height="466" role="img" aria-label="rammp-feeding — End-to-End Feeding Pipeline (v0.8.71)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 466" width="1040" height="466" role="img" aria-label="rammp-feeding — End-to-End Feeding Pipeline (v0.8.79)">
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569"/>
@@ -25,8 +25,8 @@
   <rect x="1" y="1" width="1038" height="464" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
   <rect x="1" y="1" width="1038" height="56" rx="14" fill="#0f172a"/>
   <rect x="1" y="42" width="1038" height="15" fill="#0f172a"/>
-  <text x="24" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">rammp-feeding — End-to-End Feeding Pipeline (v0.8.71)</text>
-  <text x="24" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94a3b8">start_meal runs Phase A -> repeated Phase B (one bite per tap) -> Phase C; finish_feeding runs Phase C</text>
+  <text x="24" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">rammp-feeding — End-to-End Feeding Pipeline (v0.8.79)</text>
+  <text x="24" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#94a3b8">meal_mode orchestrates Eat (Phase A -&gt; B -&gt; C) &amp; Drink; reset_meal clears stale state; finish_feeding runs Phase C</text>
   <rect x="20" y="72" width="1000" height="114" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2"/>
   <text x="34" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1e40af">PHASE A — Fork Pick-Up  (CLI: rammp pick-fork  |  auto-clears stale holding if gripper empty)</text>
   <g filter="url(#shadow)">
@@ -87,7 +87,7 @@
   <circle cx="447" cy="247" r="10" fill="#d97706"/>
   <text x="447" y="251" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">7</text>
   <text x="463" y="251" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Poke + Pry + Scoop</text>
-  <text x="441" y="271" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#334155">Plunge 0.06m/s, -10° pry</text>
+  <text x="441" y="271" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#334155">Plunge 0.08m/s (20N), pry</text>
   <text x="441" y="286" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" fill="#64748b">-90° scoop + food_check</text>
   </g>
   <g filter="url(#shadow)">
