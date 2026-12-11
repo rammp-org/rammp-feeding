@@ -334,18 +334,20 @@ class Meal:
         robot, arm = self._get()
         q, name = meal_look.joints()
         self.step("meal_look", 0.05, say)
-        from rammp_feeding import fork
+        from rammp_feeding import acquire, fork
         if fork.used():                                      # the empty gripper as the fork's own look takes it there
             fork.recover(robot, arm)                         # (a pick that failed with the fingers in the opening,
                                                              # now straight to the menu: straight up out of it first)
-            arm.hold(fork.AtStand())                         # (fork.look_step: the fingers closed, out of the
+            st = fork.state()
+            stand_at = (st.get("stand") or st.get("hole") or {}).get("centre")
+            arm.hold(fork.AtStand(stand_at))                 # (fork.look_step: the fingers closed, out of the
             fork._close_fingers(self.engine._gripper())        # camera's view; the fingertips over the table)
         else:
             arm.hold(None)
         if name != str(meal_look.L()["pose"]):
             log.info("  meal look: %s is not captured (rammp capture %s): looking from %s", meal_look.L()["pose"],
                      meal_look.L()["pose"], name)
-        arm.travel(q, "to %s" % name)
+        acquire.travel_clear(arm, q, "to %s" % name, carrying=False)
         return robot, arm
 
     def _food_reach(self, arm) -> str:
