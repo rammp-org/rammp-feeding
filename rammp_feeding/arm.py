@@ -763,10 +763,16 @@ class Arm:
         max_tilt, worst = self.tilt_limit(path, tilt_cap), max(self.tilt(R) for _, R in poses)
         if worst > max_tilt + 1e-6:
             raise MoveError("the path tilts %s %.1f deg off vertical (limit %.0f)" % (self.held_name, worst, max_tilt))
+        start_fl = floor(tips[0][0], tips[0][1])
+        start_z = tips[0][2]
+        goal_ok = tips[-1][2] >= floor(tips[-1][0], tips[-1][1]) - 1e-6
+        allow_rise = goal_ok and (0.0 < start_fl - start_z <= 0.035)
         for t in tips:
-            if t[2] < floor(t[0], t[1]) - 1e-6:
+            fl = floor(t[0], t[1])
+            limit = min(fl, start_z) if allow_rise else fl
+            if t[2] < limit - 1e-6:
                 raise MoveError("the path takes %s tip to z %.3f at (%.3f, %.3f), under the floor there (%.3f)"
-                                % (self.held_name, t[2], t[0], t[1], floor(t[0], t[1])))
+                                % (self.held_name, t[2], t[0], t[1], fl))
             if max_reach_m is not None and math.hypot(t[0], t[1]) > max_reach_m + 1e-6:
                 raise MoveError("the path swings %s tip %.0f mm out from the arm's base (at most %.0f)"
                                 % (self.held_name, 1000 * math.hypot(t[0], t[1]), 1000 * max_reach_m))

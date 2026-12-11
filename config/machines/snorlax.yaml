@@ -59,6 +59,10 @@ workspace:
   overlook_camera_height_m: 0.40      # food_detect_start: the wrist camera this high over the table, over the bowl
                                       # (flatbot: 0.40 is the most straight down over the bowl at x 0.64, not the default 0.45)
   table_height_m: 0.145               # 2026-12-04: four force touches with the gripper closed (arm_tool_frame z at contact 0.19333 +- 0.00002, fingertips 47.9 mm past it); was 0.28 (depth, 2026-11-19)
+  drink_cup:                          # 2026-12-11: 12 oz soda can dimensions (replaces default 22 cm tall mug box so can beside fork holder does not trap empty gripper)
+    radius_m: 0.036
+    height_m: 0.135
+    error_m: 0.015
 
 perception:
   bowl_prompts: [blue plate, blue bowl, bowl, dish, plate]   # SAM3's words for the bowl in the wrist camera: the best

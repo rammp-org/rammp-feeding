@@ -292,6 +292,10 @@ def overlook_joints(arm, bowl_xy=None) -> list[float]:
     key = tuple(np.round(T1, 5)) + tuple(np.round(seed, 3)) + (tkey,)
     q_now = arm.q()
     cached = _RESOLVED.get(key)
+    if cached is not None:
+        m_off, deg_off = off_pose(arm, q_now, cached)
+        if m_off <= float(cfg.motion.near_pose_m) and deg_off <= float(cfg.motion.near_pose_deg):
+            return list(cached)
     if cached is None or max_step(q_now, cached) > 90.0:
         T0, _ = arm.tool(seed)
         n = max(4, int(math.ceil(np.linalg.norm(T1 - T0) / 0.015)))

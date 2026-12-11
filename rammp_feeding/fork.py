@@ -1161,12 +1161,15 @@ def look_step(r: Run) -> None:
     """The fingers closed (they go into the opening closed: closed()); a planned path to fork_look -- or, with the meal's
     look's holder (r.near, utensil.pick.near_look), to the close look over it (near_look_step), fork_look only where
     that is out of reach or refused."""
-    r.arm.hold(AtStand())
+    from rammp_feeding import acquire
+    st = state()
+    stand_at = (st.get("stand") or st.get("hole") or {}).get("centre")
+    r.arm.hold(AtStand(stand_at))
     r.step("look", 0.05, "Looking for the fork")
     _close_fingers(r.g)
     if r.near is not None and near_look_step(r):
         return
-    r.arm.travel(scene.captured("fork_look"), "to fork_look")
+    acquire.travel_clear(r.arm, scene.captured("fork_look"), "to fork_look", carrying=False)
 
 
 def _NL() -> dict:

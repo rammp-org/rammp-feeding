@@ -77,6 +77,7 @@ SKIP_FORK_BUTTON = {"button_id": "skip_fork", "label": "Find bowl"}
 RETRY_BOWL_BUTTON = {"button_id": "retry_bowl", "label": "Retry bowl"}
 BACK_PUT_FORK_BUTTON = {"button_id": "back_put_fork", "label": "Put fork back"}
 BACK_BOWL_BUTTON = {"button_id": "back_bowl", "label": "Back to bowl"}
+RETRY_BITE_BUTTON = {"button_id": "retry_bite", "label": "Try bite again", "default": True}
 RETRY_PUT_BUTTON = {"button_id": "retry_put", "label": "Retry put-back"}
 # between bites in meal_mode only (Feeding._feed_loop): the fork put back, then the drink (rammp_feeding/meal.py)
 MEAL_DRINK_BUTTON = {"button_id": "meal_drink", "label": "Have a drink"}
@@ -1238,29 +1239,83 @@ class Feeding(CapabilityEngine):
                 first = False
                 try:
                     result = self._feed(robot, arm, step)
-                except EngineError as e:
-                    if e.error_code not in ui_text.BITE_RETRY_CODES:
+                except Exception as e:
+                    from rammp_feeding import fork, scene
+                    if isinstance(e, (Cancelled, fork.ForkLost, fork.LiftRecovered)):
                         raise
-                    log.warning("  [start_meal] the bite ended %s: %s -- the meal goes on", e.error_code, e)
+                    if isinstance(e, EngineError) and e.error_code in ui_text.BITE_RETRY_CODES:
+                        log.warning("  [start_meal] the bite ended %s: %s -- the meal goes on", e.error_code, e)
+                        try:
+                            record.event("bite_failed", code=e.error_code, stage=self._belief.get("stage"),
+                                         message=str(e)[:500])
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if self._belief.get("ended") != e.error_code:
+                            self._belief = {"ended": e.error_code, "food": None, "message": str(e)}
+                        self._belief.setdefault("source", ui_text.source_of(e.error_code, e, self._belief.get("stage")))
+                        self._belief["detail"] = str(e)
+                        log.warning("  [start_meal] the retry question: source %s, stage %s", self._belief["source"],
+                                    self._belief.get("stage"))
+                        key = (e.error_code, self._belief.get("stage"))
+                        repeats = repeats + 1 if key == last_fail else 1
+                        last_fail = key
+                        self._belief["repeat"] = repeats
+                        deliveries += e.error_code in ("no_bite", "presentation_refused")
+                        if e.error_code in ("no_bite", "presentation_refused"):
+                            self._ask_label(ui, deliveries)
+                        continue
+                    log.warning("  [start_meal] the bite failed unexpectedly (%s: %s) -- offering recovery",
+                                type(e).__name__, e)
                     try:
-                        record.event("bite_failed", code=e.error_code, stage=self._belief.get("stage"),
-                                     message=str(e)[:500])
+                        record.event("bite_failed",
+                                     code=getattr(e, "error_code", None) or type(e).__name__,
+                                     stage=self._belief.get("stage"), message=str(e)[:500])
                     except Exception:  # noqa: BLE001
                         pass
-                    if self._belief.get("ended") != e.error_code:
-                        self._belief = {"ended": e.error_code, "food": None, "message": str(e)}
-                    self._belief.setdefault("source", ui_text.source_of(e.error_code, e, self._belief.get("stage")))
-                    self._belief["detail"] = str(e)
-                    log.warning("  [start_meal] the retry question: source %s, stage %s", self._belief["source"],
-                                self._belief.get("stage"))
-                    key = (e.error_code, self._belief.get("stage"))
-                    repeats = repeats + 1 if key == last_fail else 1
-                    last_fail = key
-                    self._belief["repeat"] = repeats
-                    deliveries += e.error_code in ("no_bite", "presentation_refused")
-                    if e.error_code in ("no_bite", "presentation_refused"):
-                        self._ask_label(ui, deliveries)
-                    continue
+                    tapped_rec = self._ask_recovery(
+                        ui, "Feeding: interrupted",
+                        "The bite was interrupted. Try the bite again, go back to the bowl, or put the fork back.",
+                        e, [RETRY_BITE_BUTTON, BACK_BOWL_BUTTON, BACK_PUT_FORK_BUTTON],
+                    )
+                    if tapped_rec == RETRY_BITE_BUTTON["button_id"]:
+                        try:
+                            self._away_from_user(robot, arm, step, 0.85)
+                            self._out_of_bowl(arm)
+                        except Exception as e_rec:  # noqa: BLE001
+                            log.warning("  [start_meal] recovery retract before retry failed (%s)", e_rec)
+                        try:
+                            over = bool(scene.is_at_food_detect_start(arm))
+                        except Exception:  # noqa: BLE001
+                            over = False
+                        if not over:
+                            try:
+                                over = bool(self._back_over_bowl(robot, arm))
+                            except Exception:  # noqa: BLE001
+                                over = False
+                        self._holding = None
+                        if not over:
+                            return {"bites": bites, "rescan_bowl": True}
+                        self._belief = {"ended": "delivery_retry", "food": None,
+                                        "message": "The last bite was interrupted. Choose Same bite again or New bite."}
+                        continue
+                    if tapped_rec == BACK_BOWL_BUTTON["button_id"]:
+                        try:
+                            self._away_from_user(robot, arm, step, 0.85)
+                            self._out_of_bowl(arm)
+                        except Exception as e_rec:  # noqa: BLE001
+                            log.warning("  [start_meal] recovery retract back to bowl failed (%s)", e_rec)
+                        self._holding = False
+                        try:
+                            over = bool(scene.is_at_food_detect_start(arm))
+                        except Exception:  # noqa: BLE001
+                            over = False
+                        if not over:
+                            return {"bites": bites, "rescan_bowl": True}
+                        self._belief = {"ended": None, "food": None, "message": "Back at the bowl."}
+                        continue
+                    if tapped_rec == BACK_PUT_FORK_BUTTON["button_id"]:
+                        return {"bites": bites}
+                    raise
                 last_fail, repeats = None, 0
                 bites += bool(result.get("bite_taken"))
                 if result.get("bowl_empty"):

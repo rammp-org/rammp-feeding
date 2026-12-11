@@ -287,8 +287,9 @@ def home(robot, arm, direct: bool = False, dps: float | None = None) -> None:
     if direct:
         arm.goto(scene.captured("home"), "direct to feeding_start", dps=dps or float(cfg.motion.direct_dps))
         return
+    from rammp_feeding import acquire
     goal = scene.captured("home")
-    arm.travel(goal, "to feeding_start", tilt_cap=home_tilt_cap(goal))
+    acquire.travel_clear(arm, goal, "to feeding_start", carrying=False, tilt_cap=home_tilt_cap(goal))
 
 
 def perceive_target(robot, arm) -> tuple[int, dict | None]:

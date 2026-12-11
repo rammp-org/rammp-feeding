@@ -627,14 +627,14 @@ def start_in_world(e: Exception) -> bool:
 
 
 def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Exception | str | None = None,
-               already_m: float = 0.0) -> float:
-    """After a plan refused for a start inside the planner's padded fork stand or table (start_in_world): straight up
-    in acquisition.scoop.extra_lift_step_m steps, each a guarded straight move (our boxes, the arm's links), until the
-    wrist and gripper are planner_margin clear of every box as the planner pads it (Arm.planner_gap) -- and, where the
-    refusal is given (refused), at least its reported depth + planner_margin: the planner's word over our spheres
-    (2026-12-07 campaign, chain c0017: ours 12 mm clear, the planner's "fork_stand (0 mm)", nothing risen, the swing
-    refused with the food on the fork) -- at most acquisition.scoop.extra_lift_max_m in all with already_m risen
-    before. Returns the metres risen (event rise_clear); MoveError from a step."""
+               already_m: float = 0.0, carrying: bool = True, inside: tuple[str, ...] = ("bowl",)) -> float:
+    """After a plan refused for a start inside the planner's padded fork stand, drink cup or table (start_in_world):
+    straight up in acquisition.scoop.extra_lift_step_m steps, each a guarded straight move (our boxes, the arm's
+    links), until the wrist and gripper are planner_margin clear of every box as the planner pads it (Arm.planner_gap)
+    -- and, where the refusal is given (refused), at least its reported depth + planner_margin: the planner's word over
+    our spheres (2026-12-07 campaign, chain c0017: ours 12 mm clear, the planner's "fork_stand (0 mm)", nothing risen,
+    the swing refused with the food on the fork) -- at most acquisition.scoop.extra_lift_max_m in all with already_m
+    risen before. Returns the metres risen (event rise_clear); MoveError from a step."""
     from rammp_feeding.arm import start_collision
     S = A.scoop
     cap, step = float(S.get("extra_lift_max_m", 0.10) or 0.0), float(S.get("extra_lift_step_m", 0.01) or 0.01)
@@ -642,22 +642,49 @@ def rise_clear(arm: Arm, label: str = "up, clear of the holder", refused: Except
     need, up = planner_margin(), 0.0
     depth = max([mm for k, mm in start_collision(str(refused))
                  if k.split("/")[-1] in ("fork_stand", "drink_cup", "table")] or [-1.0])
-    at_least = min(cap, depth / 1000.0 + need) if depth >= 0 else 0.0
-    first = arm.planner_gap(arm.q())
+    first = arm.planner_gap(arm.q(), carrying=carrying)
+    if depth >= 0:
+        at_least = min(cap, depth / 1000.0 + need)
+    elif first is None and refused is not None:
+        at_least = min(cap, need)
+    else:
+        at_least = 0.0
     got = first
     while (up < at_least - 1e-6 or (got is not None and got[0] < need - 1e-6)) and up < cap - 1e-6:
         T, R = arm.tool()
         dz = min(step, cap - up)
-        arm.straight(T + np.array([0.0, 0.0, dz]), R, float(A.stepped.rise_mps), label, inside=("bowl",),
-                     carrying=True, links=links_on())
+        arm.straight(T + np.array([0.0, 0.0, dz]), R, float(A.stepped.rise_mps), label, inside=inside,
+                     carrying=carrying, links=links_on())
         up += dz
-        got = arm.planner_gap(arm.q())
+        got = arm.planner_gap(arm.q(), carrying=carrying)
     record.event("rise_clear", risen_m=round(up, 4), planner_mm=None if depth < 0 else depth,
                  gap_m=None if first is None else round(first[0], 4),
                  gap_after_m=None if got is None else round(got[0], 4), need_m=need)
     log.info("    %s: %.0f mm up (%s)", label, 1000 * up, "no arm spheres to judge by" if got is None else
              "%.0f mm from %s as the planner pads it" % (1000 * got[0], got[2]))
     return up
+
+
+def travel_clear(arm: Arm, goal, label: str, *, carrying: bool = False,
+                 inside: tuple[str, ...] = ("bowl", "stand", "cup", "table"), **kw):
+    """arm.travel(goal, label, ...); if cuRobo refuses the start state for colliding with a padded table obstacle
+    (fork_stand, drink_cup, or table), rise straight up in guarded steps via rise_clear (capped at extra_lift_max_m)
+    and retry planning (Snorlax 2026-12-11: empty gripper over the fork holder trapped by feeding_drink_cup)."""
+    from rammp_feeding.arm import PlanError
+    travel_kw = dict(kw, carrying=True) if carrying else kw
+    risen = 0.0
+    while True:
+        try:
+            return arm.travel(goal, label, **travel_kw)
+        except PlanError as e:
+            if not start_in_world(e):
+                raise
+            log.info("    %s: start inside padded table obstacle: rising clear first, then retrying", label)
+            up = rise_clear(arm, "up, clear of table obstacle", refused=e, already_m=risen,
+                            carrying=carrying, inside=inside)
+            if up <= 0.0:
+                raise
+            risen += up
 
 
 # ------------------------------------------------------------------ the hover route
@@ -678,7 +705,7 @@ def back_over(arm: Arm) -> bool:
     that height or above it with the utensil within motion.max_tilt_deg of vertical; False, nothing moved,
     otherwise."""
     T, R = arm.tool()
-    T1, R1 = scene.overlook_goal(arm)
+    T1, R1 = arm.tool(scene.overlook_joints(arm))
     ws, tip = scene.workspace(), arm.tip()
     over = math.hypot(tip[0] - ws["bowl_xy"][0], tip[1] - ws["bowl_xy"][1]) < ws["bowl_radius"] + float(
         cfg.motion.free_space.bowl_margin_m)

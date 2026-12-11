@@ -4,7 +4,7 @@ Robot-assisted feeding on the Kinova Gen3 + Robotiq 2F-85, built as a RAMMP capa
 it picks up the fork from its holder, locates the bowl and food pieces, pierces and scoops a bite (or lets the user
 select a piece on the touchscreen), delivers it to the user's open mouth, and returns the fork to its stand.
 
-- **Latest release (`0.8.76`):** `ghcr.io/rammp-org/rammp-feeding:0.8.76` (GHCR, `arm64`; also `:latest` and `:sha-<commit>`).
+- **Latest release (`0.8.77`):** `ghcr.io/rammp-org/rammp-feeding:0.8.77` (GHCR, `arm64`; also `:latest` and `:sha-<commit>`).
 - **GPU-accelerated perception (`--runtime nvidia`):** Built on `rammp-cuda:2.4.0-jp6` with TensorRT 10.3 FP16 local detectors for the fork holder and bowl (`~26 MiB` VRAM total), keeping `SAM3` focused on food-piece segmentation.
 - **Shared state & platform services:** Runs on `kinova-gen3-ros2 2.3.2` + `RAMMP-CuRobo 2.2.0` (`/rammp_curobo/update_scene` + `/reset`), sharing `/srv/rammp_feeding/{config,runs}` with `rammp-drinking`.
 - **`meal_mode`:** eating and drinking as one action, offered on a food container or a drink: the wrist camera finds the bowl, the fork's holder and the drinks from one look over the table, and the drink is run by the `drinking` engine ([interface](docs/interface.md), [UI runbook](docs/ui_runbook.md)).
