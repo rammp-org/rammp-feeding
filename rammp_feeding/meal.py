@@ -47,7 +47,7 @@ STOP_BUTTON = {"button_id": "stop", "label": "Stop"}            # capability_ui'
 DEFAULTS = dict(idle_s=600.0, look_each_round=False, pick_direct=True, look_after_leg=False, direct_moves=True,
                 drink=dict(engine="drinking", action="drink", held_action="give_sip", put_down_action="put_down_drink",
                            accept_s=10.0, cancel_s=30.0, front_bias_frac=0.5,
-                           classes=["drink cup", "cup", "mug"]))
+                           classes=["drink cup", "cup", "mug", "can", "soda can", "drink can"]))
 SUCCESS, FAILED, CANCELLED = 0, 1, 2                             # rammp_orchestrator_interfaces/Result's status
 
 
