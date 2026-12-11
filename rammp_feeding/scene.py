@@ -115,7 +115,8 @@ def workspace() -> dict:
         raise FileNotFoundError("no reading of the bowl (%s) -- rammp locate-scene" % f)
     st = read_json(f)
     wrist_e = float(cfg.perception.wrist_bowl_error_m)
-    scene_e = (float(cfg.scene_camera.error_m) if st.get("source") not in ("site", "fork_look", "selection") else
+    scene_e = (float(cfg.scene_camera.error_m) if st.get("source") not in ("site", "fork_look", "selection",
+                                                                         "meal_look") else
                wrist_e if st.get("refined_by") else
                float(cfg.get("perception.bowl_from_selection.error_m", 0.04) or 0.04) if st.get("source") == "selection"
                else float(cfg.workspace.bowl_centre_error_m))

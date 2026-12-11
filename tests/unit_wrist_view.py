@@ -169,27 +169,83 @@ class Contract(unittest.TestCase):
         x0, y0, x1, y1 = box
         return (u - x0) * 800 / (x1 - x0), (v - y0) * 500 / (y1 - y0)
 
-    def test_drawn_as_place_containers_picker(self):
+    def test_pieces_outlined_blue_the_chosen_gold(self):
+        from rammp_feeding.ramms_ui_tools import style
         for crop in (False, True):
             v, s, out, box, o, Rc = self._drawn(crop)
             self.assertEqual(out.shape, (500, 800, 3))
             self.assertEqual(v.caption, wrist_view.AIMING)
-            m = np.zeros((400, 640), bool)                         # the pieces, in the shown picture
-            for r in self.ranked:
-                m |= r["d"].mask
-            shown = np.asarray(Image.fromarray(m).resize((800, 500), Image.NEAREST, box=box))
             plain = np.asarray(Image.fromarray(self.rgb).resize((800, 500), Image.BILINEAR, box=box)).astype(float)
-            want = 0.55 * plain + 0.45 * wrist_view.GREEN
-            inner = shown & ~np.any(out == wrist_view.RING, -1)
-            self.assertLess(np.abs(out[inner] - want[inner]).mean(), 6.0, crop)
-            self.assertLess(np.abs(out[~shown] - plain[~shown]).mean(), 6.0, crop)   # no words, no bars
-            u, vv = self.arm.cam.pixel(Rc.T @ (s["target"] - o))      # the ring round the landing point
-            cu, cv = self.to_out(box, u, vv)
-            ys, xs = np.nonzero(np.all(out == wrist_view.RING, -1))
-            self.assertGreater(len(xs), 30, crop)
-            d = np.hypot(xs - cu, ys - cv)
-            self.assertLess(d.max() - d.min(), 8 * (1 + crop), crop)  # one circle-ish ring, ~3 px wide
-            self.assertLess(np.hypot(xs.mean() - cu, ys.mean() - cv), 0.2 * d.mean(), crop)
+            changed = np.abs(out.astype(float) - plain).max(-1) > 40
+            masks = [r["d"].mask for r in self.ranked]
+            import cv2
+            def rim(m, px):                                          # a band round the mask's edge, in the output
+                sh = np.asarray(Image.fromarray(m).resize((800, 500), Image.NEAREST, box=box)).astype(np.uint8)
+                k = np.ones((2 * px + 1, 2 * px + 1), np.uint8)
+                return (cv2.dilate(sh, k) > 0) & ~(cv2.erode(sh, k) > 0), cv2.erode(sh, k) > 0
+            band0, core0 = rim(masks[0], 12)
+            near = lambda rgb, m: (np.abs(out[m].astype(int) - np.array(rgb)).max(-1) < 40).sum()  # noqa: E731
+            self.assertGreater(near(style.ROLE_SELECTED, band0), 30, crop)       # the chosen one outlined gold
+            others = np.zeros((500, 800), bool)
+            for m in masks[1:]:
+                others |= rim(m, 6)[0]
+            inside = np.zeros((500, 800), bool)                      # the pieces' insides, clear of every outline
+            for m in masks:
+                inside |= rim(m, 12)[1]
+            for m in masks:
+                inside &= ~rim(m, 12)[0]
+            self.assertGreater(inside.sum(), 50, crop)
+            self.assertLess(changed[inside].mean(), 0.05, crop)      # the pieces' own texture kept: no tint
+            self.assertGreater(near(style.ITEM_BLUE, others & ~band0), 30, crop)  # the rest blue
+            allm = np.zeros((400, 640), bool)
+            for m in masks:
+                allm |= m
+            far = ~rim(allm, 30)[0] & ~rim(allm, 30)[1]
+            self.assertLess(changed[far].mean(), 0.01, crop)         # nothing away from the pieces: no words, bars
+            self.assertEqual(near(wrist_view.RING, far), 0, crop)    # and no ring: the gold outline says it
+        v.choosing(0.5, "Going in 2 s")                              # the choice's countdown: drawn at the foot
+        with v._lock:
+            s = dict(v._state)
+        out2 = v.draw(self.rgb, self.q, s)
+        self.assertGreater(np.abs(out2[440:].astype(float) - out[440:].astype(float)).max(-1).__gt__(40).mean(), 0.01)
+        tap = None                                                   # a tap on a piece names it
+        for i, m in enumerate(masks):
+            sh = np.asarray(Image.fromarray(m).resize((800, 500), Image.NEAREST, box=box))
+            ys, xs = np.nonzero(sh)
+            if len(xs):
+                j = len(xs) // 2
+                tap = (i, (float(xs[j]), float(ys[j])))
+                break
+        self.assertIsNotNone(tap)
+        got = v.piece_at(tap[1], (800, 500))
+        self.assertIsNotNone(got)
+        self.assertTrue(masks[got][int(box[1] + tap[1][1] * (box[3] - box[1]) / 500),
+                                   int(box[0] + tap[1][0] * (box[2] - box[0]) / 800)])
+        self.assertIsNone(v.piece_at((2.0, 2.0), (800, 500)) if not any(
+            m[int(box[1]), int(box[0])] for m in masks) else None)
+
+    def test_moved_camera_rings_the_landing_point(self):
+        v = wrist_view.WristView(FakeRunUI(), Bot(self.rgb, self.q), self.arm, start=False)
+        self.addCleanup(v.close)
+        v.crop = False
+        v.aim(self.target)
+        moved = list(self.q)
+        moved[5] += 0.8                                              # (moved: the masks no longer fit)
+        with v._lock:
+            s = dict(v._state)
+        out = v.draw(self.rgb, moved, s)
+        o, Rc = perception.scene.camera_pose(self.arm, moved)
+        box = (0.0, 0.0, 640.0, 400.0)
+        u, vv = self.arm.cam.pixel(Rc.T @ (s["target"] - o))      # the ring round the landing point
+        cu, cv = self.to_out(box, u, vv)
+        ys, xs = np.nonzero(np.all(out == wrist_view.RING, -1))
+        self.assertGreater(len(xs), 30)
+        d = np.hypot(xs - cu, ys - cv)
+        self.assertLess(d.max() - d.min(), 8)                       # one circle-ish ring, ~3 px wide
+        self.assertLess(np.hypot(xs.mean() - cu, ys.mean() - cv), 0.2 * d.mean())
+
+    def test_framed_on_the_bowl(self):
+        v, s, out, box, o, Rc = self._drawn(True)
         x0, y0, x1, y1 = box                                       # framed on the bowl: smaller than the frame,
         self.assertLess(x1 - x0, 400)                              # its shape the picture's, inside the frame
         self.assertAlmostEqual((x1 - x0) / (y1 - y0), 1.6, places=3)
@@ -197,6 +253,62 @@ class Contract(unittest.TestCase):
         bowl = U.load(NAME)[4]
         bv, bu = np.nonzero(bowl)
         self.assertGreater(((bu >= x0) & (bu <= x1) & (bv >= y0) & (bv <= y1)).mean(), 0.97)
+
+    def test_the_bite_question_a_tap_on_a_piece_makes_it_the_target(self):
+        from rammp_feeding import bite_choice
+        from rammp_feeding.ramms_ui_tools import style
+        masks = [r["d"].mask for r in self.ranked]
+        bowl = U.load(NAME)[4]
+        cands = [dict(piece=dict(r["g"], box=r["d"].box), _view=perception.View(self.q, masks, k, bowl))
+                 for k, r in enumerate(self.ranked)]
+        tgt = dict(cands[0], _candidates=cands)
+
+        class Prep:                                                  # (poke.Prepared's surface)
+            target, cand_idx, asked = tgt, 0, []
+
+            def select_piece(self, k, target=None):
+                self.asked.append(k)
+                self.cand_idx = k
+                v.aim(cands[k], ring=True)
+                return k + 1, len(cands)
+        v = wrist_view.WristView(FakeRunUI(), Bot(self.rgb, self.q), self.arm, start=False)
+        self.addCleanup(v.close)
+        v.aim(cands[0], ring=True)
+        with v._lock:
+            s = dict(v._state)
+        v.draw(self.rgb, self.q, s)                                  # (the frame the user sees: its box kept)
+        x0, y0, x1, y1 = v._box
+        k = len(masks) - 1                                           # (a piece no other mask covers, at a pixel)
+        others = np.logical_or.reduce([m for i, m in enumerate(masks) if i != k])
+        vv, uu = np.nonzero(masks[k] & ~others)
+        j = len(uu) // 2
+        tap = [(uu[j] - x0) * 800 / (x1 - x0), (vv[j] - y0) * 500 / (y1 - y0)]
+
+        class UI:
+            def __init__(self):
+                self.events, self.sent = [{"tap_point": tap, "image_size": [800, 500]}, None,
+                                          {"tap_point": tap, "image_size": [800, 500]}], []
+
+            def send(self, message, buttons, **kw):
+                self.sent.append(message)
+
+            def _wait(self, wanted, timeout_s, on_tap=None, raise_on_cancel=True, on_image_tap=None):
+                e = self.events.pop(0) if self.events else None
+                if isinstance(e, dict):
+                    on_image_tap(e)
+                    return None
+                return e
+        prep = Prep()
+        buttons = [{"button_id": "new", "label": "New bite"}, {"button_id": "finish", "label": "Done eating"}]
+        got = bite_choice.Question(UI(), prep=prep, view=v, sleep=lambda s: None).ask("Again?", buttons, 30.0)
+        self.assertEqual((prep.asked, got), ([k], "new"))            # (the tap chose it; a second tap fed)
+        with v._lock:
+            s = dict(v._state)
+        out = v.draw(self.rgb, self.q, s)
+        sh = np.asarray(Image.fromarray(masks[k]).resize((800, 500), Image.NEAREST, box=v._box))
+        ys, xs = np.nonzero(sh)
+        roi = out[max(0, ys.min() - 8):ys.max() + 8, max(0, xs.min() - 8):xs.max() + 8].astype(int)
+        self.assertGreater((np.abs(roi - np.array(style.ROLE_SELECTED)).max(-1) < 40).sum(), 30)   # (now gold)
 
     def test_over_then_down(self):
         v = wrist_view.WristView(FakeRunUI(), Bot(self.rgb, self.q), self.arm, start=False)

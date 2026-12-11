@@ -126,6 +126,6 @@ drinking:                             # shared with rammp-drinking (mounted at /
   delivery:
     wait_open: true                   # MediaPipe open-mouth detection before approaching (straw parallel to camera)
     pre_approach_wait_s: 0.0          # optional pre-approach pause (override via `rammp-drink site set --drink-wait`)
-    stop_m: 0.10                      # straw tip stops 10 cm short of mouth (tune via `rammp-drink site set --drink-stop`)
-    aim_dz_m: 0.0
+    stop_m: 0.15                      # drink tip stops 15 cm short of mouth (tune via `rammp-drink site set --drink-stop`)
+    aim_dz_m: -0.03                   # 3 cm below detected mouth centre
   sip_s: 5.0                          # hold 5 s at mouth to let user drink (tune via `rammp-drink site set --drink-sip`)

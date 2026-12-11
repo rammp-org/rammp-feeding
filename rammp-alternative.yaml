@@ -11,7 +11,9 @@
     # Transcribed from the feeding module's rammp-alternative.yaml. A capability engine (rammp-kitchen-capability-
     # engines' CapabilityEngine, engine id `feeding`): it registers with the orchestrator and moves the arm only in an
     # action the orchestrator starts (start_meal: the fork picked up, the meal's bites one per tap on its panel, the
-    # fork put back; finish_feeding: the fork put back; docs/interface.md, docs/ui_runbook.md). It moves the arm only through
+    # fork put back; finish_feeding: the fork put back; meal_mode: eating and drinking as one action, its drink the
+    # `drinking` node's own action sent with this action's token, so select `drinking` alongside for a drink to be
+    # offered; docs/interface.md, docs/ui_runbook.md). It moves the arm only through
     # the arm node (execute_joint_trajectory: its own IK paths and the planner's paths), so `arm`,
     # `arm_state_publisher` and `planner` must be selected alongside, with `wrist_camera`, `scene_camera` and `sam3`.
     # Stopping it cancels the action in flight: the move stops and the arm settles. It commands the gripper only to pick

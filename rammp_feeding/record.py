@@ -136,8 +136,11 @@ def here() -> Path | None:
     return (_dir["stage"] or _dir["bite"] or _dir["session"]) if on() else None
 
 
-def event(kind: str, **data: Any) -> None:
-    """A structured event, to the session's events.jsonl (and log.txt at DEBUG). Never printed."""
+def event(kind: str, /, **data: Any) -> None:
+    """A structured event, to the session's events.jsonl (and log.txt at DEBUG). Never printed.
+
+    `kind` is positional only: a `kind=` among the data can then never raise inside an action (it would be
+    overwritten by the event's own, so tests/unit_meal_ui.py keeps call sites from passing one)."""
     s = _dir["session"] if on() else None
     if s is None:
         return

@@ -46,6 +46,14 @@ def forget() -> None:
         _KEPT.clear()
 
 
+def restore(k: dict) -> None:
+    """A kept() put back as it was, its time too (meal_mode: the activate's selection, after an eat leg aimed from
+    its own look)."""
+    with _LOCK:
+        _KEPT.clear()
+        _KEPT.update(copy.deepcopy(k or {}))
+
+
 def kept() -> dict:
     """{instance_id, world, t} as kept, or {} (no activate since the last forget)."""
     with _LOCK:

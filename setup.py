@@ -4,9 +4,12 @@ from setuptools import setup
 
 setup(
     name="rammp_feeding",
-    version="0.8.71",
-    packages=["rammp_feeding"],
-    package_data={"rammp_feeding": ["models/*.onnx", "models/*.pt"]},
+    version="0.8.74",
+    # rammp_feeding.ramms_ui_tools: the demo's UI toolkit, vendored (its SOURCE names the repo and commit): the meal's
+    # picture and the bite's piece view are drawn with it; its fonts (Lexend, SIL OFL) ship with it
+    packages=["rammp_feeding", "rammp_feeding.ramms_ui_tools"],
+    package_data={"rammp_feeding": ["models/*.onnx", "models/*.pt"],
+                  "rammp_feeding.ramms_ui_tools": ["fonts/*.ttf", "fonts/*.txt", "SOURCE"]},
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/rammp_feeding"]),
         ("share/rammp_feeding", ["package.xml"]),
