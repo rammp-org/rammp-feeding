@@ -73,9 +73,9 @@ RESCAN_BOWL_BUTTON = {"button_id": "rescan_bowl", "label": "Re-scan bowl"}
 OTHER_PIECE_BUTTON = {"button_id": "other_piece", "label": "Different piece"}
 BACK_ALIGN_BUTTON = {"button_id": "back_align", "label": "Back to align"}
 RETRY_FORK_BUTTON = {"button_id": "retry_fork", "label": "Retry fork"}
-SKIP_FORK_BUTTON = {"button_id": "skip_fork", "label": "Next: Find bowl"}
+SKIP_FORK_BUTTON = {"button_id": "skip_fork", "label": "Find bowl"}
 RETRY_BOWL_BUTTON = {"button_id": "retry_bowl", "label": "Retry bowl"}
-BACK_PUT_FORK_BUTTON = {"button_id": "back_put_fork", "label": "Back: Put fork back"}
+BACK_PUT_FORK_BUTTON = {"button_id": "back_put_fork", "label": "Put fork back"}
 BACK_BOWL_BUTTON = {"button_id": "back_bowl", "label": "Back to bowl"}
 RETRY_PUT_BUTTON = {"button_id": "retry_put", "label": "Retry put-back"}
 # between bites in meal_mode only (Feeding._feed_loop): the fork put back, then the drink (rammp_feeding/meal.py)
@@ -302,7 +302,7 @@ class Feeding(CapabilityEngine):
     actions = [
         Action("start_meal", "Start the meal", perception_classes=list(FOOD_CLASSES)),
         Action("finish_feeding", "Put the fork back", perception_classes=list(FOOD_CLASSES)),
-        Action("meal_mode", "Meal: eat and drink"),
+        Action("meal_mode", "Eat and drink"),
     ]
 
     def __init__(self, engine_id: str = "feeding"):
@@ -2131,7 +2131,7 @@ class Feeding(CapabilityEngine):
                 return {"bowl_xy_m": [0.45, 0.0], "fork_instance_id": fork_id, "bites": bites, "put_down": True}
             if action_id == "meal_mode":                     # (the menu once, then done: nothing moves, no drink sent)
                 from rammp_feeding import meal
-                ui.ask("Eat or drink, or done? (mock)", [meal.EAT_BUTTON, meal.DRINK_BUTTON, meal.DONE_BUTTON],
+                ui.ask("Eat, drink, or done? (mock)", [meal.EAT_BUTTON, meal.DRINK_BUTTON, meal.DONE_BUTTON],
                        timeout_s=5.0)
                 return {"bites": 0, "drinks": 0, "sips": 0, "rounds": 0, "put_down": True}
             self._meal = False

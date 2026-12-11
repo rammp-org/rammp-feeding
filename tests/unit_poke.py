@@ -103,7 +103,7 @@ class Plan(Site):
         v = dz / np.asarray(p["durations"])
         self.assertAlmostEqual(float(v.max()), 0.12, delta=0.005)
         last = np.cumsum(dz[::-1])[::-1] <= 0.015
-        self.assertLess(float(v[last].max()), 0.0305)
+        self.assertLess(float(v[last].max()), float(poke.K("slow_mps", 0.08)) + 0.001)
         top = self.arm.tip(p["rise"][-1])
         self.assertAlmostEqual(float(top[2]), TABLE + RIM_H + 0.09, delta=0.001)
         self.assertLess(self.arm.tilt(self.arm.tool(p["rise"][-1])[1]), 0.5)
@@ -120,7 +120,7 @@ class Plan(Site):
 
     def test_the_floor_met_early_ends_the_poke_and_is_kept(self):
         floor = BOUND + 0.015
-        self.robot.wrench_fn = lambda r: 12.0 * UP if self.arm.tip(r.joints())[2] < floor else np.zeros(6)
+        self.robot.wrench_fn = lambda r: (float(poke.K("in_food_n", 20.0)) + 4.0) * UP if self.arm.tip(r.joints())[2] < floor else np.zeros(6)
         p = poke.plan(self.robot, self.arm, target(self.arm, self.q, top=floor + 0.012))
         got = poke.run(self.robot, self.arm, p)
         self.assertTrue(got["floor_met"])

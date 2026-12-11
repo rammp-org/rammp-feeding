@@ -1654,7 +1654,7 @@ class NoChairMoveWithTheForkHeld(unittest.TestCase):
         self.assertTrue(held)
         lines = text.split("\n")
         self.assertEqual(len(lines), 5, text)
-        self.assertIn("the chair has probably moved", lines[0])
+        self.assertIn("the chair may have moved", lines[0])
         self.assertEqual(lines[1], "Source: contact guard (joint torques)")
         self.assertIn(ui_text.FORK_STILL, lines[2])
         self.assertIn("joint 2 torque jumped -14.71 to -17.90 N.m", lines[3])
@@ -2084,7 +2084,7 @@ class BiteQuestionWords(unittest.TestCase):
 
     def test_the_resume_question_matches_its_buttons(self):
         asked, _ = self.run_loop(["finish"], holding=None, first=False)
-        self.assertTrue(asked[0][0].startswith("The meal goes on with the fork in the gripper."), asked[0][0])
+        self.assertTrue(asked[0][0].startswith("Resuming the meal with the fork in the gripper."), asked[0][0])
         self.assertNotIn("Feed a bite", asked[0][0])
 
 

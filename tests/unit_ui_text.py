@@ -194,7 +194,7 @@ class MealTexts(unittest.TestCase):
         cases = {
             ("bite", None): ("Bite taken. Ready for the next one?", "new"),
             ("no_bite", None): ("No bite was felt. The food may still be on the fork.", "same"),
-            ("no_bite", True): ("No bite was felt. The food looks to be still on the fork.", "same"),
+            ("no_bite", True): ("No bite was felt. There still appears to be food on the fork.", "same"),
             ("declined", None): ("No open mouth was seen. The food is still on the fork.", "same"),
             ("not_now", None): ("OK, not now. The food is still on the fork.", "same"),
         }

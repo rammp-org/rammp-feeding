@@ -444,7 +444,7 @@ class TheMenu(unittest.TestCase):
         self.assertEqual(got, "drink:cup_2")
         self.assertEqual(m.chosen, "cup_2")
         self.assertEqual(tilt.aims, ["bowl_1", "cup_2"])          # (the default looked at as it opens)
-        self.assertIn("Tap a food or drink", ui.sent[0][0])
+        self.assertIn("Tap food or a drink", ui.sent[0][0])
         self.assertIn("stop", ui.sent[0][1])
 
     def test_a_button_is_a_button(self):

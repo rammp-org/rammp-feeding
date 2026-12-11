@@ -167,7 +167,7 @@ and `mug` (for `meal_mode` only: on a drink it offers nothing else). Locks the `
 | --- | --- | --- | --- |
 | `start_meal` | Start the meal | — | `bowl_xy_m`, `fork_instance_id`, `bites`, `bowl_empty` (the bowl ran out), `put_down`; `stopped_after` when the pick stopped part way |
 | `finish_feeding` | Put the fork back | — | `put_down`; `already_on_stand` when the fork's state says it is in its holder (nothing moved) |
-| `meal_mode` | Meal: eat and drink | — | `rounds`, `bites`, `drinks`, `sips`, `bowl_empty`, `put_down`, `items` (the last look's: role, label, score, xyz, radius, height, how it was placed) |
+| `meal_mode` | Eat and drink | — | `rounds`, `bites`, `drinks`, `sips`, `bowl_empty`, `put_down`, `items` (the last look's: role, label, score, xyz, radius, height, how it was placed) |
 
 `start_meal` and `finish_feeding` need a stand to pick the fork from (`utensil.pick.use`). The orchestrator's current build labels each button
 with the action id, not the label.
@@ -201,7 +201,7 @@ a robot.
 1. **The menu.** The look's picture (`meal_view.py`: each food and drink outlined in sparkling blue, the fork's holder
    outlined plainly, the selected one glowing gold, labels and a title band; 720 x 720 on the overlay feed, drawn in a
    worker process at `meal.view.rate_hz`) with **Eat**, **Have a drink** (one
-   button per drink where there are several: "Drink: the left soda can", left to right as in the picture), **Look again**, **Done** and Stop. A tap on a
+   button per drink where there are several: "Drink from left soda can", left to right as in the picture), **Look again**, **Done** and Stop. A tap on a
    drink or the food in the picture selects it (gold) and makes its button the default; a tap on the selected one is its
    button. With the base held (below) the joystick selects too: left / right steps through the food and drinks in
    picture order, held forward (`meal.stick.confirm_hold_s`, 0.8 s) presses the selected one's button, held back
