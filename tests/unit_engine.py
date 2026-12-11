@@ -210,17 +210,23 @@ class Availability(unittest.TestCase):
         """A drink's own actions are the drinking engine's: on a cup this engine offers the meal and nothing else;
         on a food container, its own two and the meal."""
         cls = type(self.node)
-        self.assertTrue({"food container", "drink cup", "cup", "mug"} <= set(cls.perception_classes))
+        self.assertTrue({"food container", "drink cup", "cup", "mug", "can", "soda can", "drink can"}
+                        <= set(cls.perception_classes))
         by_id = {a.action_id: a for a in cls.actions}
         self.assertEqual(by_id["meal_mode"].perception_classes, [])              # (every class of the engine's)
         self.assertNotIn("drink cup", by_id["start_meal"].perception_classes)
+        self.assertNotIn("soda can", by_id["start_meal"].perception_classes)
         for bypass in (True, False):
             world = {"world_state_checking_bypass": bypass, "gripper": {},
-                     "objects": {"cup_1": {"perception_class": "drink cup"}, "bowl_1": {"perception_class": "food container"}}}
+                     "objects": {"cup_1": {"perception_class": "drink cup"},
+                                 "can_1": {"perception_class": "soda can"},
+                                 "bowl_1": {"perception_class": "food container"}}}
             with mock.patch("rammp_feeding.fork.used", return_value=True):
                 cup = self.node.availability("cup_1", world)
+                can = self.node.availability("can_1", world)
                 bowl = self.node.availability("bowl_1", world)
             self.assertEqual([(a.action_id, a.available) for a in cup], [("meal_mode", True)])
+            self.assertEqual([(a.action_id, a.available) for a in can], [("meal_mode", True)])
             self.assertEqual({a.action_id for a in bowl}, {"start_meal", "finish_feeding", "meal_mode"})
 
     def test_meal_mode_goes_on_with_the_fork_or_a_drink_held_and_refuses_another_engines_object(self):
@@ -1783,6 +1789,29 @@ class CupHeld(unittest.TestCase):
         self.assertFalse(engine.cup_held())
         f.write_text("not json")
         self.assertFalse(engine.cup_held())
+
+    def test_cup_really_held_uses_can_bounds_for_can_vessel(self):
+        import json
+        from rammp_feeding.config import state_dir
+        f = state_dir() / "drink_state.json"
+        self.addCleanup(f.unlink, missing_ok=True)
+        e = engine.Feeding.__new__(engine.Feeding)
+
+        # Soda can: closed past can (0.55) clears stale holding=True; gripping can (0.28) stays held.
+        f.write_text(json.dumps({"holding": True, "vessel": "can"}))
+        e._gripper = lambda: types.SimpleNamespace(position=lambda: 0.28)
+        self.assertTrue(e._cup_really_held("meal_mode"))
+        e._gripper = lambda: types.SimpleNamespace(position=lambda: 0.55)
+        self.assertFalse(e._cup_really_held("meal_mode"))
+        self.assertFalse(json.loads(f.read_text())["holding"])
+
+        # Mug: 0.55 is still inside mug handle bounds (0.15..0.88), so stays held; 0.93 clears it.
+        f.write_text(json.dumps({"holding": True, "vessel": "mug"}))
+        e._gripper = lambda: types.SimpleNamespace(position=lambda: 0.55)
+        self.assertTrue(e._cup_really_held("meal_mode"))
+        e._gripper = lambda: types.SimpleNamespace(position=lambda: 0.93)
+        self.assertFalse(e._cup_really_held("meal_mode"))
+        self.assertFalse(json.loads(f.read_text())["holding"])
 
 
 class MealDirectMoves(unittest.TestCase):

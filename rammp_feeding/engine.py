@@ -81,7 +81,7 @@ RETRY_PUT_BUTTON = {"button_id": "retry_put", "label": "Retry put-back"}
 # between bites in meal_mode only (Feeding._feed_loop): the fork put back, then the drink (rammp_feeding/meal.py)
 MEAL_DRINK_BUTTON = {"button_id": "meal_drink", "label": "Have a drink"}
 FOOD_CLASSES = ["food container", "food", FORK_PERCEPTION_CLASS]
-DRINK_CLASSES = ["drink cup", "cup", "mug"]      # rammp_drinking's own (perception's label for a cup or mug first)
+DRINK_CLASSES = ["drink cup", "cup", "mug", "can", "soda can", "drink can"]  # rammp_drinking's own perception_classes
 STATE_ASK_WAIT_S = 60.0
 RELEASE_WAIT_S = 60.0                    # that panel waits this long for the tap (capability_ui's NOTICE_TIMEOUT_S)
 NO_SESSION_TOKEN = "no session token in the goal: the screen would not show this meal; press Start again"
@@ -608,15 +608,28 @@ class Feeding(CapabilityEngine):
 
     def _cup_really_held(self, action_id: str) -> bool:
         """rammp_drinking's cup in the gripper (cup_held: drink_state.json), checked against the fingers: said held
-        with the fingers reading empty (shut, or wide open) is a stale file, cleared and logged."""
+        with the fingers reading empty (shut, or wide open; for a soda can, past squeeze_to) is a stale file, cleared
+        and logged."""
         if not cup_held():
             return False
         g_pos = self._gripper().position()
-        if g_pos is None or not (g_pos < 0.15 or g_pos > 0.88):
+        if g_pos is None:
             return True
-        log.info("  [%s] stale drink_state.json holding=True (live gripper=%.3f, empty): clearing", action_id, g_pos)
+        p = config.state_dir() / "drink_state.json"
+        vessel = ""
         try:
-            p = config.state_dir() / "drink_state.json"
+            if p.exists():
+                vessel = str((json.loads(p.read_text()) or {}).get("vessel") or "")
+        except (OSError, ValueError, TypeError):
+            pass
+        # Soda can (65 mm, squeeze_to 0.35): fingers < 0.08 (wide open) or > 0.45 (closed past the can) are empty;
+        # mug handle (held by opening): < 0.15 or > 0.88 is empty.
+        empty = (g_pos < 0.08 or g_pos > 0.45) if vessel == "can" else (g_pos < 0.15 or g_pos > 0.88)
+        if not empty:
+            return True
+        log.info("  [%s] stale drink_state.json holding=True (vessel=%s, live gripper=%.3f, empty): clearing",
+                 action_id, vessel or "mug", g_pos)
+        try:
             d = json.loads(p.read_text()) if p.exists() else {}
             d["holding"] = False
             p.write_text(json.dumps(d, indent=1))
@@ -1080,7 +1093,7 @@ class Feeding(CapabilityEngine):
         from rammp_feeding import align
         from rammp_feeding.config import cfg
         bowl_classes = ["food container", "food"]
-        cup_classes = list(cfg.get("workspace.drink_cup.classes", ["drink cup", "cup", "mug"]) or ["drink cup"])
+        cup_classes = list(cfg.get("workspace.drink_cup.classes", DRINK_CLASSES) or DRINK_CLASSES)
         cup_xy = self._live_tracked_xy(robot, ctx, cup_classes, max_age_s=15.0)
         return align.guide_alignment(
             self, arm, ui, ctx,
