@@ -1,7 +1,7 @@
-# rammp-feeding — Operator Cheatsheet (`v0.8.71`)
+# rammp-feeding — Operator Cheatsheet (`v0.8.79`)
 
 > **Rule #1:** Never run the `rammp` CLI while Sheppy's `sheppy-feeding` ROS 2 node is running — only one program may command the arm at a time. Keep another terminal ready with `rammp-stop`.
-> **Gen 1.5 / Snorlax (`0.8.71`):** Runs with `--runtime nvidia` (TensorRT FP16 fork-holder + bowl detectors `~26 MiB` VRAM), wrist `table_z` floor + adaptive overlook (`+10 mm` tip margin), `0.06 m/s` plunge + `-10°` pry tilt + auto `food_check` retry, and `14.5 mm` Fjork socket offset.
+> **Gen 1.5 / Snorlax (`0.8.79`):** Runs with `--runtime nvidia` (TensorRT FP16 fork-holder + bowl detectors `~26 MiB` VRAM), `meal_mode` + `reset_meal` top-level UI buttons, wrist `table_z` floor + adaptive overlook (`+10 mm` tip margin), `0.08 m/s` / `20 N` firm-food poke + `-10°` pry tilt + delivery recovery prompt, auto start-collision escape, and lazy `/scene_camera` subscriptions.
 
 ![rammp-feeding End-to-End Pipeline](docs/assets/pipeline.svg)
 
@@ -47,7 +47,7 @@ Run each step in order, verify the arm, then run the next.
 | 8 | `rammp perceive` | **READ-ONLY:** `SAM3` food-piece segmentation & 3D target centroid |
 | 9 | `rammp acquire --stop-after over` | Align fork tines above target food piece clear of bowl rim |
 | 10 | `rammp acquire --start-at over --stop-after hover10` | Optional `10 mm` aim check (tweak with `rammp tip DX DY`) |
-| 11 | `rammp acquire --start-at over --stop-after plunge` | Crisp plunge (`0.06 m/s`) + **`-10°` pry tilt** to seat piece on tines |
+| 11 | `rammp acquire --start-at over --stop-after plunge` | Crisp plunge (`0.08 m/s`, `20 N` ceiling) + **`-10°` pry tilt** to seat piece on tines |
 | 12 | `rammp acquire --start-at scoop` | `-90°` level scoop lift clear of rim + `food_check` |
 | 13 | `rammp deliver --stop-after swing` | Swing to user-facing `deliver` pose |
 | 14 | `rammp deliver --start-at look --stop-after look` | Start MediaPipe open-mouth detector & save 3D lip depth (`last_mouth.json`) |
@@ -80,10 +80,22 @@ rammp touch-table               # force-guarded table height touch-off (closed f
 
 ## 3. ROS 2 / Sheppy Interface (`feeding_node`)
 
-Launched by **Sheppy** (`rammp-deployments/december_2026/sheppy-manifest.yaml` — `rammp_feeding_docker` pinned to `0.8.71`, `rammp_feeding_latest` on `:latest`, `runtime: nvidia`) or standalone via `ros2 launch rammp_feeding feeding.launch.py use_orchestrator:=false`.
+Launched by **Sheppy** (`rammp-deployments/december_2026/sheppy-manifest.yaml` — `rammp_feeding_docker` pinned to `0.8.79`, `rammp_feeding_latest` on `:latest`, `runtime: nvidia`) or standalone via `ros2 launch rammp_feeding feeding.launch.py use_orchestrator:=false`.
+
+On the touchscreen, both food containers and drinks show **`meal_mode` (#1)** and **`reset_meal` (#2)**; `finish_feeding` appears only while a fork is held.
 
 ```bash
-# start_meal: picks up fork, locates bowl, waits for touchscreen taps ("Feed a bite" / tap a piece), puts fork back
+# meal_mode (primary UI entry point): one table look (meal_look), Eat <-> Drink loop, Done -> home
+ros2 action send_goal /feeding/execute_action \
+  rammp_orchestrator_interfaces/action/ExecuteAction \
+  "{engine_id: 'feeding', action_id: 'meal_mode', params_json: '{}'}" --feedback
+
+# reset_meal (non-moving recovery): clears stale drink_state.json, last_mouth.json, fork holding flags & gripper state
+ros2 action send_goal /feeding/execute_action \
+  rammp_orchestrator_interfaces/action/ExecuteAction \
+  "{engine_id: 'feeding', action_id: 'reset_meal', params_json: '{}'}" --feedback
+
+# start_meal (standalone feeding): picks up fork, locates bowl, waits for bite taps, puts fork back
 ros2 action send_goal /feeding/execute_action \
   rammp_orchestrator_interfaces/action/ExecuteAction \
   "{engine_id: 'feeding', action_id: 'start_meal', params_json: '{}'}" --feedback
