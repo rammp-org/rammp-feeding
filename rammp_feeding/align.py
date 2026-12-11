@@ -820,13 +820,52 @@ class LiveTopicOverlay:
             if start_warm:
                 threading.Thread(target=self._warm_once, name="feed_reach_boot_warm", daemon=True).start()
 
+        self._cbg = cbg
+        self._img_topic = img_topic
+        self._info_topic = info_topic
+        self._img_cls = ImageMsg
+        self._info_cls = CameraInfo
+        self._on_img = on_img
+        self._on_info = on_info
+        self._cam_subs: list = []
+        # Only subscribe to latched metadata at boot; high-bandwidth 30 Hz scene camera image/info subscriptions are
+        # created lazily in _sync_camera_subs() only while a viewer subscribes to /feeding/reachability_overlay.
         self._subs = [
-            node.create_subscription(ImageMsg, img_topic, on_img, 1, callback_group=cbg),
-            node.create_subscription(CameraInfo, info_topic, on_info, 1, callback_group=cbg),
             node.create_subscription(TFMessage, "/tf_static", on_tf, tl_qos, callback_group=cbg),
             node.create_subscription(String, urdf_topic, on_urdf, tl_qos, callback_group=cbg),
         ]
         self._timer = node.create_timer(1.0 / max(0.2, float(rate_hz)), self._tick, callback_group=cbg)
+
+    def _sync_camera_subs(self, want: bool) -> None:
+        """Create scene-camera image/info subscriptions only when a viewer is subscribed, and destroy them as soon as
+        the last viewer disconnects so CycloneDDS/rclpy does not deserialize 30 Hz RGB frames while idle."""
+        if want and not self._cam_subs:
+            self._cam_subs = [
+                self.node.create_subscription(self._img_cls, self._img_topic, self._on_img, 1, callback_group=self._cbg),
+                self.node.create_subscription(self._info_cls, self._info_topic, self._on_info, 1, callback_group=self._cbg),
+            ]
+        elif not want and self._cam_subs:
+            subs, self._cam_subs = self._cam_subs, []
+            for s in subs:
+                try:
+                    self.node.destroy_subscription(s)
+                except Exception:  # noqa: BLE001
+                    pass
+            with self._lock:
+                self._rgb = None
+
+    def close(self) -> None:
+        self._sync_camera_subs(False)
+        for s in self._subs:
+            try:
+                self.node.destroy_subscription(s)
+            except Exception:  # noqa: BLE001
+                pass
+        self._subs = []
+        try:
+            self.node.destroy_timer(self._timer)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _ensure_arm(self):
         if self._arm_stub is not None:
@@ -850,7 +889,9 @@ class LiveTopicOverlay:
             log.debug("feeding reach boot warm skipped: %s", e)
 
     def _tick(self) -> None:
-        if self._busy or self.pub.get_subscription_count() == 0:
+        has_viewer = self.pub.get_subscription_count() > 0
+        self._sync_camera_subs(has_viewer)
+        if self._busy or not has_viewer:
             return
         self._busy = True
         try:
