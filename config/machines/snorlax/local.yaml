@@ -1,0 +1,243 @@
+# Snorlax Gen 1.5 live /srv/rammp_feeding/config/local.yaml (2026-12-11 December demo snapshot).
+# Shared by rammp-feeding (0.8.79) and rammp-drinking (0.2.52).
+profiles:
+  camera: oak_d_pro
+  scene_camera: oak_d_pro_w
+  utensil: fork
+  bowl: front
+  food: cubes
+utensil:
+  glass_to_tip_m: 0.202
+  punch_floor_margin_m: 0.004
+  pick:
+    use: true
+    holder: top
+    glass_to_fingertips_m: 0.13
+    open_side:
+    - 0.0
+    - 1.0
+    stand_prompts:
+    - blue strip
+    - blue tape
+    prompts:
+    - black rectangular opening
+    - black rectangle
+    - rectangular hole
+    opening_m:
+    - 0.024
+    - 0.058
+    - 0.0381
+    insert_m: 0.0265
+    gripper_open: 0.0
+    above_m: 0.04
+    lift_m: 0.07
+    look_offset_m:
+    - -0.0054
+    - -0.0071
+    - 0.0
+    look_turn_deg: 0.0
+    then_home: false
+    way_in_search_s: 8.0
+bowl:
+  floor_above_table_m: 0.01
+  rim_radius_m: 0.055
+  height_m: 0.056
+workspace:
+  user_side: -y
+  table_extent_m:
+    x:
+    - 0.4
+    - 1.0
+    y:
+    - -0.6
+    - 0.4
+  bowl_centre_m:
+  - 0.501
+  - -0.187
+  overlook_camera_height_m: 0.365
+  table_height_m: 0.155
+  drink_cup:
+    radius_m: 0.036
+    height_m: 0.135
+    error_m: 0.015
+perception:
+  min_box_side_px: 18
+  bowl_prompts:
+  - blue plate
+  - blue bowl
+  - bowl
+  - dish
+  - plate
+  scene:
+    use: false
+    bowl_prompts:
+    - blue plate
+    - blue bowl
+    - dish
+    - bowl
+    - bowl with a glass jar
+  wrist_calibration:
+    squares:
+    - 10
+    - 14
+    square_m: 0.04
+    marker_ratio: 0.75
+    dictionary: DICT_4X4_100
+    legacy_pattern: false
+    out_m: 0.0
+    max_scale_error: 0.04
+    max_spread_m: 0.01
+  bowl_from_selection:
+    use: false
+  fork_look_bowl:
+    max_from_laid_m: 0.6
+motion:
+  free_space:
+    min_tip_above_table_m: 0.14
+    validation_replans: 2
+    validation_direct_deg: 3.0
+    start_escape:
+      use: true
+      layers:
+      - seat
+      - person
+      max_mm: 10.0
+      max_deg: 2.0
+      poses:
+      - home
+      on_validation: true
+  home_max_tilt_deg: 135.0
+  steer_ramp_deg: 25.0
+  spline:
+    use: false
+    decel_ratio: 0.75
+    jerk_dps3: 250.0
+    carrying_dps: 32.0
+    carrying_accel_dps2: 18.0
+    carrying_decel_ratio: 0.65
+    carrying_jerk_dps3: 80.0
+delivery:
+  back_off_settle_s: 30.0
+  second_look_m:
+  - 0.0
+  - 0.05
+  - 0.0
+  swing_to_joints:
+    use: false
+acquisition:
+  poke:
+    in_food_n: 20.0
+    slow_mps: 0.08
+  plunge:
+    bite_m: 0.04
+  scoop:
+    turn_deg: -90.0
+    rot_exp: 3.0
+    speed_dps: 25.0
+guards:
+  torque_step_nm:
+    default: 1000.0
+    approach: 1000.0
+    plunge_in_food: 1000.0
+    scoop: 1000.0
+    free_space: 1000.0
+record:
+  enabled: true
+drinking:
+  sip:
+    panel:
+      use: true
+  wrist_view:
+    use: true
+  gaze_from_selection:
+    use: true
+    standoff_m: 0.42
+  mug:
+    radius_m: 0.0445
+    height_m: 0.226
+    handle_centre_above_bottom_m: 0.075
+    handle_to_axis_m:
+    - 0.0
+    - -0.0853
+    - 0.0
+    tip_in_tool_m:
+    - -0.0853
+    - 0.0713
+    - 0.135
+  handle:
+    prompts:
+    - blue handle
+    - blue cup handle
+    - blue mug handle
+    - cup handle
+    - mug handle
+    window_m:
+    - 0.107
+    - 0.07
+    inlier_m: 0.12
+    z_from_table: true
+    pre_recal:
+      use: true
+  grasp:
+    pre_m:
+    - 0.032
+    - 0.0
+    - 0.145
+    inside_bottom_m:
+    - 0.032
+    - 0.0
+    - 0.0105
+    inside_top_m:
+    - 0.049
+    - 0.0
+    - 0.0105
+    lifted_m:
+    - 0.231
+    - 0.0
+    - 0.0105
+    rise_m: 0.14
+    open_force: 0.2
+    open_speed: 0.2
+    gripper_closed: 0.93
+    gripper_force: 0.2
+    gripper_speed: 0.2
+    approach_mps: 0.02
+    gripper_open: 0.45
+    insert_guard_n: 3.5
+    level_roll_deg: 92.1
+  delivery:
+    wait_open: true
+    pre_approach_wait_s: 0.0
+    stop_m: 0.15
+    aim_dz_m: -0.06
+    approach_mps: 0.05
+  sip_s: 5.0
+  set_down:
+    use: true
+  stand:
+    use: false
+    fork_above_rim_m: 0.2
+    fork_radius_m: 0.012
+    padding_m: 0.0
+  table:
+    height_m: 0.155
+    extent_m:
+      x:
+      - 0.35
+      - 1.0
+      y:
+      - -0.75
+      - 0.45
+  can:
+    grip_from_top_frac: 0.2
+    grasp:
+      inside_m:
+      - 0.0
+      - 0.0
+      - 0.022
+    grip:
+      squeeze_to: 0.38
+planner:
+  world_via: update_scene
+reach:
+  line_up_s: 60.0

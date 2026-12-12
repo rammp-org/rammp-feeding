@@ -1,0 +1,84 @@
+# Snorlax Gen 1.5 live /srv/rammp_feeding/config/kit.yaml (2026-12-11 December demo snapshot).
+# Session kit overlay layered on top of local.yaml.
+acquisition:
+  break:
+    back: true
+    pivot: tip
+    turn_deg: -10.0
+    use: true
+  plunge:
+    bite_m: 0.04
+  precheck:
+    arm_links: true
+    holder_padding_m: 0.0
+    joint_margin_deg: 2.0
+  scoop:
+    end_over: bowl_centre
+    lift_m: 0.02
+    rot_exp: 1.0
+    speed_dps: 60.0
+    turn_after_tip_clears_m: 0.04
+    turn_deg: -90.0
+    use: false
+    waypoints: 80
+  sequence: poke
+camera:
+  glass_to_optical_m: 0.02
+delivery:
+  approach_n: 4.0
+  bite_ee_n: 1.5
+  bite_hold_s: 0.04
+  bite_source: ee_state
+  guard_approach: true
+  guard_back_off: true
+  label:
+    use: false
+food_check:
+  nn:
+    use: true
+  use: true
+force:
+  moving:
+    use: true
+  stand:
+    across_n: 5.0
+    along_n: 3.5
+    use: true
+motion:
+  free_space:
+    retime:
+      use: true
+perception:
+  fork_look_bowl:
+    skip_wrist_look: true
+  rank:
+    wall_per_mm: 0.15
+    wall_soft_m: 0.03
+record:
+  enabled: true
+utensil:
+  pick:
+    depth_frames: 6
+    finder: model_sam3
+    gripper_closed: 0.93
+    gripper_speed: 0.5
+    hold_force: 0.3
+    hold_settle:
+      window_s: 0.3
+    insert_m: 0.04
+    insert_mps: 0.025
+    lift_m: 0.165
+    lift_mps: 0.06
+    look_offset_m:
+    - 0.0001
+    - -0.0041
+    - 0.0
+    opening_m:
+    - 0.024
+    - 0.058
+    - 0.046
+    quick_way_in: true
+    settle_s: 0.2
+  punch_floor_margin_m: 0.002
+workspace:
+  table_height_m: 0.155
